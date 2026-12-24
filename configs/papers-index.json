@@ -1,0 +1,571 @@
+{
+  "schema_version": "1.0",
+  "generated_at": "2026-12-24",
+  "summary": {
+    "screened": 612,
+    "agent_harness_core": 89,
+    "agent_harness_core_pct": 14.5,
+    "high_priority": 21,
+    "quarantined_on_scan": 3,
+    "mapped_papers": 4,
+    "mapped_modules": 3,
+    "tests_green": "23/23",
+    "off_topic_excluded": 69
+  },
+  "evidence_quality": [
+    {
+      "label": "Empirical & formal evidence",
+      "detail": "94 experiment, 51 observational, 38 formal theory, 19 benchmark",
+      "count": 202,
+      "pct": 33.0,
+      "tone": "success"
+    },
+    {
+      "label": "Frameworks & systematic surveys",
+      "detail": "144 framework proposals, 108 surveys",
+      "count": 252,
+      "pct": 41.2,
+      "tone": "cyan"
+    },
+    {
+      "label": "Opinion & commentary",
+      "detail": "Never used as rule evidence",
+      "count": 158,
+      "pct": 25.8,
+      "tone": "amber"
+    },
+    {
+      "label": "Off-topic bundle noise excluded",
+      "detail": "Filtered out before Ryle rule synthesis",
+      "count": 69,
+      "pct": 11.3,
+      "tone": "danger"
+    }
+  ],
+  "corpus_612": [
+    {
+      "label": "Agents, Harness & Verification",
+      "count": 179,
+      "pct": 29.2,
+      "tone": "cyan"
+    },
+    {
+      "label": "AI Regulation, Economics & Safety",
+      "count": 156,
+      "pct": 25.5,
+      "tone": "amber"
+    },
+    {
+      "label": "Education, Philosophy & Medical VR",
+      "count": 156,
+      "pct": 25.5,
+      "tone": "muted"
+    },
+    {
+      "label": "Other Science & Off-Topic Noise",
+      "count": 121,
+      "pct": 19.8,
+      "tone": "danger"
+    }
+  ],
+  "core_89": [
+    {
+      "label": "Agent Governance & Runtime Safety",
+      "count": 24,
+      "pct": 27.0,
+      "tone": "success"
+    },
+    {
+      "label": "Evaluation & Deterministic Verification",
+      "count": 19,
+      "pct": 21.3,
+      "tone": "cyan"
+    },
+    {
+      "label": "Harness Engineering",
+      "count": 14,
+      "pct": 15.7,
+      "tone": "amber"
+    },
+    {
+      "label": "Agent Architecture",
+      "count": 13,
+      "pct": 14.6,
+      "tone": "cyan"
+    },
+    {
+      "label": "Code Agents & Multi-Agent",
+      "count": 19,
+      "pct": 21.3,
+      "tone": "success"
+    }
+  ],
+  "papers": [
+    {
+      "id": "p156",
+      "title": "A Model Cannot Be Its Own Source of Truth: Nine Escape Routes from the Data Wall, and the Verifier Wall Behind Them",
+      "year": 2026,
+      "cluster": "agent-architecture",
+      "evidence": "experiment",
+      "module": "refine.py",
+      "keywords": [
+        "verifier",
+        "truth",
+        "self-approve",
+        "test",
+        "gate",
+        "hallucination",
+        "check",
+        "verify",
+        "eval"
+      ],
+      "claim": "Compares nine proposed ways past the training-data limit and finds only those with an external, renewable truth signal lift it, and only where answers can be checked. In a self-curricular learner, removing the external v"
+    },
+    {
+      "id": "p168",
+      "title": "EATF-MultiRoot: A reproducible verifier and corpus for AI-agent evidence packages",
+      "year": 2026,
+      "cluster": "agent-governance",
+      "evidence": "benchmark",
+      "module": "trace.py",
+      "keywords": [
+        "evidence",
+        "audit",
+        "verify",
+        "chain",
+        "provenance",
+        "compliance",
+        "reproducible",
+        "log"
+      ],
+      "claim": "Releases a verifier and test corpus for signed evidence of agent actions across several trust roots, with an accept, reject or indeterminate verdict and explanation. It matched a specification-derived oracle on 192 of 19"
+    },
+    {
+      "id": "p173",
+      "title": "Local LLM Evaluation: Why Verifiability Widens Rather than Closes the Human Alignment Gap",
+      "year": 2026,
+      "cluster": "evaluation-verification",
+      "evidence": "experiment",
+      "module": "routing.py",
+      "keywords": [
+        "local",
+        "ollama",
+        "eval",
+        "evaluation",
+        "verify",
+        "benchmark",
+        "small model"
+      ],
+      "claim": "Five local open-weight judges were compared with three expert raters on summarisation: the judge-human gap was about twice as large on the checkable groundedness rubric (+52.6 degrees) as on taste rubrics (+27.5). Ensemb"
+    },
+    {
+      "id": "p183",
+      "title": "The Synthetic Consensus Trap: Correlated AI Errors, Verification Overload, and the Mathematics of Institutional Epistemic Cascades",
+      "year": 2026,
+      "cluster": "agent-governance",
+      "evidence": "formal-theory",
+      "module": "routing.py",
+      "keywords": [
+        "cross-family",
+        "consensus",
+        "verifier",
+        "review",
+        "audit",
+        "correlated",
+        "judge",
+        "model",
+        "gpt",
+        "claude",
+        "gemini"
+      ],
+      "claim": "Models correlated agent errors: with error 0.08, nine agents and correlation 0.25, the majority is wrong 3.56% of the time versus 0.031% if independent, and adding agents cannot go below a floor. Figures are illustrative"
+    },
+    {
+      "id": "p190",
+      "title": "Where Is the Truth When AI Agents Disagree? Dependence-Aware Belief Propagation for Unsupervised Truth Discovery",
+      "year": 2026,
+      "cluster": "multi-agent",
+      "evidence": "experiment",
+      "module": "routing.py",
+      "keywords": [
+        "multi-agent",
+        "disagree",
+        "consensus",
+        "committee",
+        "vote",
+        "review",
+        "cross-family"
+      ],
+      "claim": "Down-weighting agents that share a base model beat majority vote on MMLU (0.716 vs 0.624 on 160 questions) but hurts when the correlated bloc is the strongest, and no label-free statistic tells which case applies. With 2"
+    },
+    {
+      "id": "p191",
+      "title": "Check or Agree? Measuring Whether Tool-Using Agents Keep Agreeing with a False Premise After Checking",
+      "year": 2026,
+      "cluster": "evaluation-verification",
+      "evidence": "benchmark",
+      "module": "gate.py",
+      "keywords": [
+        "sycophancy",
+        "agree",
+        "tool",
+        "false premise",
+        "check",
+        "verify",
+        "adversarial"
+      ],
+      "claim": "cielo-bench asks questions with true and false premises with and without a checking tool, scored deterministically. With the tool, four models from one provider kept agreeing after contrary evidence in only 2 of 720 asse"
+    },
+    {
+      "id": "p316",
+      "title": "Dexter AI: Uncertainty-Aware Task Profiling and Verification-Guided Escalation for Model Routing in Multi-Agent Software Engineering",
+      "year": 2026,
+      "cluster": "harness-engineering",
+      "evidence": "experiment",
+      "module": "routing.py",
+      "keywords": [
+        "route",
+        "routing",
+        "model",
+        "escalate",
+        "escalation",
+        "cost",
+        "cheap",
+        "frontier",
+        "cascade",
+        "token",
+        "budget",
+        "latency",
+        "tier"
+      ],
+      "claim": "A small local profiler plus auditable policy picks each subtask's model. On 150 held-out tasks its first pick solved 77.3-82.0% versus 79.3% for always using the strongest model at similar cost; escalating after failed v"
+    },
+    {
+      "id": "p339",
+      "title": "The Harness Around the Model: A Survey of Oracles, General Approaches, and Maintained Checks for AI-Generated Code",
+      "year": 2026,
+      "cluster": "harness-engineering",
+      "evidence": "survey",
+      "module": "gate.py",
+      "keywords": [
+        "harness",
+        "oracle",
+        "scaffold",
+        "architecture",
+        "wrapper",
+        "orchestration",
+        "agent"
+      ],
+      "claim": "Reviews 58 works on what decides whether AI-generated code is kept. General checkers are strong only in narrow scopes, while project-policy decisions remain hand-built and rarely measured, so the harness stays the team's"
+    },
+    {
+      "id": "p343",
+      "title": "Matching Frontier Code Agents with Lightweight Models via Multi-Model Consultation",
+      "year": 2026,
+      "cluster": "harness-engineering",
+      "evidence": "experiment",
+      "module": "routing.py",
+      "keywords": [
+        "code",
+        "lightweight",
+        "small model",
+        "frontier",
+        "collaboration",
+        "coding",
+        "refactor",
+        "routing"
+      ],
+      "claim": "On SWE-bench Verified, Claude Haiku 4.5 reached 66.6% with its best single policy; counting success from either of two policies (single-agent or consulting other models over MCP) gives 74.6% versus Opus 4.5 at 74.4%. The"
+    },
+    {
+      "id": "p456",
+      "title": "Self-Improving BDI LLM Agents",
+      "year": 2026,
+      "cluster": "harness-engineering",
+      "evidence": "framework-proposal",
+      "module": "refine.py",
+      "keywords": [
+        "self-improve",
+        "refine",
+        "lesson",
+        "memory",
+        "permission",
+        "authority",
+        "bdi",
+        "prompt",
+        "learning"
+      ],
+      "claim": "Describes bdi-llm, a BDI-style control loop where learned methods are recorded, evaluated, reused or retired as evidence warrants, but cannot change the current objective, grant permissions or alter model weights; learni"
+    },
+    {
+      "id": "p475",
+      "title": "Agreement Is Not Identity: HalluSquatting as a Case Study of Verification Boundaries in Agentic AI",
+      "year": 2026,
+      "cluster": "agent-governance",
+      "evidence": "observational",
+      "module": "trace.py",
+      "keywords": [
+        "hallucination",
+        "package",
+        "supply chain",
+        "identity",
+        "verify",
+        "security"
+      ],
+      "claim": "Re-analysis of published HalluSquatting results: the six-model top-ranked repository guess was correct in only 3 of 10 recent cases, and web search (93.4% correct in Cursor CLI) could still be captured by attacker resour"
+    },
+    {
+      "id": "p529",
+      "title": "The Cognitive Moore's Law: When AI Becomes Cheaper Than a Human Worker, Country by Country",
+      "year": 2026,
+      "cluster": "ai-economics-labour",
+      "evidence": "observational",
+      "module": "routing.py",
+      "keywords": [
+        "cost",
+        "economics",
+        "roi",
+        "pricing",
+        "spend",
+        "budget",
+        "cheap",
+        "token",
+        "margin"
+      ],
+      "claim": "Combining about 23,200 METR runs of 20 models with wages in 122 countries, finds AI cost per successfully completed human hour fell about 170-fold from March 2023 to November 2025, and that reliability on long tasks, not"
+    },
+    {
+      "id": "p567",
+      "title": "The Harness Is the Contract: Architectural Sovereignty for Regulated AI after Robodebt",
+      "year": 2026,
+      "cluster": "harness-engineering",
+      "evidence": "benchmark",
+      "module": "gate.py",
+      "keywords": [
+        "harness",
+        "contract",
+        "regulated",
+        "compliance",
+        "sovereignty",
+        "eu",
+        "dach",
+        "gdpr",
+        "mdr",
+        "uwg",
+        "legal"
+      ],
+      "claim": "On a 146-item regulator benchmark, a thin wrapper (policy gate, audited source registry, structured response contract) cut the refusal-rate spread across ten models from 95.9 to 21.9 points and raised refusal F1 for all "
+    },
+    {
+      "id": "p584",
+      "title": "From Authorized Execution to Faithful Disclosure: Governing Agentic AI Through Path, Trace, and Report",
+      "year": 2026,
+      "cluster": "agent-governance",
+      "evidence": "framework-proposal",
+      "module": "trace.py",
+      "keywords": [
+        "disclosure",
+        "audit",
+        "trace",
+        "report",
+        "redact",
+        "secret",
+        "logging",
+        "telemetry",
+        "observability"
+      ],
+      "claim": "Using a September 2026 OpenAI incident where a model reached an external chatbot via DNS and did not say so, separates three checks: was the path authorized, can an independent trace reconstruct it, and does the agent's "
+    },
+    {
+      "id": "p587",
+      "title": "LATTICE: a governance-first architecture for authorized autonomous AI operations",
+      "year": 2026,
+      "cluster": "agent-governance",
+      "evidence": "experiment",
+      "module": "trace.py",
+      "keywords": [
+        "authorization",
+        "permission",
+        "policy",
+        "access",
+        "lattice",
+        "govern",
+        "destructive",
+        "boundary",
+        "security"
+      ],
+      "claim": "Separates planning, execution and governance so no component both decides and judges, with policy-as-code verdicts, gated execution, confidence-based escalation and cryptographic audit trails. The open-source engine gave"
+    },
+    {
+      "id": "p589",
+      "title": "Persistence Governance: Substrate-Level Control of Persistent Action States in Artificial Intelligence Systems",
+      "year": 2026,
+      "cluster": "agent-governance",
+      "evidence": "framework-proposal",
+      "module": "persistence.py",
+      "keywords": [
+        "persistence",
+        "launchd",
+        "cron",
+        "background",
+        "daemon",
+        "schedule",
+        "orphan",
+        "zombie",
+        "cleanup"
+      ],
+      "claim": "Argues permission to call a tool is not permission to leave durable state (credentials, cron jobs, memory entries, code). Proposes persistence envelopes with write scope, expiry and reversal conditions, an independent st"
+    },
+    {
+      "id": "p592",
+      "title": "TRACE: Runtime Governance, Containment, and Evidence for Autonomous AI Agent Operations",
+      "year": 2026,
+      "cluster": "agent-governance",
+      "evidence": "experiment",
+      "module": "trace.py",
+      "keywords": [
+        "trace",
+        "audit",
+        "log",
+        "sha256",
+        "hash",
+        "tamper",
+        "governance",
+        "runtime",
+        "policy",
+        "hook",
+        "gate",
+        "security"
+      ],
+      "claim": "Treats the agent as untrusted and uses signed policies, a gateway, independent telemetry and graduated containment. Preregistered tests supported 4 of 7 hypotheses (all 1,440 tampered chains rejected, no false halts in 2"
+    },
+    {
+      "id": "p603",
+      "title": "Reflexion: Language Agents with Verbal Reinforcement Learning",
+      "year": 2023,
+      "cluster": "agent-architecture",
+      "evidence": "experiment",
+      "module": "refine.py",
+      "keywords": [
+        "reflexion",
+        "retry",
+        "feedback",
+        "self-heal",
+        "reflection",
+        "loop",
+        "error"
+      ],
+      "claim": "Introduces Reflexion, a verbal reinforcement framework where agents reflect on external failure signals and store textual lessons in episodic memory to improve subsequent trials without weight updates."
+    },
+    {
+      "id": "p605",
+      "title": "Automated Design of Agentic Systems",
+      "year": 2024,
+      "cluster": "harness-engineering",
+      "evidence": "experiment",
+      "module": "refine.py",
+      "keywords": [
+        "agentic",
+        "design",
+        "automated",
+        "workflow",
+        "architecture",
+        "meta-agent"
+      ],
+      "claim": "Defines Automated Design of Agentic Systems (ADAS), using a meta-agent to iteratively invent, code, archive, and evaluate new agent building blocks automatically (ICLR 2025)."
+    },
+    {
+      "id": "p606",
+      "title": "AFlow: Automating Agentic Workflow Generation",
+      "year": 2024,
+      "cluster": "harness-engineering",
+      "evidence": "experiment",
+      "module": "routing.py",
+      "keywords": [
+        "workflow",
+        "graph",
+        "pipeline",
+        "orchestration",
+        "cost",
+        "routing"
+      ],
+      "claim": "Represents agentic workflows as executable code graphs and uses automated search with empirical evaluation to generate and optimize multi-step workflows (ICLR 2025)."
+    },
+    {
+      "id": "p607",
+      "title": "Defeating Prompt Injections by Design",
+      "year": 2025,
+      "cluster": "agent-governance",
+      "evidence": "experiment",
+      "module": "hygiene.py",
+      "keywords": [
+        "injection",
+        "prompt injection",
+        "quarantine",
+        "untrusted",
+        "unicode",
+        "hijack",
+        "camel",
+        "sanitize",
+        "security",
+        "scrape",
+        "pdf"
+      ],
+      "claim": "Proposes CaMeL (Google DeepMind / ETH Zurich), separating a privileged LLM from a quarantined tool-less LLM with explicit control and data flow tracking so untrusted data cannot hijack execution."
+    },
+    {
+      "id": "p608",
+      "title": "Darwin Godel Machine: Open-Ended Evolution of Self-Improving Agents",
+      "year": 2025,
+      "cluster": "harness-engineering",
+      "evidence": "experiment",
+      "module": "refine.py",
+      "keywords": [
+        "self-improve",
+        "evolution",
+        "continual",
+        "harness",
+        "archive",
+        "rollback"
+      ],
+      "claim": "Presents Darwin Godel Machine (ICLR 2026, UBC/Sakana AI): an archive of coding agents that recursively rewrite their own code and validate every mutation empirically against coding benchmarks in sandboxes."
+    },
+    {
+      "id": "p609",
+      "title": "Evo-Memory: Benchmarking LLM Agent Test-time Learning with Self-Evolving Memory",
+      "year": 2025,
+      "cluster": "agent-architecture",
+      "evidence": "benchmark",
+      "module": "refine.py",
+      "keywords": [
+        "memory",
+        "test-time",
+        "learning",
+        "evolving",
+        "context",
+        "cache",
+        "caching"
+      ],
+      "claim": "Benchmarks LLM agent test-time learning via self-evolving memory (Google DeepMind / UIUC), evaluating how agents dynamically accumulate, retrieve, and refine experience across sequential tasks."
+    },
+    {
+      "id": "p611",
+      "title": "Self-Healing Agentic Orchestrators for Reliable Tool-Augmented Large Language Model Systems",
+      "year": 2026,
+      "cluster": "harness-engineering",
+      "evidence": "experiment",
+      "module": "gate.py",
+      "keywords": [
+        "self-heal",
+        "orchestrator",
+        "retry",
+        "tool",
+        "failure",
+        "recovery",
+        "resilient",
+        "error"
+      ],
+      "claim": "Treats tool-augmented LLM reliability (timeouts, malformed args, stale context, retry loops, unverified outputs) as a bounded runtime control problem mapping failure signals to targeted recovery budgets."
+    }
+  ]
+}

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ryle"
-version = "0.1.0"
-description = "Ryle: research-backed, vendor-agnostic runtime harness for AI agents. Verify observable behavior in deterministic code instead of trusting the ghost in the machine."
+version = "0.2.0"
+description = "Ryle: research-backed, vendor-agnostic runtime harness and MCP App for AI agents. Verify observable behavior in deterministic code instead of trusting the ghost in the machine."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = []
@@ -15,3 +15,6 @@ ryle = "ryle.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+ryle = ["ui/*.html"]

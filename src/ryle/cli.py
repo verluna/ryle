@@ -6,7 +6,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import __version__, gate, hygiene, persistence, refine, routing, trace
+from . import __version__, gate, hygiene, mcp_server, papers, persistence, refine, routing, trace
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -67,6 +67,16 @@ def main(argv: list[str] | None = None) -> int:
     gt.add_argument("--gate-cmd", dest="gate_cmd", default=None, help="Override AGY_STOP_GATE_CMD")
     gt.add_argument("--max-retries", type=int, default=2)
 
+    sc = sp.add_parser("scorecard", help="Display Ryle's first-run scientific paper funnel scorecard (612 -> 89 -> 21 -> 4)")
+    sc.add_argument("--json", action="store_true", help="Emit JSON instead of terminal scorecard")
+    sc.add_argument("--html", type=Path, nargs="?", const=Path("ryle-scorecard.html"), default=None, help="Write standalone interactive HTML scorecard")
+
+    gg = sp.add_parser("gauge", help="Classify a prompt against Ryle's scientific papers and show active code gates")
+    gg.add_argument("prompt", nargs="+", help="Prompt text to classify")
+    gg.add_argument("--json", action="store_true", help="Emit JSON payload")
+
+    sp.add_parser("mcp", help="Run zero-dependency stdio MCP Apps server (ui://ryle/scorecard.html)")
+
     a = ap.parse_args(argv)
 
     if a.cmd == "doctor":
@@ -76,6 +86,7 @@ def main(argv: list[str] | None = None) -> int:
         drift = persistence.run_live_audit()
         report = {
             "version": __version__,
+            "scientificCorpus": papers.get_scorecard()["summary"],
             "traceChain": {"ok": ok, "entries": count, "message": msg},
             "modelCards": {"models": len(cards["models"]), "domains": sorted(cards["ladders"].keys())},
             "refinements": {"total": len(refs), "globalActive": sum(1 for r in refs if r["scope"] == "global" and r["status"] == "promoted")},
@@ -152,6 +163,30 @@ def main(argv: list[str] | None = None) -> int:
         res = gate.evaluate_stop_gate(payload, gate_cmd=a.gate_cmd, max_retries=a.max_retries)
         print(json.dumps(res, ensure_ascii=False))
         return 0
+
+    if a.cmd == "scorecard":
+        classified = papers.classify_prompt("")
+        if a.html is not None:
+            a.html.write_text(mcp_server.load_app_html(), encoding="utf-8")
+            print(f"Wrote interactive scorecard to {a.html.resolve()}")
+            return 0
+        if a.json:
+            print(json.dumps(classified["scorecard"], indent=2, ensure_ascii=False))
+        else:
+            print(papers.format_terminal_scorecard(classified))
+        return 0
+
+    if a.cmd == "gauge":
+        text = " ".join(a.prompt)
+        classified = papers.classify_prompt(text)
+        if a.json:
+            print(json.dumps(classified, indent=2, ensure_ascii=False))
+        else:
+            print(papers.format_terminal_scorecard(classified))
+        return 0
+
+    if a.cmd == "mcp":
+        return mcp_server.serve_stdio()
 
     return 0
 

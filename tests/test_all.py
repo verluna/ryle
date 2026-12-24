@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "examples"))
 
-from ryle import gate, hygiene, persistence, refine, routing, trace
+from ryle import gate, hygiene, mcp_server, papers, persistence, refine, routing, trace
 import verify_outreach
 
 
@@ -429,6 +429,47 @@ class TestRyleStandalone(unittest.TestCase):
 
         short = verify_outreach.verify_payload({"country": "GB", "channel": "linkedin_dm", "explicit_opt_in": True, "text": "hi"})
         self.assertEqual([v["code"] for v in short["violations"]], ["EMPTY_OUTPUT"])
+
+    def test_papers_prompt_gauge_classification(self):
+        inj = papers.classify_prompt("How do we stop prompt injection and invisible Unicode tags in scraped PDFs?")
+        self.assertIn("hygiene.py", inj["active_modules"])
+        self.assertIn("p607", [p["id"] for p in inj["pulled_papers"]])
+        self.assertGreaterEqual(inj["gauge"]["score_pct"], 60)
+
+        rt = papers.classify_prompt("Route cheap models first and escalate to frontier only after a failed verifier check")
+        self.assertIn("routing.py", rt["active_modules"])
+        self.assertIn("p316", [p["id"] for p in rt["pulled_papers"]])
+        self.assertEqual(rt["scorecard"]["summary"]["screened"], 612)
+        self.assertEqual(rt["scorecard"]["summary"]["agent_harness_core"], 89)
+
+    def test_mcp_apps_scorecard_and_gauge_protocol(self):
+        init = mcp_server.handle_rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}})
+        self.assertIn("tools", init["result"]["capabilities"])
+        self.assertIn("resources", init["result"]["capabilities"])
+
+        tlist = mcp_server.handle_rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+        tools = {t["name"]: t for t in tlist["result"]["tools"]}
+        self.assertEqual(tools["ryle_scorecard"]["_meta"]["ui"]["resourceUri"], mcp_server.APP_URI)
+        self.assertEqual(tools["ryle_app_classify"]["_meta"]["ui"]["visibility"], ["app"])
+
+        rlist = mcp_server.handle_rpc({"jsonrpc": "2.0", "id": 3, "method": "resources/list"})
+        self.assertEqual(rlist["result"]["resources"][0]["mimeType"], "text/html;profile=mcp-app")
+
+        read = mcp_server.handle_rpc({"jsonrpc": "2.0", "id": 4, "method": "resources/read", "params": {"uri": mcp_server.APP_URI}})
+        html = read["result"]["contents"][0]["text"]
+        self.assertIn("<!doctype html>", html.lower())
+        self.assertIn("__RYLE_INITIAL__", html)
+
+        call = mcp_server.handle_rpc({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {"name": "ryle_classify_prompt", "arguments": {"prompt": "Audit SHA-256 trace logs and redact API tokens"}},
+        })
+        sc = call["result"]["structuredContent"]
+        self.assertIn("trace.py", sc["active_modules"])
+        self.assertIn("p592", [p["id"] for p in sc["pulled_papers"]])
+        self.assertTrue(call["result"]["content"][0]["text"].startswith("RYLE |"))
 
 
 if __name__ == "__main__":

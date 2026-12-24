@@ -70,17 +70,32 @@ Zero accounts, zero API keys, nothing leaves your machine. Requires Python 3.11+
 git clone https://github.com/verluna/ryle.git
 cd ryle
 
-# 1. Run all 13 Python unit and concurrency tests
+# 1. Print your first-run Scientific Scorecard (612 -> 89 -> 21 -> 4)
+PYTHONPATH=src python3 -m ryle scorecard
+
+# 2. Classify any prompt against Ryle's scientific papers (<2 ms, 0 tokens)
+PYTHONPATH=src python3 -m ryle gauge "Route cheap models first and stop prompt injection"
+
+# 3. Run all 15 Python unit, concurrency, and MCP Apps tests
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 
-# 2. Run all 8 browser-to-Python parity and spec tests (0 skipped)
+# 4. Run all 8 browser-to-Python parity and spec tests (0 skipped)
 node --test web/test/parity.test.mjs
 
-# 3. Check local runtime status
-PYTHONPATH=src python3 -m ryle doctor
-
-# 4. Simulate 100 tasks at 25% escalation rate
+# 5. Simulate 100 tasks at 25% escalation rate
 PYTHONPATH=src python3 -m ryle route simulate --domain regulated-outreach --tasks 100 --escalation-rate 0.25
+```
+
+## Interactive MCP App (Antigravity & Claude Code / Desktop)
+
+Ryle ships a zero-dependency **MCP Apps (SEP-1865)** server (`ryle mcp`) that renders the interactive 4-tab **Scientific Scorecard & Live Prompt-to-Paper Gauge** (`ui://ryle/scorecard.html`) directly inside Antigravity or Claude when connected:
+
+```bash
+# Claude Code (auto-discovered via .mcp.json in repo root, or add globally):
+claude mcp add ryle -- python3 -m ryle mcp
+
+# Or export a standalone interactive HTML scorecard locally:
+PYTHONPATH=src python3 -m ryle scorecard --html ryle-scorecard.html
 ```
 
 Or install editable into any virtual environment:
@@ -153,7 +168,7 @@ Copy [configs/hooks.template.json](./configs/hooks.template.json) to your worksp
 
 ## Verification & Security Posture
 
-- **Test coverage:** `21/21` automated tests green on CI (`13` Python unit/concurrency tests, `5` direct browser-to-Python parity tests, `3` browser/economics contract tests, `0` skipped).
+- **Test coverage:** `23/23` automated tests green on CI (`15` Python unit, concurrency, and MCP Apps tests, `5` direct browser-to-Python parity tests, `3` browser/economics contract tests, `0` skipped).
 - **Cross-family adversarial review:** Hardened against independent third-family security and concurrency audits covering `flock` promotion/rollback races, verifier timeout/error deactivation, value-level secret redaction (API keys, Bearer tokens, prefixed env vars, escaped-quote passwords, comma-containing CLI flags), `U+2028`/`U+2029` JSONL line integrity, and escalation gating.
 - **Explicit boundaries:** Pattern rules catch what they describe (every new bypass becomes a regression test). Mirror the latest SHA-256 log hash off-host to prevent whole-file replacement. Compliance verifiers support audit documentation and are not legal advice.
 
