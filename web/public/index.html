@@ -78,13 +78,13 @@
     <div class="chart" id="chart"></div>
     <label class="range chart-range"><span>Escalation rate <output id="rate-out">25%</output></span><input type="range" id="rate" min="0" max="100" value="25"></label>
     <table class="ledger-table costs">
-      <thead><tr><th scope="col">Per 100 tasks</th><th scope="col" class="num">Cost</th><th scope="col" class="num">Harness saves</th></tr></thead>
+      <thead><tr><th scope="col">Per 100 tasks ($0 wrapper, no platform fee)</th><th scope="col" class="num">Cost</th><th scope="col" class="num">With Ryle</th></tr></thead>
       <tbody>
-        <tr><th scope="row"><i class="k pass"></i>Ryle, small model first</th><td class="num" id="c-cas">$0.88</td><td class="num"></td></tr>
-        <tr><th scope="row"><i class="k dim"></i>Always Claude Sonnet (Claude Code)</th><td class="num">$2.70</td><td class="num" id="s-sonnet">67.4%</td></tr>
-        <tr><th scope="row"><i class="k ink"></i>Always Gemini 4 Neon</th><td class="num">$3.20</td><td class="num" id="s-neon">72.5%</td></tr>
-        <tr><th scope="row"><i class="k hold"></i>Always Claude Opus 5.6 (Claude Code)</th><td class="num">$3.60</td><td class="num" id="s-opus">75.6%</td></tr>
-        <tr><th scope="row"><i class="k dim"></i>Always GPT-6.3 Astra</th><td class="num">$7.20</td><td class="num" id="s-astra">87.8%</td></tr>
+        <tr><th scope="row"><i class="k pass"></i>Ryle wrapper (Flash-Lite -&gt; Gemini 4 Neon)</th><td class="num" id="c-cas">$0.88</td><td class="num" id="c-mode">Active cascade</td></tr>
+        <tr><th scope="row"><i class="k dim"></i>Always Claude Sonnet (Claude Code)</th><td class="num">$2.70</td><td class="num" id="s-sonnet">Saves 67.4%</td></tr>
+        <tr><th scope="row"><i class="k ink"></i>Always Gemini 4 Neon</th><td class="num">$3.20</td><td class="num" id="s-neon">Saves 72.5%</td></tr>
+        <tr><th scope="row"><i class="k hold"></i>Always Claude Opus 5.6 (Claude Code)</th><td class="num">$3.60</td><td class="num" id="s-opus">Saves 75.6%</td></tr>
+        <tr><th scope="row"><i class="k dim"></i>Always GPT-6.3 Astra</th><td class="num">$7.20</td><td class="num" id="s-astra">Saves 87.8%</td></tr>
       </tbody>
     </table>
     <p class="note" id="rate-note"></p>

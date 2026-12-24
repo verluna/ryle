@@ -87,17 +87,23 @@ async function copy(text, button, useIcon = false) {
   const neon = 100 * taskCost("gemini-4-neon");
   const opus = 100 * taskCost("claude-opus-5-6");
   const astra = 100 * taskCost("gpt-6.3-astra");
-  const breakeven = 1 - taskCost(CHEAP) / taskCost("gemini-4-neon");
+  const ryleCost = (r) => (r > STOP_RATE ? neon : cascade(100, r));
   const draw = () => {
-    const box = $("chart"), W = box.clientWidth, H = box.clientHeight, rate = $("rate").value / 100, cost = cascade(100, rate);
+    const box = $("chart"), W = box.clientWidth, H = box.clientHeight, rate = $("rate").value / 100;
+    const tripped = rate > STOP_RATE;
+    const cost = ryleCost(rate);
     const L = 6, R = W - 6, T = 14, B = H - 30;
     const x = (r) => L + r * (R - L), y = (c) => B - (c / 8) * (B - T);
     const near = rate > 0.7;
-    const areaPath = `M${x(0)} ${B}L${x(0)} ${y(cascade(100, 0))}L${x(rate)} ${y(cost)}L${x(rate)} ${B}Z`;
+    const c0 = cascade(100, 0), c40 = cascade(100, STOP_RATE);
+    const areaPath = tripped
+      ? `M${x(0)} ${B}L${x(0)} ${y(c0)}L${x(STOP_RATE)} ${y(c40)}L${x(STOP_RATE)} ${y(neon)}L${x(rate)} ${y(neon)}L${x(rate)} ${B}Z`
+      : `M${x(0)} ${B}L${x(0)} ${y(c0)}L${x(rate)} ${y(cost)}L${x(rate)} ${B}Z`;
+    const ryleLine = `M${x(0)} ${y(c0)}L${x(STOP_RATE)} ${y(c40)}L${x(STOP_RATE)} ${y(neon)}L${x(1)} ${y(neon)}`;
     const gridLines = [2, 4, 6].map((v) => `<path d="M${L} ${y(v)}H${R}" stroke="rgba(226,236,248,0.08)"/>`).join("");
     const tipW = 86, tipX = Math.max(L, Math.min(R - tipW, x(rate) + (near ? -tipW - 14 : 14)));
     const tipY = Math.max(T, Math.min(B - 30, y(cost) - 14));
-    box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Cost per 100 tasks against escalation rate. At ${Math.round(rate * 100)}% the harness costs $${cost.toFixed(2)}.">
+    box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Cost per 100 tasks against escalation rate. At ${Math.round(rate * 100)}% Ryle costs $${cost.toFixed(2)}.">
       <defs>
         <linearGradient id="casArea" x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stop-color="#4cc38a" stop-opacity="0.20"/>
@@ -108,28 +114,33 @@ async function copy(text, button, useIcon = false) {
       <rect x="${x(STOP_RATE)}" y="${T}" width="${x(1) - x(STOP_RATE)}" height="${B - T}" fill="rgba(245, 158, 45, 0.055)"/>
       <path d="M${x(STOP_RATE)} ${T}V${B}" stroke="rgba(245, 158, 45, 0.35)" stroke-dasharray="3 4"/>
       <path d="${areaPath}" fill="url(#casArea)"/>
-      <path d="M${L} ${B}H${R}" stroke="rgba(226,236,248,0.16)"/>
+      <path d="${L} ${B}H${R}" stroke="rgba(226,236,248,0.16)"/>
       <path d="M${L} ${y(astra)}H${R}" stroke="#71839a" stroke-width="1.5" stroke-dasharray="4 5"/><text x="${L}" y="${y(astra) + 20}">Always GPT-6.3 Astra, $${astra.toFixed(2)}</text>
       <path d="M${L} ${y(opus)}H${R}" stroke="rgba(245, 158, 45, 0.72)" stroke-width="1.5" stroke-dasharray="5 4"/><text x="${R}" y="${y(opus) - 8}" text-anchor="end" fill="#f59e2d">Claude Opus 5.6, $${opus.toFixed(2)}</text>
       <path d="M${L} ${y(neon)}H${R}" stroke="#4cd4ff" stroke-width="1.75"/><text x="${L}" y="${y(neon) - 8}" fill="#4cd4ff">Gemini 4 Neon, $${neon.toFixed(2)}</text>
       <path d="M${L} ${y(sonnet)}H${R}" stroke="rgba(154, 167, 184, 0.55)" stroke-width="1.25" stroke-dasharray="3 4"/><text x="${R}" y="${y(sonnet) + 16}" text-anchor="end" fill="#9aa7b8">Claude Sonnet, $${sonnet.toFixed(2)}</text>
-      <text x="${x(STOP_RATE) + 12}" y="${y(5.5)}" fill="#f59e2d">Past 40%, stop rule</text><text x="${x(STOP_RATE) + 12}" y="${y(5.5) + 18}">skips the small model</text>
-      <path d="M${x(0)} ${y(cascade(100, 0))}L${x(1)} ${y(cascade(100, 1))}" stroke="#4cc38a" stroke-width="2.75"/>
+      <text x="${x(STOP_RATE) + 12}" y="${y(5.5)}" fill="#f59e2d">Past 40%, stop rule skips</text><text x="${x(STOP_RATE) + 12}" y="${y(5.5) + 18}">small model ($0 wrapper fee)</text>
+      <path d="${ryleLine}" stroke="#4cc38a" stroke-width="2.75" fill="none"/>
       <path d="M${x(rate)} ${y(cost)}V${B}" stroke="#f59e2d" stroke-dasharray="3 3"/>
       <circle cx="${x(rate)}" cy="${y(cost)}" r="6" fill="#f59e2d" stroke="#070a0f" stroke-width="2.5"/>
       <rect x="${tipX}" y="${tipY}" width="${tipW}" height="28" rx="8" fill="#070a0f" stroke="rgba(226,236,248,0.18)"/>
       <text class="on" x="${tipX + tipW / 2}" y="${tipY + 18}" text-anchor="middle" style="font-family:var(--mono);font-size:12.5px">$${cost.toFixed(2)}</text>
       <text x="${L}" y="${H - 6}" style="font-family:var(--mono);font-size:11px">0% escalated</text><text x="${x(STOP_RATE)}" y="${H - 6}" text-anchor="middle" style="font-family:var(--mono);font-size:11px;fill:#f59e2d">40%</text><text x="${R}" y="${H - 6}" text-anchor="end" style="font-family:var(--mono);font-size:11px">100%</text></svg>`;
-    const save = (other) => (cost <= other ? `${((1 - cost / other) * 100).toFixed(1)}%` : "Costs more");
+    const save = (other, altLabel = "Same ($0 fee)") => {
+      if (Math.abs(cost - other) < 0.005) return "Same ($0 fee)";
+      if (cost < other) return `Saves ${((1 - cost / other) * 100).toFixed(1)}%`;
+      return altLabel;
+    };
     $("rate-out").textContent = `${Math.round(rate * 100)}%`;
     $("c-cas").textContent = `$${cost.toFixed(2)}`;
-    $("s-sonnet").textContent = save(sonnet);
+    $("c-mode").textContent = tripped ? "Stop rule (direct)" : "Active cascade";
+    $("s-sonnet").textContent = save(sonnet, "$2.70 on Sonnet ladder");
     $("s-neon").textContent = save(neon);
     $("s-opus").textContent = save(opus);
     $("s-astra").textContent = save(astra);
-    $("rate-note").textContent = rate > STOP_RATE
-      ? `This line shows the cascade without the stop rule. On tokens alone it stays cheaper than Neon up to ${(breakeven * 100).toFixed(1)}%. The rule trips at 40% because by then too many people are waiting on answers that get thrown away.`
-      : `The small model finishes ${100 - Math.round(rate * 100)} of 100 tasks. The other ${Math.round(rate * 100)} pay for both models.`;
+    $("rate-note").textContent = tripped
+      ? `40% stop rule active: Ryle automatically skips the small model and sends tasks straight to Gemini 4 Neon ($${neon.toFixed(2)}, $0 wrapper fee). Ryle never costs more than the model it wraps.`
+      : `Ryle is a $0 code wrapper: the small model finishes ${100 - Math.round(rate * 100)} of 100 tasks ($0.0008 each); only the ${Math.round(rate * 100)} that fail a check escalate to Gemini 4 Neon.`;
   };
   $("rate").addEventListener("input", draw);
   new ResizeObserver(draw).observe($("chart"));
