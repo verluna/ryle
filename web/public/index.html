@@ -262,24 +262,46 @@
       <div class="corpus-bars" id="corpus-bars"></div>
     </div>
 
-    <div class="living-box" id="living-radar" aria-label="Living Architecture: Daily Radar and Official Docs">
+    <div class="living-box" id="living-radar" aria-label="Living Architecture: Multi-Domain Primary Sources">
       <div class="corpus-head">
-        <span class="corpus-title">Living architecture: daily radar &amp; official platform docs</span>
+        <span class="corpus-title">Living architecture: primary sources by domain</span>
         <span class="stamp">07:00 UTC · $0 LLM</span>
       </div>
-      <p class="note corpus-note">Ryle does not freeze after release. A daily GitHub Actions radar scans three allowlisted feeds through <code>hygiene.py</code> and proposes regression tests before anything touches rules.</p>
+      <p class="note corpus-note">Every domain plugs into its own open, official primary archive. All fetched statutes, papers, advisories, and platform docs pass through <code>hygiene.py</code> and receive a <code>SHA-256</code> drift fingerprint before touching rules.</p>
+      <div class="source-logos" aria-label="Primary open sources">
+        <a class="src-badge" href="https://arxiv.org" target="_blank" rel="noopener noreferrer"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 13L13 3M3 3l10 10"/></svg>arXiv</a>
+        <a class="src-badge" href="https://eur-lex.europa.eu/eli/reg/2024/1689/oj" target="_blank" rel="noopener noreferrer"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5v11M2.5 8h11"/></svg>EUR-Lex</a>
+        <a class="src-badge" href="https://www.gesetze-im-internet.de/uwg_2004/__7.html" target="_blank" rel="noopener noreferrer"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M8 2v12M4 5h8M3 10l2-4 2 4H3zm6 0l2-4 2 4H9z"/></svg>BMJ UWG</a>
+        <a class="src-badge" href="https://europepmc.org" target="_blank" rel="noopener noreferrer"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>Europe PMC</a>
+        <a class="src-badge" href="https://open.fda.gov" target="_blank" rel="noopener noreferrer"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="2"/><path d="M6 8h4"/></svg>openFDA</a>
+        <a class="src-badge" href="https://www.cisa.gov/known-exploited-vulnerabilities-catalog" target="_blank" rel="noopener noreferrer"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M8 2l5 2v4c0 3.2-2.1 5.2-5 6-2.9-.8-5-2.8-5-6V4l5-2z"/></svg>CISA KEV</a>
+        <a class="src-badge" href="https://www.eba.europa.eu" target="_blank" rel="noopener noreferrer"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M2 6l6-3 6 3M3 6v6m3-6v6m4-6v6m3-6v6M2 13h12"/></svg>EBA / DORA</a>
+        <a class="src-badge" href="https://modelcontextprotocol.io/llms.txt" target="_blank" rel="noopener noreferrer"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="4" cy="8" r="2"/><circle cx="12" cy="4" r="2"/><circle cx="12" cy="12" r="2"/><path d="M6 7l4-2M6 9l4 2"/></svg>MCP · llms.txt</a>
+      </div>
       <div class="living-grid">
         <article class="living-card">
-          <header><span class="evid-tag">SCIENTIFIC PREPRINTS</span><code class="evid-mod">arXiv API</code></header>
-          <p>Daily scan of <code>cs.AI</code>, <code>cs.CR</code>, and <code>cs.SE</code> for prompt-injection defenses, verification-guided routing, and runtime governance.</p>
+          <header><span class="evid-tag">AI RESEARCH</span><code class="evid-mod">arXiv · HN</code></header>
+          <p>Daily scan of <code>cs.AI</code>, <code>cs.CR</code>, <code>cs.SE</code> and Hacker News for prompt-injection defenses, routing, and runtime governance.</p>
         </article>
         <article class="living-card">
-          <header><span class="evid-tag">OFFICIAL PLATFORM DOCS</span><code class="evid-mod">llms.txt</code></header>
-          <p>Allowlisted SHA-256 drift checks against <a href="https://code.claude.com/docs/llms.txt" target="_blank" rel="noopener noreferrer">Claude Code</a>, <a href="https://platform.claude.com/docs/llms.txt" target="_blank" rel="noopener noreferrer">Anthropic API</a>, <a href="https://ai.google.dev/gemini-api/docs/llms.txt" target="_blank" rel="noopener noreferrer">Gemini API</a>, <a href="https://modelcontextprotocol.io/llms.txt" target="_blank" rel="noopener noreferrer">MCP Apps</a>, and <a href="https://developers.cloudflare.com/workers/llms.txt" target="_blank" rel="noopener noreferrer">Cloudflare Workers</a> (plus Antigravity hooks).</p>
+          <header><span class="evid-tag">EU &amp; DACH LAW</span><code class="evid-mod">EUR-Lex · UWG</code></header>
+          <p>Tracks primary statutory texts including <a href="https://eur-lex.europa.eu/eli/reg/2024/1689/oj" target="_blank" rel="noopener noreferrer">EU AI Act (2024/1689)</a> and <a href="https://www.gesetze-im-internet.de/uwg_2004/__7.html" target="_blank" rel="noopener noreferrer">German UWG sec. 7</a> for deterministic legal grounding.</p>
         </article>
         <article class="living-card">
-          <header><span class="evid-tag">DEVELOPER SIGNALS</span><code class="evid-mod">Hacker News</code></header>
-          <p>Tracks live exploit reports, model-pricing shifts, and agent-harness benchmarks, quarantined by <code>hygiene.py</code> before creating triage issues.</p>
+          <header><span class="evid-tag">MEDICAL &amp; MEDTECH</span><code class="evid-mod">PMC · openFDA</code></header>
+          <p>Connects <a href="https://europepmc.org" target="_blank" rel="noopener noreferrer">Europe PMC</a> peer-reviewed literature and <a href="https://open.fda.gov" target="_blank" rel="noopener noreferrer">openFDA</a> device bulletins for clinical and MDR claim checks.</p>
+        </article>
+        <article class="living-card">
+          <header><span class="evid-tag">CYBERSECURITY</span><code class="evid-mod">CISA KEV</code></header>
+          <p>Monitors <a href="https://www.cisa.gov/known-exploited-vulnerabilities-catalog" target="_blank" rel="noopener noreferrer">CISA Known Exploited Vulnerabilities</a> to turn emerging exploit patterns into <code>trace.py</code> &amp; <code>hygiene.py</code> rules.</p>
+        </article>
+        <article class="living-card">
+          <header><span class="evid-tag">FINANCE &amp; DORA</span><code class="evid-mod">EBA RSS</code></header>
+          <p>Monitors <a href="https://www.eba.europa.eu" target="_blank" rel="noopener noreferrer">European Banking Authority</a> guidance and DORA operational-resilience updates for regulated audit logs.</p>
+        </article>
+        <article class="living-card">
+          <header><span class="evid-tag">PLATFORM DOCS</span><code class="evid-mod">llms.txt</code></header>
+          <p>SHA-256 drift checks against <a href="https://code.claude.com/docs/llms.txt" target="_blank" rel="noopener noreferrer">Claude Code</a>, <a href="https://platform.claude.com/docs/llms.txt" target="_blank" rel="noopener noreferrer">Anthropic</a>, <a href="https://ai.google.dev/gemini-api/docs/llms.txt" target="_blank" rel="noopener noreferrer">Gemini</a>, <a href="https://modelcontextprotocol.io/llms.txt" target="_blank" rel="noopener noreferrer">MCP</a>, and <a href="https://developers.cloudflare.com/workers/llms.txt" target="_blank" rel="noopener noreferrer">Cloudflare</a>.</p>
         </article>
       </div>
     </div>

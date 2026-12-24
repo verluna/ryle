@@ -524,6 +524,13 @@ class TestRyleStandalone(unittest.TestCase):
         with self.assertRaises(ValueError):
             radar.inspect_doc_source("evil", "https://evil.example/llms.txt", "data")
 
+        # Verify primary legal, medical, cyber, and finance authority hosts are allowlisted
+        for dom in ("legal", "medical", "cybersecurity", "finance"):
+            self.assertTrue(radar.DOMAIN_AUTHORITIES.get(dom), dom)
+            for src in radar.DOMAIN_AUTHORITIES[dom]:
+                res = radar.inspect_doc_source(src["name"], src["url"], "clean primary statute or bulletin text")
+                self.assertTrue(res["ok"], src["name"])
+
     def test_two_layer_cache_and_sticky_prefix_validator(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "cache.sqlite"

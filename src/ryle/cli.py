@@ -77,8 +77,9 @@ def main(argv: list[str] | None = None) -> int:
 
     sp.add_parser("mcp", help="Run zero-dependency stdio MCP Apps server (ui://ryle/scorecard.html)")
     sp.add_parser("demo", help="Run a 10-second plain-English tour showing what Ryle saves and blocks")
-    rd = sp.add_parser("radar", help="Run hygiene-gated daily arXiv + HN scientific and security radar")
+    rd = sp.add_parser("radar", help="Run hygiene-gated daily arXiv, legal, medical, cyber, finance, and platform docs radar")
     rd.add_argument("--limit", type=int, default=8)
+    rd.add_argument("--domain", choices=["all", "legal", "medical", "cybersecurity", "finance"], default="all")
     rd.add_argument("--markdown", action="store_true", help="Emit Markdown digest instead of JSON")
     rd.add_argument("--out", type=Path, default=None, help="Optional file path to write the digest")
 
@@ -200,7 +201,8 @@ def main(argv: list[str] | None = None) -> int:
         return mcp_server.serve_stdio()
 
     if a.cmd == "radar":
-        rep = radar.run_live_radar(limit=a.limit)
+        doms = None if a.domain == "all" else [a.domain]
+        rep = radar.run_live_radar(limit=a.limit, domains=doms)
         rendered = radar.format_markdown_digest(rep) if a.markdown else json.dumps(rep, indent=2, ensure_ascii=False)
         if a.out is not None:
             a.out.write_text(rendered + "\n", encoding="utf-8")

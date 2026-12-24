@@ -29,6 +29,23 @@ OFFICIAL_DOC_SOURCES: dict[str, str] = {
     "cloudflare-workers": "https://developers.cloudflare.com/workers/llms.txt",
 }
 
+DOMAIN_AUTHORITIES: dict[str, list[dict[str, str]]] = {
+    "legal": [
+        {"name": "eur-lex-ai-act", "label": "EUR-Lex (EU AI Act 2024/1689)", "url": "https://eur-lex.europa.eu/eli/reg/2024/1689/oj"},
+        {"name": "bmj-uwg-7", "label": "Gesetze im Internet (German UWG sec. 7)", "url": "https://www.gesetze-im-internet.de/uwg_2004/__7.html"},
+    ],
+    "medical": [
+        {"name": "europe-pmc", "label": "Europe PMC (Clinical & MedTech)", "url": "https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=medical+device+AI&format=json&pageSize=3"},
+        {"name": "openfda-devices", "label": "openFDA (Medical Device Recalls)", "url": "https://api.fda.gov/device/recall.json?limit=3"},
+    ],
+    "cybersecurity": [
+        {"name": "cisa-kev", "label": "CISA KEV (Known Exploited Vulnerabilities)", "url": "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"},
+    ],
+    "finance": [
+        {"name": "eba-dora", "label": "EBA (European Banking Authority / DORA)", "url": "https://www.eba.europa.eu/news-press/news/rss.xml"},
+    ],
+}
+
 ALLOWED_DOC_HOSTS = {
     "code.claude.com",
     "platform.claude.com",
@@ -37,6 +54,12 @@ ALLOWED_DOC_HOSTS = {
     "aistudio.google.com",
     "modelcontextprotocol.io",
     "developers.cloudflare.com",
+    "eur-lex.europa.eu",
+    "www.gesetze-im-internet.de",
+    "www.ebi.ac.uk",
+    "api.fda.gov",
+    "www.cisa.gov",
+    "www.eba.europa.eu",
 }
 
 ARXIV_QUERIES = [
@@ -180,8 +203,25 @@ def check_official_docs(timeout: float = 10.0) -> tuple[list[dict], list[str]]:
     return docs, errors
 
 
-def run_live_radar(limit: int = 8, timeout: float = 12.0, include_docs: bool = True) -> dict:
-    """Fetch live arXiv + HN items and official platform llms.txt indexes."""
+def check_domain_authorities(domains: list[str] | None = None, timeout: float = 10.0) -> tuple[list[dict], list[str]]:
+    selected = domains or list(DOMAIN_AUTHORITIES.keys())
+    out: list[dict] = []
+    errors: list[str] = []
+    for dom in selected:
+        for src in DOMAIN_AUTHORITIES.get(dom, []):
+            try:
+                body = _http_get(src["url"], timeout=timeout)
+                rec = inspect_doc_source(src["name"], src["url"], body)
+                rec["domain"] = dom
+                rec["label"] = src["label"]
+                out.append(rec)
+            except Exception as exc:
+                errors.append(f"{dom}:{src['name']}: {exc}")
+    return out, errors
+
+
+def run_live_radar(limit: int = 8, timeout: float = 12.0, include_docs: bool = True, domains: list[str] | None = None) -> dict:
+    """Fetch live arXiv + HN items, official llms.txt indexes, and domain authority feeds."""
     candidates: list[dict] = []
     errors: list[str] = []
 
@@ -206,20 +246,31 @@ def run_live_radar(limit: int = 8, timeout: float = 12.0, include_docs: bool = T
         errors.extend(doc_errors)
     else:
         report["official_docs"] = []
+    auths, auth_errors = check_domain_authorities(domains=domains, timeout=min(timeout, 10.0))
+    report["domain_authorities"] = auths
+    errors.extend(auth_errors)
     report["fetch_errors"] = errors
     return report
 
 
 def format_markdown_digest(report: dict) -> str:
     docs = report.get("official_docs") or []
+    auths = report.get("domain_authorities") or []
     lines = [
-        f"# Ryle Daily Scientific & Platform Radar ({report['generated_at'][:10]})",
+        f"# Ryle Daily Scientific, Legal & Platform Radar ({report['generated_at'][:10]})",
         "",
-        f"- **Scanned:** {report['scanned_count']} open items (arXiv + Hacker News) and {len(docs)} official `llms.txt` doc indexes",
+        f"- **Scanned:** {report['scanned_count']} open items (arXiv + HN), {len(docs)} platform `llms.txt` indexes, {len(auths)} primary domain authorities",
         f"- **High-relevance signals:** {report['accepted_count']}",
         f"- **Quarantined by hygiene wall:** {report['quarantined_count']}",
         "",
     ]
+    if auths:
+        lines.append("## Primary Domain Authorities (Legal, Medical, Cyber, Finance)")
+        lines.append("")
+        for a in auths:
+            status = "clean" if a["ok"] else "quarantined"
+            lines.append(f"- **`{a['domain']}` / {a['label']}** ([{a['host']}]({a['url']})): `sha256:{a['sha256_prefix']}` ({status})")
+        lines.append("")
     if docs:
         lines.append("## Official Platform Docs Tracked (`llms.txt`, Allowlisted Hosts)")
         lines.append("")
