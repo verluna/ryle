@@ -1,0 +1,39 @@
+{
+  "ryle-trace": {
+    "enabled": true,
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PYTHONPATH=./src python3 -m ryle trace hook",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PYTHONPATH=./src python3 -m ryle trace hook",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "ryle-autonomous-gate": {
+    "enabled": false,
+    "Stop": [
+      {
+        "type": "command",
+        "command": "PYTHONPATH=./src python3 -m ryle gate --max-retries 2",
+        "timeout": 30
+      }
+    ]
+  }
+}

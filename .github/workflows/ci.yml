@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run Python unit tests
+        run: PYTHONPATH=src python3 -m unittest discover -s tests -v
+      - name: Run browser-to-Python parity tests
+        run: node --test web/test/parity.test.mjs
+      - name: Verify editable install and CLI
+        run: |
+          python3 -m pip install -e . --no-build-isolation
+          ryle doctor
+          ryle route pick --domain regulated-outreach --attempt 1
+          ryle route pick --domain regulated-outreach --attempt 2

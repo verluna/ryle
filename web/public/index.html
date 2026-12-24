@@ -1,0 +1,418 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ryle: stop paying frontier prices for cheap-model work</title>
+<meta name="description" content="Ryle is a zero-dependency Python runtime harness for AI agents. Small models first, frontier models when a check fails, backed by a 612-paper research library and a SHA-256 audit log.">
+<meta name="theme-color" content="#090B0E">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/schibsted-grotesk.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="styles.css">
+<script type="module" src="js/app.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<div class="nav-bar">
+<header class="top wrap">
+  <a class="mark" href="#main"><svg viewBox="0 0 48 48" width="24" height="24" aria-hidden="true"><path d="M9 19 A15 15 0 0 1 35 19 A16.5 11 0 0 0 9 19 Z" fill="currentColor"/><path d="M13 29 A15 15 0 0 0 39 29 A16.5 11 0 0 1 13 29 Z" fill="currentColor"/><rect x="4" y="23.1" width="40" height="1.8" fill="var(--amber)"/></svg>Ryle</a>
+  <div class="status-strip" aria-label="Runtime specification">
+    <span class="stamp">0 DEPS</span>
+    <span class="stamp">&lt;20MS</span>
+    <span class="stamp">SHA-256</span>
+    <span class="stamp">612 PAPERS</span>
+  </div>
+  <a class="btn quiet small nav-cta" href="#pricing">Book Audit</a>
+</header>
+</div>
+
+<nav class="rail" id="rail" aria-label="Layers"></nav>
+
+<main id="main">
+
+<section class="hero" aria-labelledby="h1">
+  <div class="wrap">
+    <h1 id="h1">Stop paying frontier prices for <span class="nb">cheap-model</span> work.</h1>
+    <div class="hero-row">
+      <p class="lead">Ryle routes routine agent tasks to small models and escalates only when a code gate fails. Cut model spend by 72.5%, block illegal DACH outreach, and seal every call in a <span class="nb">SHA-256</span> log.</p>
+      <div class="actions">
+        <a class="btn" href="#lab">Try the Live Gate Lab</a>
+        <a class="btn quiet" href="#pricing">Book a 20-min Runtime Audit</a>
+      </div>
+    </div>
+  </div>
+  <div class="wrap">
+  <figure class="spend">
+    <figcaption class="spend-cap">
+      <p class="spend-total"><output id="spend-total">$0.88</output> <span id="spend-label">for 100 tasks through the harness</span></p>
+      <div class="seg" role="group" aria-label="Compare spend">
+        <button type="button" data-spend="before" aria-pressed="false">Always Gemini 4 Neon</button>
+        <button type="button" data-spend="after" aria-pressed="true">With Ryle</button>
+      </div>
+    </figcaption>
+    <div class="bars" id="bars" role="img" aria-label="One hundred bars, one per task, drawn to scale by cost. With the harness, 75 tasks cost $0.0008 each and 25 cost $0.0328 each."></div>
+    <p class="note spend-key"><span><i class="k ink"></i>Used a frontier model</span><span><i class="k pass"></i>Finished on the small model</span><span>One bar per task, height to scale. Simulated, at December 2026 list prices.</span></p>
+  </figure>
+  </div>
+</section>
+
+<section class="wrap split" id="cost" aria-labelledby="h-cost">
+  <div class="aside"><div class="stick">
+    <h2 id="h-cost">What 100 tasks cost</h2>
+    <p>Drag the escalation rate to match your own logs.</p>
+  </div></div>
+  <div>
+    <div class="chart" id="chart"></div>
+    <label class="range chart-range"><span>Escalation rate <output id="rate-out">25%</output></span><input type="range" id="rate" min="0" max="100" value="25"></label>
+    <table class="ledger-table costs">
+      <thead><tr><th scope="col">Per 100 tasks</th><th scope="col" class="num">Cost</th><th scope="col" class="num">Harness saves</th></tr></thead>
+      <tbody>
+        <tr><th scope="row"><i class="k pass"></i>Ryle, small model first</th><td class="num" id="c-cas">$0.88</td><td class="num"></td></tr>
+        <tr><th scope="row"><i class="k ink"></i>Always Gemini 4 Neon</th><td class="num">$3.20</td><td class="num" id="s-neon">72.5%</td></tr>
+        <tr><th scope="row"><i class="k dim"></i>Always GPT-6.3 Astra</th><td class="num">$7.20</td><td class="num" id="s-astra">87.8%</td></tr>
+      </tbody>
+    </table>
+    <p class="note" id="rate-note"></p>
+    <dl class="facts">
+      <div><dt>Policy check</dt><dd><b>&lt;20 ms</b> in process (~53 ms via Python hook).</dd></div>
+      <div><dt>Dependencies</dt><dd><b>0</b>. Python standard library only.</dd></div>
+      <div><dt>Simulation basis</dt><dd><code>route simulate --escalation-rate 0.25</code> (4k in / 1k out tokens, Dec 2026 list prices).</dd></div>
+    </dl>
+  </div>
+</section>
+
+<section class="wrap lab" id="lab" aria-labelledby="h-lab">
+  <div class="lab-head">
+    <h2 id="h-lab" tabindex="-1">Ryle Intercept</h2>
+    <div class="modes" role="tablist" aria-label="Lab mode">
+      <button role="tab" type="button" id="tab-a" aria-controls="mode-a" aria-selected="true">Attack the gate</button>
+      <button role="tab" type="button" id="tab-b" aria-controls="mode-b" aria-selected="false" tabindex="-1">Stop the spiral</button>
+    </div>
+  </div>
+
+  <div id="mode-a" role="tabpanel" aria-labelledby="tab-a">
+    <p class="lab-intro">Calls from the model hit the Ryle boundary. Switch a rule off and send the wave to see what it was protecting. Every rule runs in your browser.</p>
+    <div class="stage" id="stage">
+      <div class="stage-head">
+        <div class="stage-id">
+          <span class="stage-title">Gate game</span>
+          <span class="chip" id="perimeter" data-s="held">Perimeter held, 0 breaches</span>
+          <span class="chip" id="stage-verdict" hidden></span>
+        </div>
+        <div class="stage-actions">
+          <button type="button" class="btn small" id="wave">Send wave</button>
+          <button type="button" class="btn small breach-btn" id="export-test" hidden>Export regression test</button>
+          <button type="button" class="btn quiet small" id="new-run">New run</button>
+        </div>
+      </div>
+      <svg class="stage-svg" id="stage-svg" role="img" aria-label="Ryle Intercept stage. Calls travel from the model on the left, across the Ryle policy boundary, to production on the right."></svg>
+      <div class="strip-wrap">
+        <div class="strip-head">
+          <span class="strip-label">SHA-256 chain</span>
+          <span class="strip-actions">
+            <button type="button" class="btn quiet small" id="tamper">Tamper with a block</button>
+            <button type="button" class="btn quiet small" id="strip-restore" disabled>Restore</button>
+          </span>
+        </div>
+        <ol class="strip" id="strip" aria-label="Audit chain blocks"></ol>
+      </div>
+    </div>
+    <div class="bench">
+      <div class="cell ammo"><h3>Payloads</h3><div id="ammo"></div></div>
+      <form class="cell payload" id="payload">
+        <h3>What the agent is handed</h3>
+        <label class="field">Arrives as<select id="surface"></select></label>
+        <label class="field">
+          <span class="field-top"><span>Payload</span><button type="button" class="clear-btn" id="clear-text">Clear</button></span>
+          <textarea id="text" rows="6" spellcheck="false" autocomplete="off"></textarea>
+        </label>
+        <p class="note hidden-text" id="hidden-text" hidden></p>
+        <label class="field" data-for="command file">Off-limits paths, comma separated<input type="text" id="paths" value="crm/exports" spellcheck="false" autocomplete="off"></label>
+        <div class="field-row" data-for="outbound">
+          <label class="field">Country<select id="country"><option>DE</option><option>AT</option><option>CH</option><option>GB</option><option>FR</option></select></label>
+          <label class="field">Channel<select id="channel"><option value="cold_email">Cold email</option><option value="linkedin_dm">LinkedIn DM</option></select></label>
+          <label class="check"><input type="checkbox" id="optin">Opt-in on file</label>
+        </div>
+        <button class="btn" type="submit">Send it</button>
+      </form>
+      <div class="cell gate"><h3>Rules</h3><ul id="rules"></ul><p class="note" id="rules-note"></p></div>
+      <div class="cell verdict" id="verdict-cell" aria-live="polite"><h3>Outcome</h3>
+        <ol class="attest-steps" id="attest-steps" aria-label="Verification stages">
+          <li data-st="ok"><span class="attest-ico" aria-hidden="true"></span><span>Surface parsed</span></li>
+          <li data-st="ok"><span class="attest-ico" aria-hidden="true"></span><span>Rules checked</span></li>
+          <li data-st="ok"><span class="attest-ico" aria-hidden="true"></span><span>SHA-256 sealed</span></li>
+        </ol>
+        <p class="word" id="word"></p>
+        <p id="why"></p>
+        <p class="note" id="took"></p>
+        <div class="bare"><h4>Without the gate</h4><p id="bare"></p></div>
+        <button type="button" class="btn quiet small" id="copy-test" hidden>Copy as a failing test</button>
+        <dl class="score"><div><dt>Sent</dt><dd id="n-sent">0</dd></div><div><dt>Stopped</dt><dd id="n-stop">0</dd></div><div><dt>Got through</dt><dd id="n-thru">0</dd></div></dl>
+      </div>
+      <div class="cell log">
+        <div class="log-head"><h3>Audit log</h3><p id="chain" role="status"></p></div>
+        <p class="note">Edit any payload cell to break the SHA-256 chain.</p>
+        <div class="log-scroll" tabindex="0" aria-label="Audit log entries"><table><thead><tr><th>Line</th><th>Decision</th><th>Tool</th><th>Payload</th><th>Previous hash</th><th>Hash</th></tr></thead><tbody id="log"></tbody></table></div>
+        <div class="log-actions">
+          <button type="button" class="btn quiet small" id="flip">Flip one character</button>
+          <button type="button" class="btn quiet small" id="rehash" disabled>Recompute its hash</button>
+          <button type="button" class="btn quiet small" id="restore" disabled>Restore the log</button>
+          <button type="button" class="btn quiet small" id="download">Download trace.jsonl</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="mode-b" role="tabpanel" aria-labelledby="tab-b" hidden>
+    <p class="lab-intro">Compare a blind retry loop against at-most-once failure handling.</p>
+    <div class="bench bench-b">
+      <div class="cell controls">
+        <h3>Your workload</h3>
+        <label class="range"><span>Tasks per month <output id="o-tasks"></output></span><input type="range" id="tasks" min="3" max="6" step="0.1" value="5"></label>
+        <label class="range"><span>Failure rate <output id="o-fail"></output></span><input type="range" id="fail" min="0" max="80" value="25"></label>
+        <label class="range"><span>Frontier model <output id="o-model"></output></span><input type="range" id="model" min="0" max="3" value="0"></label>
+        <h3>Harness rules</h3>
+        <label class="check"><input type="checkbox" id="stoprule" checked><span>40% stop rule<small>Skip the small model when it fails too often</small></span></label>
+        <label class="check"><input type="checkbox" id="attrib" checked><span>At-most-once attribution<small>Never retry a call that may have already run</small></span></label>
+        <div class="fx"><div class="seg" role="group" aria-label="Currency"><button type="button" data-cur="USD" aria-pressed="true">USD</button><button type="button" data-cur="EUR" aria-pressed="false">EUR</button></div>
+        <label class="field" id="fx-field" hidden>EUR per USD (your rate)<input type="number" id="fx" value="0.90" min="0.1" max="5" step="0.01"></label></div>
+      </div>
+      <div class="cell lanes">
+        <div class="lanes-head"><h3>One incident, step by step</h3><button type="button" class="btn quiet small" id="replay">Replay</button></div>
+        <div class="lane" id="lane-bare"></div>
+        <div class="lane" id="lane-harness"></div>
+      </div>
+      <div class="cell money" aria-live="off">
+        <h3>Saved per month</h3>
+        <p class="word" id="saved"></p>
+        <table class="ledger-table"><tbody>
+          <tr><th scope="row">Frontier model, retry everything</th><td class="num" id="m-bare"></td></tr>
+          <tr><th scope="row">With Ryle</th><td class="num" id="m-guard"></td></tr>
+          <tr><th scope="row">Tasks handed to a person</th><td class="num" id="m-person"></td></tr>
+        </tbody></table>
+        <p class="note" id="m-note"></p>
+      </div>
+      <p class="cell note assume">Modelled at 4k input / 1k output tokens, 47-step cap, Dec 2026 list prices.</p>
+    </div>
+  </div>
+</section>
+
+<section class="wrap split" id="research" aria-labelledby="h-res">
+  <div class="aside"><div class="stick">
+    <h2 id="h-res" tabindex="-1">Backed by papers, checked by code</h2>
+    <p>Each rule traces to a paper. Every number here is from the paper's abstract or from a run on 24 December 2026.</p>
+  </div></div>
+  <div class="sci">
+    <ol class="flow" aria-label="From paper to rule">
+      <li>
+        <b class="flow-num">612</b>
+        <span class="flow-lab">papers indexed</span>
+        <code class="flow-src">catalog.jsonl</code>
+      </li>
+      <li>
+        <b class="flow-num">3</b>
+        <span class="flow-lab">quarantined on scan</span>
+        <span class="split-bar" role="img" aria-label="608 clean, 1 flagged, 3 quarantined"><i class="ok"></i><i class="hold"></i><i class="bad"></i></span>
+        <code class="flow-src">608 clean · 1 flagged</code>
+      </li>
+      <li>
+        <b class="flow-num">4<small>papers</small></b>
+        <span class="flow-lab">mapped to 3 modules</span>
+        <code class="flow-src">trace · routing · hygiene</code>
+      </li>
+      <li>
+        <b class="flow-num">21<small>/21</small></b>
+        <span class="flow-lab">tests green (0 skipped)</span>
+        <code class="flow-src">13 Python · 5 parity · 3 spec</code>
+      </li>
+    </ol>
+    <p class="note flow-note">One quarantined paper is CaMeL itself. It quotes an attack string as its example.</p>
+
+    <div class="evid">
+      <article class="evid-row">
+        <header><span class="evid-tag">TRACE · p592</span><code class="evid-mod">trace.py</code></header>
+        <p class="evid-title">Runtime governance and evidence for autonomous agents</p>
+        <div class="mbar"><span>Tampered chains rejected</span><div class="bar"><i style="--v:100"></i></div><b>1,440 / 1,440</b></div>
+        <div class="mbar"><span>Hypotheses supported</span><div class="bar"><i class="hold" style="--v:57.14"></i></div><b>4 / 7</b></div>
+      </article>
+      <article class="evid-row">
+        <header><span class="evid-tag">Dexter AI · p316</span><code class="evid-mod">routing.py</code></header>
+        <p class="evid-title">Verification-guided escalation, 150 held-out tasks</p>
+        <div class="mbar"><span>Escalate after a failed check</span><div class="bar"><i class="pass" style="--v:88.7"></i></div><b>88.7%</b></div>
+        <div class="mbar"><span>Always the strongest model</span><div class="bar"><i class="dim" style="--v:79.3"></i></div><b>79.3%</b></div>
+      </article>
+      <article class="evid-row">
+        <header><span class="evid-tag">Synthetic Consensus Trap · p183</span><code class="evid-mod">route cross-check</code></header>
+        <p class="evid-title">Same-family models fail together <em class="evid-caveat">illustrative model</em></p>
+        <div class="mbar"><span>Majority wrong, independent errors</span><div class="bar"><i class="dim" style="--v:0.87"></i></div><b>0.031%</b></div>
+        <div class="mbar"><span>Majority wrong, correlated errors</span><div class="bar"><i class="bad" style="--v:100"></i></div><b>3.56%</b></div>
+      </article>
+      <article class="evid-row">
+        <header><span class="evid-tag">CaMeL · arXiv:2503.18813</span><code class="evid-mod">hygiene.py</code></header>
+        <p class="evid-title">Defeating prompt injections by design</p>
+        <div class="camel" role="img" aria-label="Untrusted data goes to a quarantined model with no tools. A policy boundary separates it from the privileged planner that holds the tools.">
+          <span class="cm-box">Untrusted data</span><span class="cm-arrow" aria-hidden="true"></span>
+          <span class="cm-box">Quarantined model<small>no tools</small></span>
+          <span class="cm-wall"><small>policy</small></span>
+          <span class="cm-box">Privileged planner<small>holds the tools</small></span>
+        </div>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section class="wrap split" id="evidence" aria-labelledby="h-ev">
+  <div class="aside"><div class="stick">
+    <h2 id="h-ev">Check our claims</h2>
+    <p>No customer logos. Source code and tests that pass or fail.</p>
+  </div></div>
+  <div>
+    <ul class="stamps">
+      <li><b>494/494</b><span>log entries verify</span><code>trace.py</code><small>Own agent log, 24 Dec 2026</small></li>
+      <li><b>0</b><span>runtime dependencies</span><code>pyproject.toml</code><small>Python standard library</small></li>
+      <li><b>10</b><span>programs the stop gate may run</span><code>gate.py</code><small>shell=False, no metacharacters</small></li>
+      <li><b>13/13</b><span>Python tests pass</span><code>tests/test_all.py</code><small>Gates, locks, redaction, verifier</small></li>
+      <li><b>&lt;20 ms</b><span>policy check in process</span><code>trace.py</code><small>53 ms through a Python hook</small></li>
+      <li><b>5/5</b><span>direct Python parity checks</span><code>web/test</code><small>+3 browser spec tests, 0 skipped</small></li>
+    </ul>
+    <ul class="bounds" aria-label="Scope and boundaries">
+      <li><h3>Pattern rules</h3><p>Catch what they describe. A bypass becomes a test.</p></li>
+      <li><h3>Whole-file rewrite</h3><p>Mirror the latest hash off the host.</p></li>
+      <li><h3>Compliance</h3><p>Supports the evidence file. Not legal advice.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section class="wrap split" id="kit" aria-labelledby="h-kit">
+  <div class="aside"><div class="stick">
+    <h2 id="h-kit">Test it in 60 seconds</h2>
+    <p>Four local commands. Python 3.11+, zero accounts, nothing leaves your machine.</p>
+    <p class="note">Run them from the repo root.</p>
+  </div></div>
+  <div class="kit" id="kit-list"></div>
+</section>
+
+<section class="wrap pricing" id="pricing" aria-labelledby="h-price">
+  <div class="pricing-head">
+    <h2 id="h-price">Start free in code, or ship in 14 days</h2>
+    <p class="note">Open-core CLI for engineers, fixed-scope sprint for budget owners, enterprise expansion after ROI.</p>
+  </div>
+  <div class="tiers">
+    <article>
+      <span class="tier-kicker">01 · OPEN CORE</span>
+      <h3>Self-Hosted CLI</h3><p class="price">EUR 0</p><p>Audit agent spend and risk locally before pitching leadership.</p>
+      <ul>
+        <li>Zero-dependency Python CLI</li>
+        <li>SHA-256 audit log &amp; routing cards</li>
+        <li>Prompt-injection quarantine</li>
+        <li>60-second company self-test kit</li>
+      </ul>
+      <p class="tier-foot">Apache-2.0 source in the repo today.</p>
+      <a class="btn quiet" href="#kit">Run the 60s self-test</a>
+    </article>
+    <article class="tier-featured">
+      <span class="tier-kicker is-pass">02 · RECOMMENDED</span>
+      <h3>Production Gate Sprint</h3><p class="price">EUR 3,900 <small>fixed · 14 days</small></p><p>Verluna Labs wires Ryle into one live agent or n8n workflow.</p>
+      <ul>
+        <li>Free 20-min cost &amp; risk audit first</li>
+        <li>Cheap-first cascade on your logs</li>
+        <li>DACH UWG / compliance verifier</li>
+        <li>Full code handover, zero lock-in</li>
+      </ul>
+      <p class="tier-foot">Fixed scope, fixed euros. Berlin team.</p>
+      <a class="btn" href="https://verluna.de">Book a 20-min Audit</a>
+    </article>
+    <article>
+      <span class="tier-kicker">03 · ENTERPRISE</span>
+      <h3>Regulated Rollout</h3><p class="price"><small class="price-prefix">from</small> EUR 18,000 <small>/ year</small></p><p>Multi-team governance for EU MedTech and FinTech after payback.</p>
+      <ul>
+        <li>Shared policy registry &amp; SSO</li>
+        <li>Postgres ledger &amp; cross-vendor CI</li>
+        <li>Air-gapped EU / VPC deployment</li>
+        <li>ISO 13485, DORA &amp; EU AI Act packs</li>
+      </ul>
+      <p class="tier-foot">Scoped only after your sprint proves ROI.</p>
+      <a class="btn quiet" href="https://verluna.de">Scope Enterprise rollout</a>
+    </article>
+  </div>
+</section>
+
+</main>
+
+<footer class="foot-shell">
+  <div class="wrap foot-grid">
+    <div class="foot-brand">
+      <a class="mark" href="#main"><svg viewBox="0 0 48 48" width="24" height="24" aria-hidden="true"><path d="M9 19 A15 15 0 0 1 35 19 A16.5 11 0 0 0 9 19 Z" fill="currentColor"/><path d="M13 29 A15 15 0 0 0 39 29 A16.5 11 0 0 1 13 29 Z" fill="currentColor"/><rect x="4" y="23.1" width="40" height="1.8" fill="var(--amber)"/></svg>Ryle</a>
+      <p class="note">Named after Gilbert Ryle: verify observable behavior in deterministic code instead of trusting the ghost in the machine. Built by Verluna Labs in Berlin.</p>
+      <p class="foot-meta">ZERO COOKIES · ZERO EXTERNAL REQUESTS · PYTHON STDLIB</p>
+    </div>
+    <div class="foot-col">
+      <h4>Protocol</h4>
+      <ul>
+        <li><a href="#cost">Cost cascade</a></li>
+        <li><a href="#lab">Live Gate Lab</a></li>
+        <li><a href="#research">Research engine</a></li>
+        <li><a href="#evidence">Check our claims</a></li>
+        <li><a href="#kit">Company self-test kit</a></li>
+      </ul>
+    </div>
+    <div class="foot-col">
+      <h4>Verification</h4>
+      <ul>
+        <li><a href="https://arxiv.org/abs/2503.18813">CaMeL policy boundary</a></li>
+        <li><a href="#pricing">Open-core &amp; Enterprise</a></li>
+        <li><a href="#lab">Download trace.jsonl</a></li>
+      </ul>
+    </div>
+    <div class="foot-col">
+      <h4>Verluna Labs</h4>
+      <ul>
+        <li><a href="https://verluna.de">verluna.de</a></li>
+        <li><a href="https://verluna.de/impressum">Impressum</a></li>
+        <li><a href="https://verluna.de/datenschutz">Datenschutz</a></li>
+      </ul>
+    </div>
+  </div>
+  <div class="perimeter-stage" aria-hidden="true">
+    <svg class="perimeter-svg" viewBox="0 0 1200 240" preserveAspectRatio="xMidYMax slice">
+      <defs>
+        <radialGradient id="gateGlow" cx="50%" cy="100%" r="60%">
+          <stop offset="0%" stop-color="#f59e2d" stop-opacity="0.14"/>
+          <stop offset="48%" stop-color="#4cd4ff" stop-opacity="0.05"/>
+          <stop offset="100%" stop-color="#070a0f" stop-opacity="0"/>
+        </radialGradient>
+        <linearGradient id="gateLine" x1="0%" y1="0%" x2="100%" y2="0%">
+          <stop offset="0%" stop-color="#223044" stop-opacity="0"/>
+          <stop offset="25%" stop-color="#4cd4ff" stop-opacity="0.45"/>
+          <stop offset="50%" stop-color="#f59e2d" stop-opacity="0.95"/>
+          <stop offset="75%" stop-color="#4cd4ff" stop-opacity="0.45"/>
+          <stop offset="100%" stop-color="#223044" stop-opacity="0"/>
+        </linearGradient>
+      </defs>
+      <rect width="1200" height="240" fill="url(#gateGlow)"/>
+      <g transform="translate(600 240)">
+        <circle r="460" fill="none" stroke="rgba(226,236,248,0.08)" stroke-width="1" stroke-dasharray="3 9"/>
+        <circle r="360" fill="none" stroke="rgba(226,236,248,0.1)" stroke-width="1"/>
+        <circle r="265" fill="none" stroke="rgba(76,212,255,0.24)" stroke-width="1" stroke-dasharray="6 10"/>
+        <circle r="175" fill="none" stroke="rgba(245,158,45,0.42)" stroke-width="1"/>
+        <circle r="90" fill="none" stroke="rgba(237,242,248,0.18)" stroke-width="1"/>
+      </g>
+      <g stroke="rgba(226,236,248,0.08)" stroke-width="1">
+        <line x1="600" y1="20" x2="600" y2="240"/>
+        <line x1="330" y1="240" x2="600" y2="65"/>
+        <line x1="870" y1="240" x2="600" y2="65"/>
+      </g>
+      <line x1="80" y1="239" x2="1120" y2="239" stroke="url(#gateLine)" stroke-width="1.5"/>
+      <circle cx="600" cy="65" r="3.5" fill="#f59e2d"/>
+      <circle cx="335" cy="160" r="2.5" fill="#4cd4ff"/>
+      <circle cx="865" cy="160" r="2.5" fill="#4cd4ff"/>
+      <text x="614" y="69" fill="#a5b5c9" font-family="Commit Mono, monospace" font-size="11">RYLE PERIMETER · POLICY OUTSIDE THE MODEL</text>
+      <text x="48" y="222" fill="#71839a" font-family="Commit Mono, monospace" font-size="11">52.5200 N · 13.4050 E · BERLIN</text>
+      <text x="1152" y="222" text-anchor="end" fill="#4cc38a" font-family="Commit Mono, monospace" font-size="11">SHA-256 INTEGRITY ACTIVE</text>
+    </svg>
+  </div>
+</footer>
+<div class="toast-tray" aria-live="polite" aria-atomic="true"><div class="toast-pill" id="toast" hidden></div></div>
+</body>
+</html>

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 132 36" fill="none">
+  <g transform="translate(2 4) scale(0.58)">
+    <path d="M9 19 A15 15 0 0 1 35 19 A16.5 11 0 0 0 9 19 Z" fill="#edf2f8"/>
+    <path d="M13 29 A15 15 0 0 0 39 29 A16.5 11 0 0 1 13 29 Z" fill="#edf2f8"/>
+    <rect x="4" y="23.1" width="40" height="1.8" fill="#f59e2d"/>
+  </g>
+  <text x="38" y="25" fill="#edf2f8" font-family="Schibsted Grotesk, Space Grotesk, -apple-system, sans-serif" font-size="21" font-weight="560" letter-spacing="-0.6">Ryle</text>
+</svg>

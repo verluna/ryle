@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ryle"
+version = "0.1.0"
+description = "Ryle: research-backed, vendor-agnostic runtime harness for AI agents. Verify observable behavior in deterministic code instead of trusting the ghost in the machine."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+ryle = "ryle.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

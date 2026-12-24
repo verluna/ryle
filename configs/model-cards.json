@@ -1,0 +1,168 @@
+{
+  "schema_version": "1.0",
+  "updated_at": "2026-12-24",
+  "research_basis": [
+    "p316 (Dexter AI: declarative model cards, monotonic escalation, fault isolation)",
+    "p567 (The Harness Is the Contract: vendor-agnostic policy gates outside the model)",
+    "p183 & p190 (Synthetic Consensus Trap / Belief Propagation: cross-family verification)",
+    "p172 (CPT Anchor-5: recalibrate judges whenever model versions change)",
+    "prime-edge (at-most-once failure attribution: separate explicit non-delivery from ambiguous post-dispatch failure)",
+    "prime-agent (arXiv:2608.23552: deterministic autonomous-gate Stop hook)"
+  ],
+  "defaults": {
+    "stop_rule_max_escalation_rate": 0.40,
+    "explicit_non_delivery_errors": [
+      "HTTP 429",
+      "rate_limit",
+      "connection_refused",
+      "dial_refused",
+      "dns_error",
+      "local_tunnel_lost",
+      "pre_dispatch_timeout"
+    ],
+    "ambiguous_post_dispatch_errors": [
+      "mid_prefill_503",
+      "ambiguous_503",
+      "HTTP 503",
+      "HTTP 504",
+      "gateway_timeout",
+      "stream_reset",
+      "read_timeout_after_send"
+    ]
+  },
+  "models": {
+    "gemini-3.5-flash-lite": {
+      "family": "google",
+      "tier": 1,
+      "strength": 1,
+      "input_usd_per_mtok": 0.10,
+      "output_usd_per_mtok": 0.40,
+      "context_tokens": 1000000,
+      "strengths": ["high-throughput", "cheap-first-pass", "lead-enrichment", "drafting"],
+      "caveats": ["Always pair with deterministic verifier before external output."],
+      "verified_date": "2026-12-24"
+    },
+    "gemini-helium": {
+      "family": "google",
+      "tier": 1,
+      "strength": 2,
+      "input_usd_per_mtok": 0.30,
+      "output_usd_per_mtok": 1.20,
+      "context_tokens": 1000000,
+      "strengths": ["fast-subagents", "browser-automation", "structured-extraction"],
+      "caveats": ["Escalate to Tier 2 on multi-file refactors or failed checks."],
+      "verified_date": "2026-12-24"
+    },
+    "claude-haiku-5-5": {
+      "family": "anthropic",
+      "tier": 1,
+      "strength": 2,
+      "input_usd_per_mtok": 1.00,
+      "output_usd_per_mtok": 5.00,
+      "context_tokens": 200000,
+      "strengths": ["fast-code-checks", "short-triage", "claude-code-cheap-rung"],
+      "caveats": ["Verify multi-file edits with tests."],
+      "verified_date": "2026-12-24"
+    },
+    "intellect-4": {
+      "family": "prime-intellect",
+      "tier": 1,
+      "strength": 3,
+      "input_usd_per_mtok": 0.60,
+      "output_usd_per_mtok": 2.40,
+      "context_tokens": 1000000,
+      "strengths": ["rlm-native", "long-horizon-automation", "office-qa", "open-weight-13b-284b-moe", "0.84x-episode-cost"],
+      "caveats": ["Text-only (no native vision); pricing estimate based on Prime Inference/OpenRouter Flash tier, verify live billing before batch jobs."],
+      "verified_date": "2026-12-24"
+    },
+    "gemini-4-neon": {
+      "family": "google",
+      "tier": 2,
+      "strength": 4,
+      "input_usd_per_mtok": 3.50,
+      "output_usd_per_mtok": 18.00,
+      "context_tokens": 1000000,
+      "strengths": ["antigravity-primary", "parallel-workflows", "tool-orchestration", "fast-frontier"],
+      "caveats": ["Use a non-Google verifier for critical security or architecture sign-offs."],
+      "verified_date": "2026-12-24"
+    },
+    "claude-opus-5-6": {
+      "family": "anthropic",
+      "tier": 2,
+      "strength": 5,
+      "input_usd_per_mtok": 4.00,
+      "output_usd_per_mtok": 20.00,
+      "context_tokens": 1000000,
+      "strengths": ["agentic-coding", "terminal-tasks", "half-cost-of-astra", "cross-family-reviewer"],
+      "caveats": ["Dec 23 HN signal: validate JSON schemas deterministically in the harness rather than relying on guaranteed JSON mode."],
+      "verified_date": "2026-12-24"
+    },
+    "gemini-4-carbon": {
+      "family": "google",
+      "tier": 3,
+      "strength": 5,
+      "input_usd_per_mtok": 6.00,
+      "output_usd_per_mtok": 30.00,
+      "context_tokens": 1000000,
+      "strengths": ["deep-reasoning", "hard-coding", "complex-architecture"],
+      "caveats": ["Reserve for Tier 3 escalations where Tier 2 fails verification."],
+      "verified_date": "2026-12-24"
+    },
+    "gpt-6.3-astra": {
+      "family": "openai",
+      "tier": 3,
+      "strength": 5,
+      "input_usd_per_mtok": 8.00,
+      "output_usd_per_mtok": 40.00,
+      "context_tokens": 1050000,
+      "strengths": ["scientific-computing", "heavy-quantitative-analysis", "cross-family-audit"],
+      "caveats": ["2x token price of Claude Opus 5.6; never use as Tier 1 default."],
+      "verified_date": "2026-12-24"
+    }
+  },
+  "ladders": {
+    "antigravity-harness": {
+      "default": {
+        "rungs": ["gemini-helium", "gemini-4-neon", "claude-opus-5-6"],
+        "verifier": "python3 -m unittest discover -s tests",
+        "cross_family_verifier": "claude-opus-5-6"
+      },
+      "coding_and_terminal": {
+        "rungs": ["gemini-helium", "claude-opus-5-6", "gemini-4-carbon"],
+        "verifier": "pytest / project test suite",
+        "cross_family_verifier": "gemini-4-neon"
+      },
+      "scientific_and_quant": {
+        "rungs": ["gemini-4-neon", "gpt-6.3-astra"],
+        "verifier": "deterministic calculation & full-text citation check",
+        "cross_family_verifier": "claude-opus-5-6"
+      },
+      "long_horizon_automation": {
+        "rungs": ["intellect-4", "gemini-4-neon", "claude-opus-5-6"],
+        "verifier": "ryle gate (deterministic Stop hook test)",
+        "cross_family_verifier": "claude-opus-5-6"
+      }
+    },
+    "regulated-outreach": {
+      "default": {
+        "rungs": ["gemini-3.5-flash-lite", "gemini-4-neon"],
+        "verifier": "python3 examples/verify_outreach.py",
+        "cross_family_verifier": "claude-opus-5-6"
+      }
+    },
+    "enterprise-gtm": {
+      "default": {
+        "rungs": ["claude-haiku-5-5", "claude-opus-5-6"],
+        "verifier": "deterministic schema + GTM benchmark checks",
+        "cross_family_verifier": "gemini-4-neon"
+      }
+    },
+    "verluna-content": {
+      "default": {
+        "rungs": ["gemini-3.5-flash-lite", "gemini-4-neon", "claude-opus-5-6"],
+        "verifier": "no-ai-slop + citation check against research-library",
+        "cross_family_verifier": "claude-opus-5-6"
+      }
+    }
+  }
+}
