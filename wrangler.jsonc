@@ -1,0 +1,13 @@
+{
+  "name": "ryle",
+  "compatibility_date": "2026-12-24",
+  "assets": {
+    "directory": "./web/public"
+  },
+  "routes": [
+    {
+      "pattern": "ryle.verluna.de",
+      "custom_domain": true
+    }
+  ]
+}
