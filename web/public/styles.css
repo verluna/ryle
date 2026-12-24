@@ -189,7 +189,9 @@ input[type="range"]::-moz-range-thumb {
   border: 1px solid var(--line); background: var(--bg-deep);
   font: 11px/1 var(--mono); letter-spacing: .04em; color: var(--ink-3);
 }
-.nav-cta { min-height: 34px; padding: 6px 14px; font-size: 13px; }
+.nav-actions { display: inline-flex; align-items: center; gap: 8px; }
+.nav-cta, .nav-gh { min-height: 34px; padding: 6px 13px; font-size: 13px; }
+.nav-gh { display: inline-flex; align-items: center; gap: 7px; }
 h2[tabindex="-1"]:focus { outline: none; }
 
 /* Option C: Fixed Left-Edge Vertical Ruler Rail */
