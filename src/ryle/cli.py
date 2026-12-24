@@ -6,7 +6,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import __version__, gate, hygiene, mcp_server, papers, persistence, refine, routing, trace
+from . import __version__, gate, hygiene, mcp_server, papers, persistence, radar, refine, routing, trace
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -77,6 +77,10 @@ def main(argv: list[str] | None = None) -> int:
 
     sp.add_parser("mcp", help="Run zero-dependency stdio MCP Apps server (ui://ryle/scorecard.html)")
     sp.add_parser("demo", help="Run a 10-second plain-English tour showing what Ryle saves and blocks")
+    rd = sp.add_parser("radar", help="Run hygiene-gated daily arXiv + HN scientific and security radar")
+    rd.add_argument("--limit", type=int, default=8)
+    rd.add_argument("--markdown", action="store_true", help="Emit Markdown digest instead of JSON")
+    rd.add_argument("--out", type=Path, default=None, help="Optional file path to write the digest")
 
     a = ap.parse_args(argv)
 
@@ -188,6 +192,14 @@ def main(argv: list[str] | None = None) -> int:
 
     if a.cmd == "mcp":
         return mcp_server.serve_stdio()
+
+    if a.cmd == "radar":
+        rep = radar.run_live_radar(limit=a.limit)
+        rendered = radar.format_markdown_digest(rep) if a.markdown else json.dumps(rep, indent=2, ensure_ascii=False)
+        if a.out is not None:
+            a.out.write_text(rendered + "\n", encoding="utf-8")
+        print(rendered)
+        return 0
 
     if a.cmd == "demo":
         cards = routing.load_cards()

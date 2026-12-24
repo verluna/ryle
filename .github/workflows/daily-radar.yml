@@ -1,0 +1,46 @@
+name: Daily Scientific Radar
+
+on:
+  schedule:
+    - cron: "0 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  radar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run full regression suite before radar
+        run: |
+          PYTHONPATH=src python3 -m unittest discover -s tests -v
+          node --test web/test/parity.test.mjs
+      - name: Run hygiene-gated arXiv + HN radar
+        run: |
+          PYTHONPATH=src python3 -m ryle radar --limit 6 --out radar.json
+          PYTHONPATH=src python3 -m ryle radar --limit 6 --markdown --out radar-digest.md
+      - name: Open or update daily triage issue when signals exist
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          COUNT=$(python3 -c 'import json; d=json.load(open("radar.json")); print(d["accepted_count"] + d["quarantined_count"])')
+          if [ "$COUNT" -eq 0 ]; then
+            echo "No new high-relevance signals today; skipping issue creation."
+            exit 0
+          fi
+          TITLE="[Daily Radar] Scientific & Security Signals ($(date -u +%Y-%m-%d))"
+          EXISTING=$(gh issue list --state open --search "in:title \"[Daily Radar]\"" --json number -q '.[0].number // empty')
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" --body-file radar-digest.md
+          else
+            gh issue create --title "$TITLE" --body-file radar-digest.md
+          fi
