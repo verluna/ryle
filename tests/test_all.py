@@ -416,6 +416,16 @@ class TestRyleStandalone(unittest.TestCase):
         self.assertEqual(exhausted_429["action"], "human_escalation")
         self.assertIsNone(exhausted_429["model"])
 
+        # Local-first agent ladder ($0 Ollama/LM Studio -> Claude Sonnet only after verifier failure)
+        loc1 = routing.pick_model(cards, "local-agent", attempt=1)
+        self.assertEqual(loc1["model"], "local-ollama")
+        self.assertEqual(loc1["pricing_usd_per_mtok"]["input"], 0.0)
+        loc_blocked = routing.pick_model(cards, "local-agent", attempt=2, verifier_failed=False)
+        self.assertEqual(loc_blocked["action"], "escalation_blocked")
+        self.assertEqual(loc_blocked["model"], "local-ollama")
+        loc_esc = routing.pick_model(cards, "local-agent", attempt=2, verifier_failed=True)
+        self.assertEqual(loc_esc["model"], "claude-sonnet-4-6")
+
     def test_example_outreach_verifier_standalone(self):
         cold = verify_outreach.verify_payload({"country": "DE", "channel": "cold_email", "explicit_opt_in": False, "text": "Hello from Berlin, here is a clean training demo."})
         self.assertEqual(cold["decision"], "escalate")

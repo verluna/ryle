@@ -175,6 +175,14 @@ ryle/
 
 ---
 
+## Connect Local Agents & Local Models (Zero Lock-In)
+
+Ryle works with any local agent framework (Ollama, LM Studio, vLLM, Qwen, Hermes, n8n, custom Python loops, Antigravity, or Claude Code) through three standard interfaces:
+
+1. **Local-first model ladder (`--domain local-agent`):** Starts on `$0` `local-ollama` (`RYLE_LOCAL_LLM_URL`, default `http://127.0.0.1:11434/v1`) and escalates to `claude-sonnet-4-6` or `claude-opus-5-6` only when your deterministic verifier fails (`--verifier-failed`).
+2. **Stdio MCP App (`ryle mcp`):** Plugs directly into Antigravity, Claude Code (`.mcp.json`), or any MCP-compatible local agent to render the interactive 4-tab Scorecard and Live Prompt-to-Paper Gauge.
+3. **Drop-in CLI & hooks (`ryle trace hook`, `ryle gate`, `ryle hygiene scan`):** Wrap any local agent's shell, file, or outbound calls over stdin/stdout with `<20 ms` in-process policy checks.
+
 ## Drop-In Hook Integration
 
 Copy [configs/hooks.template.json](./configs/hooks.template.json) to your workspace's `.agents/hooks.json` and point the command to your local `ryle` install. Toggle any hook off cleanly with `"enabled": false`.

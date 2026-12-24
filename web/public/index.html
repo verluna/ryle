@@ -9,11 +9,11 @@
 <meta property="og:url" content="https://ryle.verluna.de/">
 <meta property="og:title" content="Ryle | Cut AI agent costs up to 72%">
 <meta property="og:description" content="Route routine work to small models, block hidden prompt attacks in under 20 ms, and prove every step with 612+ scientific papers.">
-<meta property="og:image" content="https://ryle.verluna.de/og-ryle.jpg">
+<meta property="og:image" content="https://ryle.verluna.de/og-ryle.jpg?v=2">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Ryle | Cut AI agent costs up to 72%">
 <meta name="twitter:description" content="Route routine work to small models, block hidden prompt attacks in under 20 ms, and prove every step with 612+ scientific papers.">
-<meta name="twitter:image" content="https://ryle.verluna.de/og-ryle.jpg">
+<meta name="twitter:image" content="https://ryle.verluna.de/og-ryle.jpg?v=2">
 <meta name="theme-color" content="#090B0E">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="preload" href="fonts/schibsted-grotesk.woff2" as="font" type="font/woff2" crossorigin>
@@ -81,14 +81,16 @@
       <thead><tr><th scope="col">Per 100 tasks</th><th scope="col" class="num">Cost</th><th scope="col" class="num">Harness saves</th></tr></thead>
       <tbody>
         <tr><th scope="row"><i class="k pass"></i>Ryle, small model first</th><td class="num" id="c-cas">$0.88</td><td class="num"></td></tr>
+        <tr><th scope="row"><i class="k dim"></i>Always Claude Sonnet (Claude Code)</th><td class="num">$2.70</td><td class="num" id="s-sonnet">67.4%</td></tr>
         <tr><th scope="row"><i class="k ink"></i>Always Gemini 4 Neon</th><td class="num">$3.20</td><td class="num" id="s-neon">72.5%</td></tr>
+        <tr><th scope="row"><i class="k hold"></i>Always Claude Opus 5.6 (Claude Code)</th><td class="num">$3.60</td><td class="num" id="s-opus">75.6%</td></tr>
         <tr><th scope="row"><i class="k dim"></i>Always GPT-6.3 Astra</th><td class="num">$7.20</td><td class="num" id="s-astra">87.8%</td></tr>
       </tbody>
     </table>
     <p class="note" id="rate-note"></p>
     <dl class="facts">
       <div><dt>Policy check</dt><dd><b>&lt;20 ms</b> in process (~53 ms via Python hook).</dd></div>
-      <div><dt>Dependencies</dt><dd><b>0</b>. Python standard library only.</dd></div>
+      <div><dt>Local agents</dt><dd>Connect <b>Ollama / vLLM / LM Studio</b> (<code>--domain local-agent</code>) or any local agent via <code>ryle mcp</code> and stdio hooks.</dd></div>
       <div><dt>Simulation basis</dt><dd><code>route simulate --escalation-rate 0.25</code> (4k in / 1k out tokens, Dec 2026 list prices).</dd></div>
     </dl>
   </div>
@@ -183,7 +185,7 @@
         <h3>Your workload</h3>
         <label class="range"><span>Tasks per month <output id="o-tasks"></output></span><input type="range" id="tasks" min="3" max="6" step="0.1" value="5"></label>
         <label class="range"><span>Failure rate <output id="o-fail"></output></span><input type="range" id="fail" min="0" max="80" value="25"></label>
-        <label class="range"><span>Frontier model <output id="o-model"></output></span><input type="range" id="model" min="0" max="3" value="0"></label>
+        <label class="range"><span>Frontier model <output id="o-model"></output></span><input type="range" id="model" min="0" max="4" value="1"></label>
         <h3>Harness rules</h3>
         <label class="check"><input type="checkbox" id="stoprule" checked><span>40% stop rule<small>Skip the small model when it fails too often</small></span></label>
         <label class="check"><input type="checkbox" id="attrib" checked><span>At-most-once attribution<small>Never retry a call that may have already run</small></span></label>

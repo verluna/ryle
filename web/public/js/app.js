@@ -83,7 +83,11 @@ async function copy(text, button, useIcon = false) {
 
 /* Cost chart */
 {
-  const neon = 100 * taskCost("gemini-4-neon"), astra = 100 * taskCost("gpt-6.3-astra"), breakeven = 1 - taskCost(CHEAP) / taskCost("gemini-4-neon");
+  const sonnet = 100 * taskCost("claude-sonnet-4-6");
+  const neon = 100 * taskCost("gemini-4-neon");
+  const opus = 100 * taskCost("claude-opus-5-6");
+  const astra = 100 * taskCost("gpt-6.3-astra");
+  const breakeven = 1 - taskCost(CHEAP) / taskCost("gemini-4-neon");
   const draw = () => {
     const box = $("chart"), W = box.clientWidth, H = box.clientHeight, rate = $("rate").value / 100, cost = cascade(100, rate);
     const L = 6, R = W - 6, T = 14, B = H - 30;
@@ -105,9 +109,11 @@ async function copy(text, button, useIcon = false) {
       <path d="M${x(STOP_RATE)} ${T}V${B}" stroke="rgba(245, 158, 45, 0.35)" stroke-dasharray="3 4"/>
       <path d="${areaPath}" fill="url(#casArea)"/>
       <path d="M${L} ${B}H${R}" stroke="rgba(226,236,248,0.16)"/>
-      <path d="M${L} ${y(astra)}H${R}" stroke="#71839a" stroke-width="1.5" stroke-dasharray="4 5"/><text x="${L}" y="${y(astra) + 22}">Always GPT-6.3 Astra, $${astra.toFixed(2)}</text>
-      <path d="M${L} ${y(neon)}H${R}" stroke="#4cd4ff" stroke-width="1.75"/><text x="${L}" y="${y(neon) - 10}" fill="#4cd4ff">Always Gemini 4 Neon, $${neon.toFixed(2)}</text>
-      <text x="${x(STOP_RATE) + 12}" y="${y(5.4)}" fill="#f59e2d">Past 40%, stop rule</text><text x="${x(STOP_RATE) + 12}" y="${y(5.4) + 19}">skips the small model</text>
+      <path d="M${L} ${y(astra)}H${R}" stroke="#71839a" stroke-width="1.5" stroke-dasharray="4 5"/><text x="${L}" y="${y(astra) + 20}">Always GPT-6.3 Astra, $${astra.toFixed(2)}</text>
+      <path d="M${L} ${y(opus)}H${R}" stroke="rgba(245, 158, 45, 0.72)" stroke-width="1.5" stroke-dasharray="5 4"/><text x="${R}" y="${y(opus) - 8}" text-anchor="end" fill="#f59e2d">Claude Opus 5.6, $${opus.toFixed(2)}</text>
+      <path d="M${L} ${y(neon)}H${R}" stroke="#4cd4ff" stroke-width="1.75"/><text x="${L}" y="${y(neon) - 8}" fill="#4cd4ff">Gemini 4 Neon, $${neon.toFixed(2)}</text>
+      <path d="M${L} ${y(sonnet)}H${R}" stroke="rgba(154, 167, 184, 0.55)" stroke-width="1.25" stroke-dasharray="3 4"/><text x="${R}" y="${y(sonnet) + 16}" text-anchor="end" fill="#9aa7b8">Claude Sonnet, $${sonnet.toFixed(2)}</text>
+      <text x="${x(STOP_RATE) + 12}" y="${y(5.5)}" fill="#f59e2d">Past 40%, stop rule</text><text x="${x(STOP_RATE) + 12}" y="${y(5.5) + 18}">skips the small model</text>
       <path d="M${x(0)} ${y(cascade(100, 0))}L${x(1)} ${y(cascade(100, 1))}" stroke="#4cc38a" stroke-width="2.75"/>
       <path d="M${x(rate)} ${y(cost)}V${B}" stroke="#f59e2d" stroke-dasharray="3 3"/>
       <circle cx="${x(rate)}" cy="${y(cost)}" r="6" fill="#f59e2d" stroke="#070a0f" stroke-width="2.5"/>
@@ -117,7 +123,9 @@ async function copy(text, button, useIcon = false) {
     const save = (other) => (cost <= other ? `${((1 - cost / other) * 100).toFixed(1)}%` : "Costs more");
     $("rate-out").textContent = `${Math.round(rate * 100)}%`;
     $("c-cas").textContent = `$${cost.toFixed(2)}`;
+    $("s-sonnet").textContent = save(sonnet);
     $("s-neon").textContent = save(neon);
+    $("s-opus").textContent = save(opus);
     $("s-astra").textContent = save(astra);
     $("rate-note").textContent = rate > STOP_RATE
       ? `This line shows the cascade without the stop rule. On tokens alone it stays cheaper than Neon up to ${(breakeven * 100).toFixed(1)}%. The rule trips at 40% because by then too many people are waiting on answers that get thrown away.`

@@ -2,13 +2,14 @@
 // test/parity.test.mjs fails if they drift.
 export const MODELS = {
   "gemini-3.5-flash-lite": { name: "Gemini 3.5 Flash-Lite", in: 0.1, out: 0.4 },
+  "claude-sonnet-4-6": { name: "Claude Sonnet 4.6", in: 3, out: 15 },
   "gemini-4-neon": { name: "Gemini 4 Neon", in: 3.5, out: 18 },
   "claude-opus-5-6": { name: "Claude Opus 5.6", in: 4, out: 20 },
   "gemini-4-carbon": { name: "Gemini 4 Carbon", in: 6, out: 30 },
   "gpt-6.3-astra": { name: "GPT-6.3 Astra", in: 8, out: 40 },
 };
 export const CHEAP = "gemini-3.5-flash-lite";
-export const FRONTIER = ["gemini-4-neon", "claude-opus-5-6", "gemini-4-carbon", "gpt-6.3-astra"];
+export const FRONTIER = ["claude-sonnet-4-6", "gemini-4-neon", "claude-opus-5-6", "gemini-4-carbon", "gpt-6.3-astra"];
 export const STOP_RATE = 0.4;
 export const STEP_LIMIT = 47;
 const IN = 4000, OUT = 1000;

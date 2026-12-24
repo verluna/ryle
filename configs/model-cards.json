@@ -31,6 +31,19 @@
     ]
   },
   "models": {
+    "local-ollama": {
+      "family": "local",
+      "tier": 1,
+      "strength": 1,
+      "input_usd_per_mtok": 0.00,
+      "output_usd_per_mtok": 0.00,
+      "context_tokens": 128000,
+      "endpoint_env": "RYLE_LOCAL_LLM_URL",
+      "default_endpoint": "http://127.0.0.1:11434/v1",
+      "strengths": ["zero-token-cost", "privacy-first", "ollama-vllm-lmstudio", "local-agent-default"],
+      "caveats": ["Always gate external tool calls with trace.py and escalate to cloud tier 2 only on verifier failure."],
+      "verified_date": "2026-12-25"
+    },
     "gemini-3.5-flash-lite": {
       "family": "google",
       "tier": 1,
@@ -62,6 +75,17 @@
       "context_tokens": 200000,
       "strengths": ["fast-code-checks", "short-triage", "claude-code-cheap-rung"],
       "caveats": ["Verify multi-file edits with tests."],
+      "verified_date": "2026-12-24"
+    },
+    "claude-sonnet-4-6": {
+      "family": "anthropic",
+      "tier": 2,
+      "strength": 4,
+      "input_usd_per_mtok": 3.00,
+      "output_usd_per_mtok": 15.00,
+      "context_tokens": 1000000,
+      "strengths": ["claude-code-default", "balanced-coding", "fast-tool-use"],
+      "caveats": ["Escalate to Opus 5.6 or cross-family audit on high-risk security or concurrency changes."],
       "verified_date": "2026-12-24"
     },
     "intellect-4": {
@@ -121,6 +145,13 @@
     }
   },
   "ladders": {
+    "local-agent": {
+      "default": {
+        "rungs": ["local-ollama", "claude-sonnet-4-6", "claude-opus-5-6"],
+        "verifier": "python3 -m unittest discover -s tests",
+        "cross_family_verifier": "gemini-4-neon"
+      }
+    },
     "antigravity-harness": {
       "default": {
         "rungs": ["gemini-helium", "gemini-4-neon", "claude-opus-5-6"],
