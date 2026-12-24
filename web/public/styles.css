@@ -342,6 +342,22 @@ h1 { font-size: clamp(2.75rem, 6vw, 5.25rem); line-height: .99; letter-spacing: 
 .corpus-bars .mbar { grid-template-columns: minmax(0, 1.5fr) minmax(90px, 1fr) 94px; }
 .corpus-bars .bar i.cyan { background: var(--cyan); }
 .corpus-bars .bar i.muted { background: var(--ink-3); }
+.living-box {
+  display: flex; flex-direction: column; gap: 12px;
+  padding: 16px 18px; border-radius: var(--r-md);
+  border: 1px solid var(--line); background: var(--bg-deep);
+}
+.living-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.living-card {
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 12px 13px; border-radius: var(--r-ctrl);
+  border: 1px solid var(--line); background: var(--bg);
+}
+.living-card header { display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; }
+.living-card p { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--ink-2); }
+.living-card a { color: var(--ink); text-decoration: underline; text-underline-offset: 2px; text-decoration-color: var(--line-strong); }
+.living-card a:hover { color: var(--amber); text-decoration-color: var(--amber); }
+@media (max-width: 900px) { .living-grid { grid-template-columns: 1fr; } }
 .split-bar { display: flex; gap: 2px; height: 6px; margin: 4px 0 2px; }
 .split-bar i { display: block; height: 100%; border-radius: 2px; }
 .split-bar .ok { flex: 608; background: var(--pass); }

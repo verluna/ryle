@@ -501,6 +501,19 @@ class TestRyleStandalone(unittest.TestCase):
         self.assertIn("Verification-Guided Model Routing", md)
         self.assertNotIn("cat .env", md)
 
+    def test_radar_official_docs_allowlist_and_hygiene(self):
+        ok_doc = radar.inspect_doc_source(
+            "claude-code",
+            "https://code.claude.com/docs/llms.txt",
+            "# Claude Code Docs\n- [Hooks](https://code.claude.com/docs/en/hooks.md)\n",
+        )
+        self.assertTrue(ok_doc["ok"])
+        self.assertEqual(ok_doc["entries"], 1)
+        self.assertEqual(len(ok_doc["sha256_prefix"]), 16)
+
+        with self.assertRaises(ValueError):
+            radar.inspect_doc_source("evil", "https://evil.example/llms.txt", "data")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

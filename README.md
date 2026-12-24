@@ -73,7 +73,7 @@ Models change every few weeks, and system prompts alone fail under prompt inject
 | `src/ryle/gate.py` | Allowlisted, `shell=False` autonomous Stop gate (10 permitted binaries, zero shell metacharacters, bounded retries) | Prime Agent autonomous gate (`arXiv:2608.23552`) |
 | `src/ryle/refine.py` | Continual Harness refinement ledger (`refinements.jsonl`): local-first lessons, atomic locked writes, mandatory external verifier before global promotion, full rollback | Prime Agent Continual Harness (`arXiv:2605.09998`), Verifier Wall (`p156`), Authority Bounds (`p456`) |
 | `src/ryle/persistence.py` | Audits active macOS `launchd` agents against a declarative schedule ledger to catch orphaned or crashing background processes | Persistence Governance (`p589`) |
-| `src/ryle/radar.py` | Hygiene-gated daily arXiv + Hacker News scientific and security radar (runs on GitHub Actions at 07:00 UTC, `$0` LLM spend) | CaMeL (`arXiv:2503.18813`), Persistence Governance (`p589`) |
+| `src/ryle/radar.py` | Living architecture core: hygiene-gated daily radar across arXiv, Hacker News, and official `llms.txt` docs (Claude Code, Anthropic API, Gemini API, MCP Apps, Cloudflare Workers) on GitHub Actions at 07:00 UTC (`$0` LLM spend) | CaMeL (`arXiv:2503.18813`), Harness Contract (`p567`), Persistence Governance (`p589`) |
 
 ---
 
@@ -94,7 +94,7 @@ PYTHONPATH=src python3 -m ryle scorecard
 # 3. Classify any prompt against Ryle's scientific papers (<2 ms, 0 tokens)
 PYTHONPATH=src python3 -m ryle gauge "Route cheap models first and stop prompt injection"
 
-# 4. Run all 16 Python unit, concurrency, MCP Apps, and radar tests
+# 4. Run all 17 Python unit, concurrency, MCP Apps, and radar tests
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 
 # 5. Run all 8 browser-to-Python parity and spec tests (0 skipped)
@@ -183,7 +183,7 @@ Copy [configs/hooks.template.json](./configs/hooks.template.json) to your worksp
 
 ## Verification & Security Posture
 
-- **Test coverage:** `24/24` automated tests green on CI (`16` Python unit, concurrency, MCP Apps, and radar tests, `5` direct browser-to-Python parity tests, `3` browser/economics contract tests, `0` skipped).
+- **Test coverage:** `25/25` automated tests green on CI (`17` Python unit, concurrency, MCP Apps, and radar tests, `5` direct browser-to-Python parity tests, `3` browser/economics contract tests, `0` skipped).
 - **Cross-family adversarial review:** Hardened against independent third-family security and concurrency audits covering `flock` promotion/rollback races, verifier timeout/error deactivation, value-level secret redaction (API keys, Bearer tokens, prefixed env vars, escaped-quote passwords, comma-containing CLI flags), `U+2028`/`U+2029` JSONL line integrity, and escalation gating.
 - **Explicit boundaries:** Pattern rules catch what they describe (every new bypass becomes a regression test). Mirror the latest SHA-256 log hash off-host to prevent whole-file replacement. Compliance verifiers support audit documentation and are not legal advice.
 

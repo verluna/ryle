@@ -236,7 +236,7 @@
       <li>
         <b class="flow-num">4<small>-> 3</small></b>
         <span class="flow-lab">mapped to code modules</span>
-        <code class="flow-src">24/24 tests · 16 Py · 8 parity</code>
+        <code class="flow-src">25/25 tests · 17 Py · 8 parity</code>
       </li>
     </ol>
     <p class="note flow-note">One quarantined paper is CaMeL itself (it quotes an attack string). 69 off-topic papers and 158 opinion pieces are filtered out before writing rules.</p>
@@ -252,6 +252,28 @@
       </div>
       <p class="note corpus-note" id="corpus-note"></p>
       <div class="corpus-bars" id="corpus-bars"></div>
+    </div>
+
+    <div class="living-box" id="living-radar" aria-label="Living Architecture: Daily Radar and Official Docs">
+      <div class="corpus-head">
+        <span class="corpus-title">Living architecture: daily radar &amp; official platform docs</span>
+        <span class="stamp">07:00 UTC · $0 LLM</span>
+      </div>
+      <p class="note corpus-note">Ryle does not freeze after release. A daily GitHub Actions radar scans three allowlisted feeds through <code>hygiene.py</code> and proposes regression tests before anything touches rules.</p>
+      <div class="living-grid">
+        <article class="living-card">
+          <header><span class="evid-tag">SCIENTIFIC PREPRINTS</span><code class="evid-mod">arXiv API</code></header>
+          <p>Daily scan of <code>cs.AI</code>, <code>cs.CR</code>, and <code>cs.SE</code> for prompt-injection defenses, verification-guided routing, and runtime governance.</p>
+        </article>
+        <article class="living-card">
+          <header><span class="evid-tag">OFFICIAL PLATFORM DOCS</span><code class="evid-mod">llms.txt</code></header>
+          <p>Allowlisted SHA-256 drift checks against <a href="https://code.claude.com/docs/llms.txt" target="_blank" rel="noopener noreferrer">Claude Code</a>, <a href="https://platform.claude.com/docs/llms.txt" target="_blank" rel="noopener noreferrer">Anthropic API</a>, <a href="https://ai.google.dev/gemini-api/docs/llms.txt" target="_blank" rel="noopener noreferrer">Gemini API</a>, <a href="https://modelcontextprotocol.io/llms.txt" target="_blank" rel="noopener noreferrer">MCP Apps</a>, and <a href="https://developers.cloudflare.com/workers/llms.txt" target="_blank" rel="noopener noreferrer">Cloudflare Workers</a> (plus Antigravity hooks).</p>
+        </article>
+        <article class="living-card">
+          <header><span class="evid-tag">DEVELOPER SIGNALS</span><code class="evid-mod">Hacker News</code></header>
+          <p>Tracks live exploit reports, model-pricing shifts, and agent-harness benchmarks, quarantined by <code>hygiene.py</code> before creating triage issues.</p>
+        </article>
+      </div>
     </div>
 
     <div class="evid">
@@ -297,7 +319,7 @@
       <li><b>494/494</b><span>log entries verify</span><code>trace.py</code><small>Own agent log, 24 Dec 2026</small></li>
       <li><b>0</b><span>runtime dependencies</span><code>pyproject.toml</code><small>Python standard library</small></li>
       <li><b>10</b><span>programs the stop gate may run</span><code>gate.py</code><small>shell=False, no metacharacters</small></li>
-      <li><b>16/16</b><span>Python tests pass</span><code>tests/test_all.py</code><small>Gates, locks, redaction, MCP, radar</small></li>
+      <li><b>17/17</b><span>Python tests pass</span><code>tests/test_all.py</code><small>Gates, locks, redaction, MCP, radar</small></li>
       <li><b>&lt;20 ms</b><span>policy check in process</span><code>trace.py</code><small>53 ms through a Python hook</small></li>
       <li><b>5/5</b><span>direct Python parity checks</span><code>web/test</code><small>+3 browser spec tests, 0 skipped</small></li>
     </ul>

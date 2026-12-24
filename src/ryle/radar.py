@@ -7,6 +7,7 @@ and emits actionable regression-test candidates. Stdlib only, $0 LLM cost.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import urllib.parse
 import urllib.request
@@ -19,6 +20,24 @@ from . import hygiene, papers
 ARXIV_API = "https://export.arxiv.org/api/query"
 HN_API = "https://hn.algolia.com/api/v1/search_by_date"
 USER_AGENT = "RyleRadar/0.2 (+https://github.com/verluna/ryle)"
+
+OFFICIAL_DOC_SOURCES: dict[str, str] = {
+    "claude-code": "https://code.claude.com/docs/llms.txt",
+    "anthropic-api": "https://platform.claude.com/docs/llms.txt",
+    "gemini-api": "https://ai.google.dev/gemini-api/docs/llms.txt",
+    "mcp-standard": "https://modelcontextprotocol.io/llms.txt",
+    "cloudflare-workers": "https://developers.cloudflare.com/workers/llms.txt",
+}
+
+ALLOWED_DOC_HOSTS = {
+    "code.claude.com",
+    "platform.claude.com",
+    "docs.anthropic.com",
+    "ai.google.dev",
+    "aistudio.google.com",
+    "modelcontextprotocol.io",
+    "developers.cloudflare.com",
+}
 
 ARXIV_QUERIES = [
     'all:"prompt injection" AND (cat:cs.CR OR cat:cs.AI)',
@@ -130,8 +149,39 @@ def evaluate_candidates(candidates: list[dict], index: dict | None = None, limit
     }
 
 
-def run_live_radar(limit: int = 8, timeout: float = 12.0) -> dict:
-    """Fetch live arXiv + HN items, apply hygiene wall, and return structured report."""
+def inspect_doc_source(name: str, url: str, body: str) -> dict:
+    """Validate host allowlist, scan llms.txt via hygiene wall, and hash for drift."""
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    if host not in ALLOWED_DOC_HOSTS:
+        raise ValueError(f"Host '{host}' is not in ALLOWED_DOC_HOSTS.")
+    scan = hygiene.scan_text(body[:40000])
+    digest = hashlib.sha256(body.encode("utf-8", errors="replace")).hexdigest()[:16]
+    entries = sum(1 for line in body.splitlines() if "http" in line or line.strip().startswith("- ["))
+    return {
+        "name": name,
+        "url": url,
+        "host": host,
+        "ok": not scan["quarantined"],
+        "quarantined": scan["quarantined"],
+        "entries": entries,
+        "sha256_prefix": digest,
+    }
+
+
+def check_official_docs(timeout: float = 10.0) -> tuple[list[dict], list[str]]:
+    docs: list[dict] = []
+    errors: list[str] = []
+    for name, url in OFFICIAL_DOC_SOURCES.items():
+        try:
+            body = _http_get(url, timeout=timeout)
+            docs.append(inspect_doc_source(name, url, body))
+        except Exception as exc:
+            errors.append(f"docs({name}): {exc}")
+    return docs, errors
+
+
+def run_live_radar(limit: int = 8, timeout: float = 12.0, include_docs: bool = True) -> dict:
+    """Fetch live arXiv + HN items and official platform llms.txt indexes."""
     candidates: list[dict] = []
     errors: list[str] = []
 
@@ -150,19 +200,33 @@ def run_live_radar(limit: int = 8, timeout: float = 12.0) -> dict:
             errors.append(f"hn({q[:24]}): {exc}")
 
     report = evaluate_candidates(candidates, limit=limit)
+    if include_docs:
+        docs, doc_errors = check_official_docs(timeout=min(timeout, 10.0))
+        report["official_docs"] = docs
+        errors.extend(doc_errors)
+    else:
+        report["official_docs"] = []
     report["fetch_errors"] = errors
     return report
 
 
 def format_markdown_digest(report: dict) -> str:
+    docs = report.get("official_docs") or []
     lines = [
-        f"# Ryle Daily Scientific & Security Radar ({report['generated_at'][:10]})",
+        f"# Ryle Daily Scientific & Platform Radar ({report['generated_at'][:10]})",
         "",
-        f"- **Scanned:** {report['scanned_count']} open items (arXiv + Hacker News)",
+        f"- **Scanned:** {report['scanned_count']} open items (arXiv + Hacker News) and {len(docs)} official `llms.txt` doc indexes",
         f"- **High-relevance signals:** {report['accepted_count']}",
         f"- **Quarantined by hygiene wall:** {report['quarantined_count']}",
         "",
     ]
+    if docs:
+        lines.append("## Official Platform Docs Tracked (`llms.txt`, Allowlisted Hosts)")
+        lines.append("")
+        for d in docs:
+            status = "clean" if d["ok"] else "quarantined"
+            lines.append(f"- **`{d['name']}`** ([{d['host']}]({d['url']})): {d['entries']} links, `sha256:{d['sha256_prefix']}` ({status})")
+        lines.append("")
     if report["signals"]:
         lines.append("## Candidate Papers & Regression Tasks")
         lines.append("")
