@@ -6,7 +6,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import __version__, gate, hygiene, mcp_server, papers, persistence, radar, refine, routing, trace
+from . import __version__, cache, gate, hygiene, mcp_server, papers, persistence, radar, refine, routing, trace
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -81,6 +81,12 @@ def main(argv: list[str] | None = None) -> int:
     rd.add_argument("--limit", type=int, default=8)
     rd.add_argument("--markdown", action="store_true", help="Emit Markdown digest instead of JSON")
     rd.add_argument("--out", type=Path, default=None, help="Optional file path to write the digest")
+
+    ca = sp.add_parser("cache", help="Two-layer local deterministic cache stats and sticky-prefix KV-cache lint")
+    ca_sp = ca.add_subparsers(dest="ccmd", required=True)
+    ca_sp.add_parser("stats", help="Show local deterministic cache hit counts")
+    ca_chk = ca_sp.add_parser("check-prefix", help="Verify a system prompt file has no dynamic KV-cache busters")
+    ca_chk.add_argument("path", type=Path)
 
     a = ap.parse_args(argv)
 
@@ -200,6 +206,15 @@ def main(argv: list[str] | None = None) -> int:
             a.out.write_text(rendered + "\n", encoding="utf-8")
         print(rendered)
         return 0
+
+    if a.cmd == "cache":
+        if a.ccmd == "stats":
+            print(json.dumps(cache.stats(), indent=2))
+            return 0
+        text = a.path.expanduser().read_text(encoding="utf-8", errors="replace")
+        rep = cache.validate_sticky_prefix(text)
+        print(json.dumps(rep, indent=2))
+        return 0 if rep["cache_safe"] else 2
 
     if a.cmd == "demo":
         cards = routing.load_cards()

@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "examples"))
 
-from ryle import gate, hygiene, mcp_server, papers, persistence, radar, refine, routing, trace
+from ryle import cache, gate, hygiene, mcp_server, papers, persistence, radar, refine, routing, trace
 import verify_outreach
 
 
@@ -523,6 +523,28 @@ class TestRyleStandalone(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             radar.inspect_doc_source("evil", "https://evil.example/llms.txt", "data")
+
+    def test_two_layer_cache_and_sticky_prefix_validator(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "cache.sqlite"
+            self.assertIsNone(cache.get("hygiene", {"text": "hello"}, db_path=db))
+            cache.put("hygiene", {"text": "hello"}, {"status": "clean"}, ttl_sec=60, db_path=db)
+            hit = cache.get("hygiene", {"text": "hello"}, db_path=db)
+            self.assertEqual(hit, {"status": "clean"})
+            st = cache.stats(db_path=db)
+            self.assertEqual(st["entries"], 1)
+            self.assertEqual(st["total_hits"], 1)
+
+            clean_prefix = cache.validate_sticky_prefix("You are a deterministic code reviewer. Follow schema v1.")
+            self.assertTrue(clean_prefix["cache_safe"])
+
+            busted_prefix = cache.validate_sticky_prefix(
+                "Current time: 2026-12-25T00:41:00Z, request_id=abc123, uuid=550e8400-e29b-41d4-a716-446655440000"
+            )
+            self.assertFalse(busted_prefix["cache_safe"])
+            codes = {f["code"] for f in busted_prefix["cache_busters"]}
+            self.assertIn("ISO_TIMESTAMP", codes)
+            self.assertIn("UUID_NONCE", codes)
 
 
 if __name__ == "__main__":
