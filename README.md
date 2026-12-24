@@ -1,66 +1,164 @@
+<p align="left">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./brand/ryle-lockup-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./brand/ryle-lockup-light.svg">
+    <img alt="Ryle" src="./brand/ryle-lockup-dark.svg" height="44">
+  </picture>
+</p>
+
 # Ryle
 
-Standalone, zero-dependency (Python stdlib only) runtime harness for Antigravity, Claude Code, Codex, and production agent workflows. Named after philosopher Gilbert Ryle: do not trust the ghost in the machine; verify observable behavior in deterministic code. Built directly from empirical findings across 612+ papers and the Prime Agent Continual Harness architecture.
+**Stop paying frontier prices for cheap-model work. Verify observable agent behavior in deterministic code.**
 
-## Why This Exists
+[![CI](https://github.com/verluna/ryle/actions/workflows/ci.yml/badge.svg)](https://github.com/verluna/ryle/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-0b0f16.svg)](./LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-0b0f16.svg)](./pyproject.toml)
+[![Runtime Deps: 0](https://img.shields.io/badge/runtime%20deps-0%20(stdlib)-f59e2d.svg)](./pyproject.toml)
 
-Models change every few weeks (Gemini 4 Neon/Carbon, Claude Opus 5.6, GPT-6.3 Astra), and raw system prompts do not hold under adversarial inputs or long-running loops. `Ryle` moves policy, verification, routing, and self-improvement **outside the model** into deterministic, testable code:
+**Live Gate Lab:** [https://ryle.verluna.de](https://ryle.verluna.de)
 
-| Module | What It Does | Research Basis |
+Ryle is a standalone, zero-dependency Python runtime harness for AI agents (Antigravity, Claude Code, Codex, n8n, and custom agent loops). Named after philosopher Gilbert Ryle: do not trust the ghost in the machine; inspect and verify observable behavior in deterministic code.
+
+Every rule and mechanism in Ryle is **backed by scientific papers and checked by code**, synthesized from an indexed corpus of **612+ scientific papers** (peer-reviewed and arXiv preprints) and verified by automated Python and browser-parity test suites.
+
+---
+
+## Architecture
+
+Models change every few weeks, and system prompts alone fail under prompt injection, retry loops, or schema drift. Ryle places policy gates, routing decisions, prompt hygiene, and tamper-evident logging **outside the model**:
+
+```text
+  Untrusted Input / Model Output
+               |
+               v
+  +----------------------------------------------------------+
+  | RYLE POLICY BOUNDARY (Python stdlib, <20 ms in-process)  |
+  |                                                          |
+  |  1. hygiene.py  -> Quarantine Unicode tags & hijacks     |
+  |  2. trace.py    -> PreToolUse gate + secret redaction    |
+  |  3. routing.py  -> Cheap-first rung; escalate ONLY when  |
+  |                    a deterministic code verifier fails   |
+  |  4. gate.py     -> Bounded Stop hook (shell=False)       |
+  |  5. refine.py   -> Local-first lessons + rollback        |
+  +----------------------------------------------------------+
+        |                                     |
+        v                                     v
+  Production / External API          SHA-256 Hash-Chained Log
+  (only verified calls cross)        (tamper-evident JSONL)
+```
+
+---
+
+## Backed by Scientific Papers, Checked by Code
+
+| Module | What It Enforces | Scientific Paper Basis |
 |---|---|---|
-| `trace` | `PreToolUse` policy gate + `PostToolUse` SHA-256 hash-chained audit log | TRACE (`p592`), LATTICE (`p587`), EATF (`p168`), Path/Trace/Report (`p584`) |
-| `routing` | Declarative model cards, monotonic escalation, fault isolation, cross-family verifier, 40% stop rule | Dexter AI (`p316`), Synthetic Consensus Trap (`p183`, `p190`), Cognitive Moore's Law (`p529`) |
-| `hygiene` | Prompt-injection quarantine (Unicode Tag smuggling, bidi overrides, control delimiters, tool hijack) + Spotlighting boundaries | CaMeL (`p607`, `arXiv:2503.18813`), `little-canary`, Spotlighting |
-| `refine` | Continual Harness ledger (`refinements.jsonl`): local-first lessons with rationale, expected outcome, mandatory external verifier gate before global promotion, and full rollback | Prime Agent Continual Harness (`arXiv:2605.09998`), BDI LLM (`p456`), Verifier Wall (`p156`) |
-| `persistence` | Diffs active macOS `launchd` jobs against `SCHEDULES.md` to surface orphaned or crashing background agents | Persistence Governance (`p589`) |
+| `src/ryle/trace.py` | `PreToolUse` policy gate, value-level secret redaction, `LOCK_EX`/`LOCK_SH` SHA-256 hash-chained audit log | TRACE (`p592`), LATTICE (`p587`), EATF-MultiRoot (`p168`), Path/Trace/Report (`p584`) |
+| `src/ryle/routing.py` | Declarative model cards, verifier-gated escalation, Prime Edge `429`/`503` failure attribution, cross-family reviewer, 40% stop rule | Dexter AI (`p316`), Synthetic Consensus Trap (`p183`, `p190`), Cognitive Moore's Law (`p529`) |
+| `src/ryle/hygiene.py` | Prompt-injection quarantine (invisible Unicode Tags, bidi overrides, raw LLM control tokens, imperative tool hijack) + Spotlighting boundaries | CaMeL (`arXiv:2503.18813`), Spotlighting |
+| `src/ryle/gate.py` | Allowlisted, `shell=False` autonomous Stop gate (10 permitted binaries, zero shell metacharacters, bounded retries) | Prime Agent autonomous gate (`arXiv:2608.23552`) |
+| `src/ryle/refine.py` | Continual Harness refinement ledger (`refinements.jsonl`): local-first lessons, atomic locked writes, mandatory external verifier before global promotion, full rollback | Prime Agent Continual Harness (`arXiv:2605.09998`), Verifier Wall (`p156`), Authority Bounds (`p456`) |
+| `src/ryle/persistence.py` | Audits active macOS `launchd` agents against a declarative schedule ledger to catch orphaned or crashing background processes | Persistence Governance (`p589`) |
 
-## Quickstart
+---
+
+## 60-Second Self-Test
+
+Zero accounts, zero API keys, nothing leaves your machine. Requires Python 3.11+ (and Node 20+ if you also run browser parity checks).
 
 ```bash
-# Run directly from source (no install required)
+git clone https://github.com/verluna/ryle.git
+cd ryle
+
+# 1. Run all 13 Python unit and concurrency tests
+PYTHONPATH=src python3 -m unittest discover -s tests -v
+
+# 2. Run all 8 browser-to-Python parity and spec tests (0 skipped)
+node --test web/test/parity.test.mjs
+
+# 3. Check local runtime status
 PYTHONPATH=src python3 -m ryle doctor
 
-# Or install editable into any venv
-pip install -e . --no-build-isolation
+# 4. Simulate 100 tasks at 25% escalation rate
+PYTHONPATH=src python3 -m ryle route simulate --domain regulated-outreach --tasks 100 --escalation-rate 0.25
+```
+
+Or install editable into any virtual environment:
+
+```bash
+pip install -e .
 ryle doctor
 ```
 
-## Core Commands
+---
+
+## Core CLI Commands
 
 ```bash
-# 1. Verify TRACE audit chain integrity
-PYTHONPATH=src python3 -m ryle trace verify
+# Verify SHA-256 hash-chained audit log integrity
+ryle trace verify --log /path/to/trace-audit.jsonl
 
-# 2. Pick a model rung or cross-family reviewer
-PYTHONPATH=src python3 -m ryle route pick --domain regulated-outreach --attempt 1
-PYTHONPATH=src python3 -m ryle route cross-check --author-model gemini-4-neon
-PYTHONPATH=src python3 -m ryle route simulate --domain regulated-outreach --tasks 100 --escalation-rate 0.25
+# Pick a model rung (escalation past rung 1 is blocked without --verifier-failed)
+ryle route pick --domain regulated-outreach --attempt 1
+ryle route pick --domain regulated-outreach --attempt 2                  # -> escalation_blocked
+ryle route pick --domain regulated-outreach --attempt 2 --verifier-failed # -> rung 2
 
-# 3. Scan untrusted text for prompt injection
-PYTHONPATH=src python3 -m ryle hygiene scan path/to/file.txt
+# Pick a cross-family reviewer (never same model family as author)
+ryle route cross-check --author-model gemini-4-neon
 
-# 4. Continual Harness: propose local lesson -> verify with external test -> promote or rollback
-PYTHONPATH=src python3 -m ryle refine propose \
+# Scan untrusted text or files for prompt injection
+ryle hygiene scan path/to/document.txt
+
+# Continual Harness: propose -> verify externally -> promote or rollback
+ryle refine propose \
   --kind memory \
-  --title "Always verify JSON output outside model" \
-  --rationale "Observed schema drift after model version bump" \
-  --expected "Zero malformed JSON reaches downstream CRM writer" \
-  --content "Run deterministic json.loads + schema check before persisting." \
+  --title "Validate JSON outside the model" \
+  --rationale "Observed schema drift after a model update" \
+  --expected "Zero malformed JSON reaches downstream writers" \
+  --content "Run deterministic json.loads + schema validation before writing." \
   --verifier "python3 -m unittest discover -s tests"
 
-PYTHONPATH=src python3 -m ryle refine promote <refinement_id>
-PYTHONPATH=src python3 -m ryle refine rollback <refinement_id>
+ryle refine promote <refinement_id>
+ryle refine rollback <refinement_id>
 
-# 5. Persistence-debt check
-PYTHONPATH=src python3 -m ryle persistence audit
+# Audit background macOS launchd agents against a schedule ledger
+RYLE_SCHEDULES_LEDGER=/path/to/SCHEDULES.md ryle persistence audit
 ```
 
-## Drop-In Antigravity Hook Integration
+---
 
-Copy [configs/hooks.template.json](./configs/hooks.template.json) to your workspace's `.agents/hooks.json` and update the path to `ryle`. Toggle any hook off with `"enabled": false`.
+## Repository Layout
 
-## Run Tests
-
-```bash
-PYTHONPATH=src python3 -m unittest discover -s tests -v
+```text
+ryle/
+├── src/ryle/               # Zero-dependency Python runtime modules (trace, routing, hygiene, gate, refine, persistence, cli)
+├── examples/               # Standalone example domain verifier (DACH UWG sec. 7 + EU MDR claim checks)
+├── configs/                # Declarative model cards and drop-in hook templates
+├── tests/                  # 13 Python tests (security, secret redaction, flock races, Unicode U+2028, routing, verifier)
+├── web/
+│   ├── public/             # Live static Gate Lab served at https://ryle.verluna.de (0 external JS frameworks)
+│   └── test/               # 8 Node tests (5 direct Python parity checks + 3 browser/spec contract tests, 0 skipped)
+├── brand/                  # Vector marks and light/dark lockups
+├── wrangler.jsonc          # Cloudflare Workers Static Assets config for ryle.verluna.de
+└── .github/workflows/ci.yml
 ```
+
+---
+
+## Drop-In Hook Integration
+
+Copy [configs/hooks.template.json](./configs/hooks.template.json) to your workspace's `.agents/hooks.json` and point the command to your local `ryle` install. Toggle any hook off cleanly with `"enabled": false`.
+
+---
+
+## Verification & Security Posture
+
+- **Test coverage:** `21/21` automated tests green on CI (`13` Python unit/concurrency tests, `5` direct browser-to-Python parity tests, `3` browser/economics contract tests, `0` skipped).
+- **Cross-family adversarial review:** Hardened against independent third-family security and concurrency audits covering `flock` promotion/rollback races, verifier timeout/error deactivation, value-level secret redaction (API keys, Bearer tokens, prefixed env vars, escaped-quote passwords, comma-containing CLI flags), `U+2028`/`U+2029` JSONL line integrity, and escalation gating.
+- **Explicit boundaries:** Pattern rules catch what they describe (every new bypass becomes a regression test). Mirror the latest SHA-256 log hash off-host to prevent whole-file replacement. Compliance verifiers support audit documentation and are not legal advice.
+
+---
+
+## License
+
+Apache License 2.0. See [LICENSE](./LICENSE). Built by [Verluna Labs](https://verluna.de).

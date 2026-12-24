@@ -2,7 +2,7 @@
 const LAYERS = [
   { id: "cost", name: "Cost", fact: "72.5% less" },
   { id: "lab", name: "Gate Game", fact: "<20 ms check" },
-  { id: "research", name: "Science", fact: "612 papers" },
+  { id: "research", name: "Science", fact: "612+ sci papers" },
   { id: "kit", name: "Ship", fact: "60 seconds" },
 ];
 const LAST = LAYERS.length - 1;
