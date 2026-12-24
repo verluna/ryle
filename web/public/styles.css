@@ -291,6 +291,7 @@ h1 { font-size: clamp(2.75rem, 6vw, 5.25rem); line-height: .99; letter-spacing: 
 /* Asymmetric Reading Splits (4 / 8) */
 .split { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); gap: 56px; margin-top: 160px; }
 .stick { position: sticky; top: 92px; display: grid; gap: 16px; max-width: 24em; }
+.cost-ladders { display: inline-flex; flex-wrap: wrap; margin-bottom: 14px; }
 .chart {
   height: 340px; padding: 18px 20px 10px;
   background: var(--bg-deep); border: 1px solid var(--line); border-radius: var(--r-card);
@@ -769,7 +770,8 @@ h1 { font-size: clamp(2.75rem, 6vw, 5.25rem); line-height: .99; letter-spacing: 
   .kit { padding-left: 0; }
   .kit::before, .kit-step-dot { display: none; }
   .stick { position: static; }
-  .chart { height: 300px; }
+  .cost-ladders { display: inline-flex; flex-wrap: wrap; margin-bottom: 14px; }
+.chart { height: 300px; }
   .facts div { grid-template-columns: minmax(0, 1fr); gap: 6px; }
   .modes { width: 100%; } .modes button { flex: 1; font-size: 13.5px; padding: 8px 10px; }
   .bench, .bench-b { grid-template-columns: minmax(0, 1fr); border-radius: var(--r-card); }

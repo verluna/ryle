@@ -72,15 +72,21 @@
 <section class="wrap split" id="cost" aria-labelledby="h-cost">
   <div class="aside"><div class="stick">
     <h2 id="h-cost">What 100 tasks cost</h2>
-    <p>Drag the escalation rate to match your own logs.</p>
+    <p>Ryle wraps any model pair you put in <code>model-cards.json</code>. Pick a stack and drag the escalation rate to match your logs.</p>
   </div></div>
   <div>
+    <div class="seg cost-ladders" role="group" aria-label="Choose model pair">
+      <button type="button" data-ladder="google" aria-pressed="true">Flash-Lite -&gt; Neon</button>
+      <button type="button" data-ladder="local" aria-pressed="false">Local ($0) -&gt; Sonnet</button>
+      <button type="button" data-ladder="claude" aria-pressed="false">Haiku -&gt; Opus 5.6</button>
+      <button type="button" data-ladder="openai" aria-pressed="false">Flash-Lite -&gt; Astra</button>
+    </div>
     <div class="chart" id="chart"></div>
     <label class="range chart-range"><span>Escalation rate <output id="rate-out">25%</output></span><input type="range" id="rate" min="0" max="100" value="25"></label>
     <table class="ledger-table costs">
-      <thead><tr><th scope="col">Per 100 tasks ($0 wrapper, no platform fee)</th><th scope="col" class="num">Cost</th><th scope="col" class="num">With Ryle</th></tr></thead>
+      <thead><tr><th scope="col">Per 100 tasks ($0 wrapper, any model pair)</th><th scope="col" class="num">Cost</th><th scope="col" class="num">With Ryle</th></tr></thead>
       <tbody>
-        <tr><th scope="row"><i class="k pass"></i>Ryle wrapper (Flash-Lite -&gt; Gemini 4 Neon)</th><td class="num" id="c-cas">$0.88</td><td class="num" id="c-mode">Active cascade</td></tr>
+        <tr><th scope="row"><i class="k pass"></i><span id="c-pair">Ryle wrapper (Flash-Lite -&gt; Gemini 4 Neon)</span></th><td class="num" id="c-cas">$0.88</td><td class="num" id="c-mode">Active cascade</td></tr>
         <tr><th scope="row"><i class="k dim"></i>Always Claude Sonnet (Claude Code)</th><td class="num">$2.70</td><td class="num" id="s-sonnet">Saves 67.4%</td></tr>
         <tr><th scope="row"><i class="k ink"></i>Always Gemini 4 Neon</th><td class="num">$3.20</td><td class="num" id="s-neon">Saves 72.5%</td></tr>
         <tr><th scope="row"><i class="k hold"></i>Always Claude Opus 5.6 (Claude Code)</th><td class="num">$3.60</td><td class="num" id="s-opus">Saves 75.6%</td></tr>

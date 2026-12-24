@@ -1,7 +1,7 @@
 import { evaluate, revealTags, SURFACES } from "./rules.js";
 import { PRESETS } from "./presets.js";
 import { append, rehash, toJsonl, verify } from "./ledger.js";
-import { cascade, CHEAP, FRONTIER, MODELS, monthly, replay, STEP_LIMIT, STOP_RATE, taskCost } from "./economics.js";
+import { cascade, CHEAP, FRONTIER, LADDERS, MODELS, monthly, replay, STEP_LIMIT, STOP_RATE, taskCost } from "./economics.js";
 import { createStage } from "./game.js";
 import "./layers.js";
 
@@ -81,29 +81,32 @@ async function copy(text, button, useIcon = false) {
   else { shown = totals.before; paint("before"); setTimeout(() => paint("after"), 700); }
 }
 
-/* Cost chart */
+/* Cost chart (model-agnostic ladder picker) */
 {
   const sonnet = 100 * taskCost("claude-sonnet-4-6");
   const neon = 100 * taskCost("gemini-4-neon");
   const opus = 100 * taskCost("claude-opus-5-6");
   const astra = 100 * taskCost("gpt-6.3-astra");
-  const ryleCost = (r) => (r > STOP_RATE ? neon : cascade(100, r));
+  let ladder = LADDERS[0];
   const draw = () => {
     const box = $("chart"), W = box.clientWidth, H = box.clientHeight, rate = $("rate").value / 100;
+    const topCost = 100 * taskCost(ladder.top);
+    const cheapCost = 100 * taskCost(ladder.cheap);
     const tripped = rate > STOP_RATE;
-    const cost = ryleCost(rate);
+    const cost = tripped ? topCost : cascade(100, rate, ladder.top, ladder.cheap);
     const L = 6, R = W - 6, T = 14, B = H - 30;
     const x = (r) => L + r * (R - L), y = (c) => B - (c / 8) * (B - T);
     const near = rate > 0.7;
-    const c0 = cascade(100, 0), c40 = cascade(100, STOP_RATE);
+    const c0 = cascade(100, 0, ladder.top, ladder.cheap);
+    const c40 = cascade(100, STOP_RATE, ladder.top, ladder.cheap);
     const areaPath = tripped
-      ? `M${x(0)} ${B}L${x(0)} ${y(c0)}L${x(STOP_RATE)} ${y(c40)}L${x(STOP_RATE)} ${y(neon)}L${x(rate)} ${y(neon)}L${x(rate)} ${B}Z`
+      ? `M${x(0)} ${B}L${x(0)} ${y(c0)}L${x(STOP_RATE)} ${y(c40)}L${x(STOP_RATE)} ${y(topCost)}L${x(rate)} ${y(topCost)}L${x(rate)} ${B}Z`
       : `M${x(0)} ${B}L${x(0)} ${y(c0)}L${x(rate)} ${y(cost)}L${x(rate)} ${B}Z`;
-    const ryleLine = `M${x(0)} ${y(c0)}L${x(STOP_RATE)} ${y(c40)}L${x(STOP_RATE)} ${y(neon)}L${x(1)} ${y(neon)}`;
+    const ryleLine = `M${x(0)} ${y(c0)}L${x(STOP_RATE)} ${y(c40)}L${x(STOP_RATE)} ${y(topCost)}L${x(1)} ${y(topCost)}`;
     const gridLines = [2, 4, 6].map((v) => `<path d="M${L} ${y(v)}H${R}" stroke="rgba(226,236,248,0.08)"/>`).join("");
     const tipW = 86, tipX = Math.max(L, Math.min(R - tipW, x(rate) + (near ? -tipW - 14 : 14)));
     const tipY = Math.max(T, Math.min(B - 30, y(cost) - 14));
-    box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Cost per 100 tasks against escalation rate. At ${Math.round(rate * 100)}% Ryle costs $${cost.toFixed(2)}.">
+    box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Cost per 100 tasks for ${ladder.label}. At ${Math.round(rate * 100)}% Ryle costs $${cost.toFixed(2)}.">
       <defs>
         <linearGradient id="casArea" x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stop-color="#4cc38a" stop-opacity="0.20"/>
@@ -126,22 +129,32 @@ async function copy(text, button, useIcon = false) {
       <rect x="${tipX}" y="${tipY}" width="${tipW}" height="28" rx="8" fill="#070a0f" stroke="rgba(226,236,248,0.18)"/>
       <text class="on" x="${tipX + tipW / 2}" y="${tipY + 18}" text-anchor="middle" style="font-family:var(--mono);font-size:12.5px">$${cost.toFixed(2)}</text>
       <text x="${L}" y="${H - 6}" style="font-family:var(--mono);font-size:11px">0% escalated</text><text x="${x(STOP_RATE)}" y="${H - 6}" text-anchor="middle" style="font-family:var(--mono);font-size:11px;fill:#f59e2d">40%</text><text x="${R}" y="${H - 6}" text-anchor="end" style="font-family:var(--mono);font-size:11px">100%</text></svg>`;
-    const save = (other, altLabel = "Same ($0 fee)") => {
+    const save = (other, id) => {
       if (Math.abs(cost - other) < 0.005) return "Same ($0 fee)";
       if (cost < other) return `Saves ${((1 - cost / other) * 100).toFixed(1)}%`;
-      return altLabel;
+      return `Use ${MODELS[id].name.split(" ")[1]} ladder`;
     };
+    const cheapName = MODELS[ladder.cheap].name;
+    const topName = MODELS[ladder.top].name;
     $("rate-out").textContent = `${Math.round(rate * 100)}%`;
+    $("c-pair").textContent = `Ryle wrapper (${ladder.label})`;
     $("c-cas").textContent = `$${cost.toFixed(2)}`;
     $("c-mode").textContent = tripped ? "Stop rule (direct)" : "Active cascade";
-    $("s-sonnet").textContent = save(sonnet, "$2.70 on Sonnet ladder");
-    $("s-neon").textContent = save(neon);
-    $("s-opus").textContent = save(opus);
-    $("s-astra").textContent = save(astra);
+    $("s-sonnet").textContent = save(sonnet, "claude-sonnet-4-6");
+    $("s-neon").textContent = save(neon, "gemini-4-neon");
+    $("s-opus").textContent = save(opus, "claude-opus-5-6");
+    $("s-astra").textContent = save(astra, "gpt-6.3-astra");
     $("rate-note").textContent = tripped
-      ? `40% stop rule active: Ryle automatically skips the small model and sends tasks straight to Gemini 4 Neon ($${neon.toFixed(2)}, $0 wrapper fee). Ryle never costs more than the model it wraps.`
-      : `Ryle is a $0 code wrapper: the small model finishes ${100 - Math.round(rate * 100)} of 100 tasks ($0.0008 each); only the ${Math.round(rate * 100)} that fail a check escalate to Gemini 4 Neon.`;
+      ? `40% stop rule active: Ryle skips ${cheapName} and sends tasks straight to ${topName} ($${topCost.toFixed(2)}, $0 wrapper fee). Swap any model pair in configs/model-cards.json.`
+      : `${cheapName} finishes ${100 - Math.round(rate * 100)} of 100 tasks ($${(cheapCost / 100).toFixed(4)} each); only the ${Math.round(rate * 100)} that fail a check escalate to ${topName}.`;
   };
+  document.querySelectorAll("[data-ladder]").forEach((b) => b.addEventListener("click", () => {
+    const next = LADDERS.find((l) => l.id === b.dataset.ladder);
+    if (!next) return;
+    ladder = next;
+    document.querySelectorAll("[data-ladder]").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+    draw();
+  }));
   $("rate").addEventListener("input", draw);
   new ResizeObserver(draw).observe($("chart"));
 }
