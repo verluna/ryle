@@ -34,6 +34,18 @@ INTENT_RULES: list[tuple[str, str, tuple[str, ...]]] = [
 ]
 
 
+INTENT_BENEFITS: dict[str, str] = {
+    "model-routing": "Starts routine work on a fast, low-cost model and only escalates to a frontier model if a code check fails (cutting spend by up to 72.5%).",
+    "prompt-hygiene": "Quarantines invisible Unicode tricks and hidden prompt attacks before untrusted PDFs or web pages can touch your tools.",
+    "runtime-audit": "Blocks destructive commands, strips API keys and passwords from logs, and seals every action into a tamper-evident receipt.",
+    "compliance-gate": "Catches illegal DACH cold outreach, unverified medical claims, and broken loops in code before anything leaves your system.",
+    "continual-refinement": "Lets agents learn new rules only after an external test passes, with one-command rollback if anything drifts.",
+    "persistence-audit": "Finds forgotten or crashing background jobs so silent scripts do not burn tokens or fail unnoticed.",
+}
+
+DEFAULT_BENEFIT = "Checks every agent action in deterministic code (<20 ms, 0 extra tokens) and records a verifiable receipt backed by scientific papers."
+
+
 def load_index(path: Path | None = None) -> dict:
     env_path = os.environ.get("RYLE_PAPERS_INDEX")
     target = path or (Path(env_path) if env_path else DEFAULT_INDEX_PATH)
@@ -115,8 +127,12 @@ def classify_prompt(prompt: str, index: dict | None = None, limit: int = 5) -> d
         for sc, terms, p in top
     ]
 
+    primary_intent = active_intents[0]["intent"] if active_intents else ""
+    plain_benefit = INTENT_BENEFITS.get(primary_intent, DEFAULT_BENEFIT)
+
     return {
         "prompt": text,
+        "plain_benefit": plain_benefit,
         "gauge": {
             "score_pct": gauge_pct,
             "matched_total": len(scored),
@@ -145,6 +161,7 @@ def format_terminal_scorecard(result: dict | None = None) -> str:
     if result and result.get("prompt"):
         g = result["gauge"]
         lines.append("-" * 78)
+        lines.append(f"What Ryle does here: {result.get('plain_benefit', DEFAULT_BENEFIT)}")
         lines.append(
             f"Prompt Gauge: {g['score_pct']}% [{g['status']}] | {g['pulled_count']} scientific papers pulled | modules: {', '.join(result['active_modules'])}"
         )

@@ -3,8 +3,17 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Ryle: stop paying frontier prices for cheap-model work</title>
-<meta name="description" content="Ryle is a zero-dependency Python runtime harness for AI agents. Small models first, frontier models when a check fails, backed by 612+ scientific papers and a SHA-256 audit log.">
+<title>Ryle: cut AI agent costs up to 72%, backed by 612+ scientific papers</title>
+<meta name="description" content="Cut AI agent costs up to 72%, block hidden prompt attacks, and prove every step with 612+ scientific papers. Zero-dependency Python.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://ryle.verluna.de/">
+<meta property="og:title" content="Ryle: cut AI agent costs up to 72%, backed by 612+ scientific papers">
+<meta property="og:description" content="Start routine work on cheap models, stop hidden prompt attacks or illegal outreach before they run, and seal every decision in code.">
+<meta property="og:image" content="https://ryle.verluna.de/og-ryle.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Ryle: cut AI agent costs up to 72%, backed by 612+ scientific papers">
+<meta name="twitter:description" content="Start routine work on cheap models, stop hidden prompt attacks or illegal outreach before they run, and seal every decision in code.">
+<meta name="twitter:image" content="https://ryle.verluna.de/og-ryle.jpg">
 <meta name="theme-color" content="#090B0E">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="preload" href="fonts/schibsted-grotesk.woff2" as="font" type="font/woff2" crossorigin>
@@ -206,28 +215,41 @@
   <div class="sci">
     <ol class="flow" aria-label="From scientific paper to rule">
       <li>
-        <b class="flow-num">612+</b>
-        <span class="flow-lab">scientific papers indexed</span>
+        <b class="flow-num">612</b>
+        <span class="flow-lab">scientific papers screened</span>
         <code class="flow-src">catalog.jsonl</code>
       </li>
       <li>
-        <b class="flow-num">3</b>
-        <span class="flow-lab">quarantined on scan</span>
+        <b class="flow-num">89</b>
+        <span class="flow-lab">agent &amp; harness core</span>
+        <code class="flow-src">14.5% (relevance &gt;= 2)</code>
+      </li>
+      <li>
+        <b class="flow-num">21</b>
+        <span class="flow-lab">high-priority papers</span>
         <span class="split-bar" role="img" aria-label="608 clean, 1 flagged, 3 quarantined"><i class="ok"></i><i class="hold"></i><i class="bad"></i></span>
-        <code class="flow-src">608 clean · 1 flagged</code>
+        <code class="flow-src">3 quarantined on scan</code>
       </li>
       <li>
-        <b class="flow-num">4<small>papers</small></b>
-        <span class="flow-lab">mapped to 3 modules</span>
-        <code class="flow-src">trace · routing · hygiene</code>
-      </li>
-      <li>
-        <b class="flow-num">23<small>/23</small></b>
-        <span class="flow-lab">tests green (0 skipped)</span>
-        <code class="flow-src">15 Python · 5 parity · 3 spec</code>
+        <b class="flow-num">4<small>-> 3</small></b>
+        <span class="flow-lab">mapped to code modules</span>
+        <code class="flow-src">23/23 tests · 15 Py · 8 parity</code>
       </li>
     </ol>
-    <p class="note flow-note">One quarantined paper is CaMeL itself. It quotes an attack string as its example.</p>
+    <p class="note flow-note">One quarantined paper is CaMeL itself (it quotes an attack string). 69 off-topic papers and 158 opinion pieces are filtered out before writing rules.</p>
+
+    <div class="corpus-box" aria-label="Scientific corpus weights">
+      <div class="corpus-head">
+        <span class="corpus-title">Inspect what was kept vs. filtered</span>
+        <div class="seg" role="tablist" aria-label="Corpus breakdown view">
+          <button type="button" role="tab" data-corpus="corpus" aria-selected="true" aria-pressed="true">612 Corpus</button>
+          <button type="button" role="tab" data-corpus="core" aria-selected="false" aria-pressed="false">89 Core</button>
+          <button type="button" role="tab" data-corpus="funnel" aria-selected="false" aria-pressed="false">Evidence</button>
+        </div>
+      </div>
+      <p class="note corpus-note" id="corpus-note"></p>
+      <div class="corpus-bars" id="corpus-bars"></div>
+    </div>
 
     <div class="evid">
       <article class="evid-row">

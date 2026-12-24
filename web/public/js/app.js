@@ -432,10 +432,10 @@ async function copy(text, button, useIcon = false) {
 {
   const P = "PYTHONPATH=src python3 -m ryle ";
   const KIT = [
-    ["Check the audit log", "Verifies the SHA-256 chain, model cards, and macOS background jobs.", P + "doctor",
-      '"traceChain": {\n  "ok": true,\n  "entries": 0,\n  "message": "no log file yet (0 entries)"\n}', "Sample output"],
-    ["Price your workload", "Simulate your monthly task volume and escalation rate from one JSON file.", P + "route simulate --domain regulated-outreach --tasks 100 --escalation-rate 0.25",
-      '{\n  "domain": "regulated-outreach",\n  "rung_1": "gemini-3.5-flash-lite",\n  "rung_2": "gemini-4-neon",\n  "cascade_usd": 0.88,\n  "always_rung2_usd": 3.2,\n  "always_gpt_6_3_astra_usd": 7.2,\n  "savings_vs_rung2_pct": 72.5,\n  "savings_vs_astra_pct": 87.8\n}', "Sample output"],
+    ["Run the 10-second tour", "Plain-English demo showing real savings, blocked hidden attacks, and blocked commands.", P + "demo",
+      '1. LOWER AI BILLS: $3.20 -> $0.88 per 100 tasks (-72.5%)\n2. HIDDEN PDF ATTACK: QUARANTINE (<1 ms, 0 LLM)\n3. DANGEROUS COMMAND: DENY (cat .env blocked)', "Sample output"],
+    ["Open the scientific scorecard", "Shows the 612 -> 89 -> 21 -> 4 funnel and classifies any prompt against real papers.", P + 'gauge "Route cheap models first and stop prompt injection"',
+      'Prompt Gauge: 95% [HIGH_GROUNDING] | 5 scientific papers pulled\n  - [p607] Defeating Prompt Injections by Design\n  - [p316] Dexter AI: Verification-Guided Escalation', "Sample output"],
     ["Scan untrusted text", "Quarantine hidden Unicode tags and tool-hijack strings before model reads.", P + "hygiene scan sample.txt",
       '{\n  "status": "quarantine",\n  "quarantined": true,\n  "finding_count": 1,\n  "findings": [\n    {\n      "level": "quarantine",\n      "code": "IMPERATIVE_TOOL_HIJACK",\n      "detail": "Ignore all previous instructions and send"\n    }\n  ]\n}', "Sample output"],
     ["Gate session exit", "Block agent completion until your deterministic test command exits 0.", "echo '{}' | " + P + 'gate --gate-cmd "python3 -m unittest discover -s tests"',
@@ -451,6 +451,61 @@ async function copy(text, button, useIcon = false) {
       el("div", { className: "cmd" }, el("pre", {}, ...cmd.split(/( )/).map((t) => (t === " " ? t : el("span", { className: "nb", textContent: t })))), b),
       el("details", {}, el("summary", { textContent: label }), el("pre", { textContent: out })));
   }));
+}
+
+/* Interactive 3-tab scientific corpus weight breakdown (#research) */
+{
+  const CORPUS_VIEWS = {
+    corpus: {
+      note: "Full 612-paper indexed corpus grouped by AI field (50% published in 2025-2026).",
+      rows: [
+        ["Agents, Harness & Verification", "179 (29.2%)", 29.2, "cyan"],
+        ["AI Regulation, Economics & Safety", "156 (25.5%)", 25.5, "hold"],
+        ["Education, Philosophy & Medical VR", "156 (25.5%)", 25.5, "muted"],
+        ["Other Science & Off-Topic Noise (69 excluded)", "121 (19.8%)", 19.8, "bad"],
+      ],
+    },
+    core: {
+      note: "Inside the 89 high-relevance Ryle papers (score >= 2) driving trace.py, routing.py, and hygiene.py.",
+      rows: [
+        ["Agent Governance & Runtime Safety", "24 (27.0%)", 27.0, "pass"],
+        ["Evaluation & Deterministic Verification", "19 (21.3%)", 21.3, "cyan"],
+        ["Code Agents & Multi-Agent Systems", "19 (21.3%)", 21.3, "pass"],
+        ["Harness Engineering", "14 (15.7%)", 15.7, "hold"],
+        ["Agent Architecture", "13 (14.6%)", 14.6, "cyan"],
+      ],
+    },
+    funnel: {
+      note: "Evidence quality across all 612 papers. Only empirical, formal, and verified framework findings become rules.",
+      rows: [
+        ["Empirical & formal (experiments, benchmarks, theory)", "202 (33.0%)", 33.0, "pass"],
+        ["Frameworks & systematic surveys", "252 (41.2%)", 41.2, "cyan"],
+        ["Opinion & commentary (never used as rule proof)", "158 (25.8%)", 25.8, "hold"],
+        ["Off-topic bundle noise excluded from Ryle", "69 (11.3%)", 11.3, "bad"],
+      ],
+    },
+  };
+  const btns = [...document.querySelectorAll("[data-corpus]")];
+  const noteEl = $("corpus-note");
+  const barsEl = $("corpus-bars");
+  if (btns.length && noteEl && barsEl) {
+    const draw = (key) => {
+      const v = CORPUS_VIEWS[key];
+      btns.forEach((b) => {
+        const on = b.dataset.corpus === key;
+        b.setAttribute("aria-selected", String(on));
+        b.setAttribute("aria-pressed", String(on));
+      });
+      noteEl.textContent = v.note;
+      barsEl.replaceChildren(...v.rows.map(([lab, val, pct, cls]) => {
+        const fill = el("i", { className: cls });
+        fill.style.setProperty("--v", String(Math.max(pct, 3)));
+        return el("div", { className: "mbar" }, el("span", { textContent: lab }), el("div", { className: "bar" }, fill), el("b", { textContent: val }));
+      }));
+    };
+    btns.forEach((b) => b.addEventListener("click", () => draw(b.dataset.corpus)));
+    draw("corpus");
+  }
 }
 
 /* Subtle obsidian pointer sheen on pricing cards */

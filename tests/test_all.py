@@ -435,12 +435,14 @@ class TestRyleStandalone(unittest.TestCase):
         self.assertIn("hygiene.py", inj["active_modules"])
         self.assertIn("p607", [p["id"] for p in inj["pulled_papers"]])
         self.assertGreaterEqual(inj["gauge"]["score_pct"], 60)
+        self.assertIn("Quarantines", inj["plain_benefit"])
 
         rt = papers.classify_prompt("Route cheap models first and escalate to frontier only after a failed verifier check")
         self.assertIn("routing.py", rt["active_modules"])
         self.assertIn("p316", [p["id"] for p in rt["pulled_papers"]])
         self.assertEqual(rt["scorecard"]["summary"]["screened"], 612)
         self.assertEqual(rt["scorecard"]["summary"]["agent_harness_core"], 89)
+        self.assertIn("72.5%", rt["plain_benefit"])
 
     def test_mcp_apps_scorecard_and_gauge_protocol(self):
         init = mcp_server.handle_rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}})

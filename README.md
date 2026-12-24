@@ -21,6 +21,16 @@ Ryle is a standalone, zero-dependency Python runtime harness for AI agents (Anti
 
 Every rule and mechanism in Ryle is **backed by scientific papers and checked by code**, synthesized from an indexed corpus of **612+ scientific papers** (peer-reviewed and arXiv preprints) and verified by automated Python and browser-parity test suites.
 
+## What Ryle Does for You (In Plain English)
+
+You do not need a security or ML background to get value in the first minute:
+
+| Everyday Problem | Without Ryle | With Ryle |
+|---|---|---|
+| **AI bills grow fast on simple tasks** | Every prompt hits an expensive frontier model (`$3.20` per 100 tasks) | Starts on a fast small model and escalates only if a code check fails (`$0.88`, **-72.5%**) |
+| **Hidden attacks or illegal outreach** | A scraped PDF hijacks a tool, or an agent sends an illegal DACH cold email | Stops hidden Unicode/prompt injections and compliance violations in `<20 ms` before anything runs |
+| **Someone asks "Why did the AI do that?"** | Unverifiable chat logs and leaked secrets in plain text | Scrubs API keys/passwords automatically and seals every step into a tamper-evident receipt backed by scientific papers |
+
 ---
 
 ## Architecture
@@ -51,6 +61,10 @@ Models change every few weeks, and system prompts alone fail under prompt inject
 
 ## Backed by Scientific Papers, Checked by Code
 
+<p align="left">
+  <img alt="Ryle Research Screening Funnel: 612 scientific papers screened -> 89 agent & harness core -> 21 high-priority -> 4 mapped to 3 code modules" src="./brand/ryle-research-funnel.jpg" width="100%">
+</p>
+
 | Module | What It Enforces | Scientific Paper Basis |
 |---|---|---|
 | `src/ryle/trace.py` | `PreToolUse` policy gate, value-level secret redaction, `LOCK_EX`/`LOCK_SH` SHA-256 hash-chained audit log | TRACE (`p592`), LATTICE (`p587`), EATF-MultiRoot (`p168`), Path/Trace/Report (`p584`) |
@@ -70,20 +84,20 @@ Zero accounts, zero API keys, nothing leaves your machine. Requires Python 3.11+
 git clone https://github.com/verluna/ryle.git
 cd ryle
 
-# 1. Print your first-run Scientific Scorecard (612 -> 89 -> 21 -> 4)
+# 1. Run the 10-second plain-English tour (shows cost savings, blocked attack, and blocked command live)
+PYTHONPATH=src python3 -m ryle demo
+
+# 2. Print your first-run Scientific Scorecard (612 -> 89 -> 21 -> 4)
 PYTHONPATH=src python3 -m ryle scorecard
 
-# 2. Classify any prompt against Ryle's scientific papers (<2 ms, 0 tokens)
+# 3. Classify any prompt against Ryle's scientific papers (<2 ms, 0 tokens)
 PYTHONPATH=src python3 -m ryle gauge "Route cheap models first and stop prompt injection"
 
-# 3. Run all 15 Python unit, concurrency, and MCP Apps tests
+# 4. Run all 15 Python unit, concurrency, and MCP Apps tests
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 
-# 4. Run all 8 browser-to-Python parity and spec tests (0 skipped)
+# 5. Run all 8 browser-to-Python parity and spec tests (0 skipped)
 node --test web/test/parity.test.mjs
-
-# 5. Simulate 100 tasks at 25% escalation rate
-PYTHONPATH=src python3 -m ryle route simulate --domain regulated-outreach --tasks 100 --escalation-rate 0.25
 ```
 
 ## Interactive MCP App (Antigravity & Claude Code / Desktop)
