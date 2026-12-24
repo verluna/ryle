@@ -7,5 +7,6 @@ dist/
 build/
 .pytest_cache/
 node_modules/
+.wrangler/
 .DS_Store
 *.log
