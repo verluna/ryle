@@ -1,0 +1,14 @@
+#!/usr/bin/env python3
+"""Zero-install repo-root CLI entrypoint for Ryle (Python 3.11+ stdlib only)."""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "src"))
+
+from ryle.cli import main  # noqa: E402
+
+if __name__ == "__main__":
+    raise SystemExit(main())

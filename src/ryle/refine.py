@@ -274,8 +274,18 @@ def rollback_refinement(ref_id: str, *, reason: str = "manual rollback", store_d
         return {"rolledBack": True, "id": ref_id, "at": now, "reason": reason}
 
 
-def list_refinements(store_dir: Path | None = None) -> list[dict]:
-    state = load_state(store_dir)
+def list_refinements(store_dir: Path | None = None, *, read_only: bool = False) -> list[dict]:
+    if read_only:
+        sdir = store_dir or default_store_dir()
+        state_path = sdir / "harness_state.json"
+        if not state_path.exists():
+            return []
+        try:
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return []
+    else:
+        state = load_state(store_dir)
     rows = []
     for bucket in state.get("entries", {}).values():
         rows.extend(bucket.values())

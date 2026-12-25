@@ -2,10 +2,7 @@
   "mcpServers": {
     "ryle": {
       "command": "python3",
-      "args": ["-m", "ryle", "mcp"],
-      "env": {
-        "PYTHONPATH": "src"
-      }
+      "args": ["./ryle", "mcp"]
     }
   }
 }

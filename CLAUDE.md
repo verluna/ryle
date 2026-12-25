@@ -1,0 +1,9 @@
+# CLAUDE.md
+
+See [AGENTS.md](./AGENTS.md) for full instructions.
+
+Quick routing for Claude Code inside this repository:
+1. **"Analyze my system with Ryle" / system check:** Call `mcp__ryle__ryle_audit_system` (auto-discovered via `.mcp.json`) or run `./ryle audit`. Do not write custom scratchpad scanners unless the user asks to inspect something outside `ryle audit`.
+2. **Install / wire Ryle hooks safely:** Run `./ryle init --host claude-code --scope project --dry-run` (or `--scope user --dry-run`) to show the non-destructive diff with absolute paths first; pass `--apply` only after the user approves.
+3. **Verify Ryle health & live test suites:** Run `./ryle doctor --run-tests`. Report `"unconfigured"` items honestly rather than claiming `"0 problems"`.
+4. **Respect user locks & secrets:** Never probe locked files/plists if blocked by a user hook, and never print secret values.

@@ -9,7 +9,7 @@
     "quarantined_on_scan": 3,
     "mapped_papers": 4,
     "mapped_modules": 3,
-    "tests_green": "26/26",
+    "verification_suites": "Python + browser parity",
     "off_topic_excluded": 69
   },
   "evidence_quality": [

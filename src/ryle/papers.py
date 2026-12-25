@@ -153,7 +153,7 @@ def format_terminal_scorecard(result: dict | None = None) -> str:
     s = sc["summary"]
     lines = [
         "RYLE | Backed by scientific papers, checked by code",
-        f"Funnel : {s['screened']} screened -> {s['agent_harness_core']} agent/harness core ({s['agent_harness_core_pct']}%) -> {s['high_priority']} high-priority -> {s['mapped_papers']} mapped ({s['tests_green']} tests)",
+        f"Funnel : {s['screened']} screened -> {s['agent_harness_core']} agent/harness core ({s['agent_harness_core_pct']}%) -> {s['high_priority']} high-priority -> {s['mapped_papers']} mapped (run './ryle doctor --run-tests' to verify live)",
         "Corpus : Agents/Harness 29.2% (179) | Reg/Econ/Safety 25.5% (156) | Edu/Phil/VR 25.5% (156) | Other/Off-topic 19.8% (121)",
         "Core 89: Governance 27.0% (24) | Eval/Verify 21.3% (19) | Code/Multi 21.3% (19) | Harness 15.7% (14) | Arch 14.6% (13)",
         "Evidence: 202 empirical/formal (33.0%) | 252 frameworks/surveys (41.2%) | 158 opinion (25.8%) | 69 off-topic excluded",
