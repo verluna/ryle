@@ -249,6 +249,13 @@ def audit_markdown_hygiene(
     }
 
 
+def _safe_int(val) -> int:
+    try:
+        return max(0, int(val or 0))
+    except (ValueError, TypeError):
+        return 0
+
+
 def audit_usage_14d(home: Path, cards: dict, *, days: int = 14, max_jsonl_files: int = 1500) -> dict:
     """Summarize 14-day local token & KV-cache usage from Claude Code logs and Ryle receipts.
 
@@ -305,9 +312,9 @@ def audit_usage_14d(home: Path, cards: dict, *, days: int = 14, max_jsonl_files:
                             continue
                         mid = str(msg.get("id") or d.get("requestId") or d.get("uuid") or f"{p.name}:{len(seen_msgs)}")
                         is_sub = bool(d.get("isSidechain")) or "/subagents/" in str(p).replace("\\", "/")
-                        cand_out = int(usage.get("output_tokens") or 0)
+                        cand_out = _safe_int(usage.get("output_tokens"))
                         prev = seen_msgs.get(mid)
-                        if prev is not None and int(prev[3].get("output_tokens") or 0) > cand_out:
+                        if prev is not None and _safe_int(prev[3].get("output_tokens")) > cand_out:
                             continue
                         seen_msgs[mid] = (
                             model,
@@ -343,10 +350,10 @@ def audit_usage_14d(home: Path, cards: dict, *, days: int = 14, max_jsonl_files:
     for model, entrypoint, is_sub, u, sid in seen_msgs.values():
         if sid:
             sessions.add(sid)
-        inp = int(u.get("input_tokens") or 0)
-        cw = int(u.get("cache_creation_input_tokens") or 0)
-        cr = int(u.get("cache_read_input_tokens") or 0)
-        out = int(u.get("output_tokens") or 0)
+        inp = _safe_int(u.get("input_tokens"))
+        cw = _safe_int(u.get("cache_creation_input_tokens"))
+        cr = _safe_int(u.get("cache_read_input_tokens"))
+        out = _safe_int(u.get("output_tokens"))
 
         totals["calls"] += 1
         totals["input"] += inp
@@ -469,10 +476,10 @@ def run_system_audit(
     cache_st = cache.stats(read_only=True)
     refs = refine.list_refinements(read_only=True)
 
-    statuses = [harnesses["status"], hyg["status"], jobs["status"], trace_status]
+    statuses = [s for s in (harnesses["status"], hyg["status"], jobs["status"], trace_status) if s != "unavailable"]
     if "issues_found" in statuses:
         overall = "issues_found"
-    elif all(s == "verified_ok" for s in statuses):
+    elif statuses and all(s == "verified_ok" for s in statuses):
         overall = "verified_ok"
     else:
         overall = "partially_configured"
@@ -561,6 +568,8 @@ def format_audit_report(rep: dict) -> str:
     # 3. Background launchd jobs
     if j["status"] == "unavailable":
         j_desc = "macOS launchctl unavailable on this platform (background job audit skipped)"
+    elif j["loadedCount"] is None:
+        j_desc = "macOS launchctl probe failed (could not inspect loaded LaunchAgents)"
     elif j["ledgerFound"]:
         j_desc = (
             f"{j['loadedCount']} third-party jobs loaded ({j['runningCount']} running, "

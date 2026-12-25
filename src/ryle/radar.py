@@ -15,11 +15,11 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import hygiene, papers
+from . import __version__, hygiene, papers
 
 ARXIV_API = "https://export.arxiv.org/api/query"
 HN_API = "https://hn.algolia.com/api/v1/search_by_date"
-USER_AGENT = "RyleRadar/0.2 (+https://github.com/verluna/ryle)"
+USER_AGENT = f"RyleRadar/{__version__} (+https://github.com/verluna/ryle)"
 
 OFFICIAL_DOC_SOURCES: dict[str, str] = {
     "claude-code": "https://code.claude.com/docs/llms.txt",

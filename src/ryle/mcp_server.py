@@ -182,9 +182,11 @@ def _err(req_id, code: int, message: str) -> dict:
 
 def handle_rpc(msg: dict) -> dict | None:
     """Process one JSON-RPC 2.0 MCP request; returns None for notifications."""
+    if not isinstance(msg, dict):
+        return _err(None, -32600, "Invalid Request: expected JSON object.")
     method = msg.get("method", "")
     req_id = msg.get("id")
-    params = msg.get("params") or {}
+    params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
 
     if req_id is None and method.startswith("notifications/"):
         return None
@@ -245,53 +247,62 @@ def handle_rpc(msg: dict) -> dict | None:
 
     if method == "tools/call":
         name = params.get("name")
-        args = params.get("arguments") or {}
-        if name == "ryle_audit_system":
-            if "deep" in args and not isinstance(args["deep"], bool):
-                return _err(req_id, -32602, "Argument 'deep' must be a boolean.")
-            ws = Path(args["workspace"]).expanduser() if args.get("workspace") else None
-            lp = Path(args["ledger_path"]).expanduser() if args.get("ledger_path") else None
-            rep = audit.run_system_audit(
-                workspace=ws,
-                ledger_path=lp,
-                host_role=args.get("host_role"),
-                days=int(args.get("days") or 14),
-                deep=args.get("deep") is True,
-            )
+        args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+        try:
+            if name == "ryle_audit_system":
+                if "deep" in args and not isinstance(args["deep"], bool):
+                    return _err(req_id, -32602, "Argument 'deep' must be a boolean.")
+                ws = Path(args["workspace"]).expanduser() if args.get("workspace") else None
+                lp = Path(args["ledger_path"]).expanduser() if args.get("ledger_path") else None
+                rep = audit.run_system_audit(
+                    workspace=ws,
+                    ledger_path=lp,
+                    host_role=args.get("host_role"),
+                    days=int(args.get("days") or 14),
+                    deep=args.get("deep") is True,
+                )
+                return _ok(
+                    req_id,
+                    {
+                        "content": [{"type": "text", "text": audit.format_audit_report(rep)}],
+                        "structuredContent": rep,
+                    },
+                )
+            if name == "ryle_init_hooks":
+                for bkey in ("apply", "with_stop_gate"):
+                    if bkey in args and not isinstance(args[bkey], bool):
+                        return _err(req_id, -32602, f"Argument '{bkey}' must be a boolean.")
+                ws = Path(args["workspace"]).expanduser() if args.get("workspace") else None
+                plan = onboarding.plan_init(
+                    host=str(args.get("host") or "auto"),
+                    scope=str(args.get("scope") or "project"),
+                    workspace=ws,
+                    with_stop_gate=args.get("with_stop_gate") is True,
+                )
+                if args.get("apply") is True:
+                    res = onboarding.apply_init(plan)
+                    text = json.dumps(res, indent=2, ensure_ascii=False)
+                    return _ok(req_id, {"content": [{"type": "text", "text": text}], "structuredContent": res})
+                safe_plan = onboarding.public_plan(plan)
+                diffs = "\n".join(f"# {t['host']} -> {t['path']}\n{t['diff']}" for t in safe_plan["targets"])
+                return _ok(req_id, {"content": [{"type": "text", "text": diffs}], "structuredContent": safe_plan})
+            if name in {"ryle_scorecard", "ryle_classify_prompt", "ryle_app_classify"}:
+                prompt = str(args.get("prompt") or "")
+                classified = papers.classify_prompt(prompt)
+                summary_text = papers.format_terminal_scorecard(classified)
+                return _ok(
+                    req_id,
+                    {
+                        "content": [{"type": "text", "text": summary_text}],
+                        "structuredContent": classified,
+                    },
+                )
+        except Exception as exc:
             return _ok(
                 req_id,
                 {
-                    "content": [{"type": "text", "text": audit.format_audit_report(rep)}],
-                    "structuredContent": rep,
-                },
-            )
-        if name == "ryle_init_hooks":
-            for bkey in ("apply", "with_stop_gate"):
-                if bkey in args and not isinstance(args[bkey], bool):
-                    return _err(req_id, -32602, f"Argument '{bkey}' must be a boolean.")
-            ws = Path(args["workspace"]).expanduser() if args.get("workspace") else None
-            plan = onboarding.plan_init(
-                host=str(args.get("host") or "auto"),
-                scope=str(args.get("scope") or "project"),
-                workspace=ws,
-                with_stop_gate=args.get("with_stop_gate") is True,
-            )
-            if args.get("apply") is True:
-                res = onboarding.apply_init(plan)
-                text = json.dumps(res, indent=2, ensure_ascii=False)
-                return _ok(req_id, {"content": [{"type": "text", "text": text}], "structuredContent": res})
-            safe_plan = onboarding.public_plan(plan)
-            diffs = "\n".join(f"# {t['host']} -> {t['path']}\n{t['diff']}" for t in safe_plan["targets"])
-            return _ok(req_id, {"content": [{"type": "text", "text": diffs}], "structuredContent": safe_plan})
-        if name in {"ryle_scorecard", "ryle_classify_prompt", "ryle_app_classify"}:
-            prompt = str(args.get("prompt") or "")
-            classified = papers.classify_prompt(prompt)
-            summary_text = papers.format_terminal_scorecard(classified)
-            return _ok(
-                req_id,
-                {
-                    "content": [{"type": "text", "text": summary_text}],
-                    "structuredContent": classified,
+                    "content": [{"type": "text", "text": f"Ryle tool error ({type(exc).__name__}): {exc}"}],
+                    "isError": True,
                 },
             )
         return _err(req_id, -32602, f"Unknown tool: {name}")

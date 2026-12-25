@@ -2,7 +2,10 @@
   "mcpServers": {
     "ryle": {
       "command": "python3",
-      "args": ["./ryle", "mcp"]
+      "args": [
+        "-c",
+        "import pathlib,sys; p=next((d/'src' for d in [pathlib.Path.cwd(), *pathlib.Path.cwd().parents] if (d/'src'/'ryle'/'mcp_server.py').exists()), None); p and sys.path.insert(0, str(p)); from ryle.mcp_server import serve_stdio; raise SystemExit(serve_stdio())"
+      ]
     }
   }
 }

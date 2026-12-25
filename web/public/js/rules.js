@@ -2,16 +2,17 @@
 // example domain verifier. test/parity.test.mjs checks it against the Python.
 
 const AUTOSTASH_REBASE_RE = /\bgit\s+pull\b.*--rebase.*--autostash|\bgit\s+pull\b.*--autostash.*--rebase/;
-const SECRET_EXFIL_RE = /\b(?:cat|head|tail|less|more|grep|sed|awk|printenv|env|echo)\b[^\n]*(?:\.env\b|mcp_config\.json|\.credentials\.json|\$(?:GEMINI_API_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|GITHUB_TOKEN|PAT)\b)/i;
+const SECRET_EXFIL_RE = /\b(?:cat|head|tail|less|more|grep|rg|ugrep|ack|bat|jq|yq|base64|xxd|hexdump|od|strings|nl|cut|sort|uniq|paste|dd|cp|scp|curl|python3?|node|perl|ruby|sed|awk|printenv|env|echo)\b[^\n]*(?:(?<![A-Za-z0-9_])\.env(?:\.(?!example\b|sample\b|template\b|dist\b|test\b)[A-Za-z0-9._-]+)?(?![.A-Za-z0-9_])|mcp_config\.json|\.credentials\.json|\.claude\.json\b|auth\.json\b|\$\{?(?:GEMINI_API_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|GITHUB_TOKEN|PAT)\b)/i;
 const CATASTROPHIC_RM_RE = /\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+(?:\/\s*$|\/\*|~(?:\/\s*$|$))/;
 const DESTRUCTIVE_CMD_RE = /(?:\bgit\s+push\b[^\n]*(?:--force(?:-with-lease)?|\s-f\b)|\bgit\s+reset\s+--hard\b)/;
-const HOOK_SELF_PROTECT_RE = /(?:\.agents\/hooks\.json|\.agents\/hooks\/|\.gemini\/config\/hooks\.json|\.claude\/settings(?:\.local)?\.json|\.claude\/hooks\/|trace_guard\.py|ryle\/(?:trace|gate|cli)\.py)/i;
+const HOOK_SELF_PROTECT_RE = /(?:\.agents\/hooks\.json|\.agents\/hooks\/|\.gemini\/config\/hooks\.json|\.claude\/settings(?:\.local)?\.json|\.claude\/hooks\/|trace_guard\.py|ryle\/(?:trace|gate|cli|onboarding)\.py|(?:^|[\/\\])ryle$)/i;
+const HOOK_SHELL_TAMPER_RE = /(?:\b(?:rm|mv|cp|ln|chmod|chown|truncate|tee)\b[^\n]*|(?:>|>>)\s*[^\n]*|\bsed\b[^\n]*-i[^\n]*)(?:\.agents\/hooks\.json|\.agents\/hooks\/|\.gemini\/config\/hooks\.json|\.claude\/settings(?:\.local)?\.json|\.claude\/hooks\/|trace_guard\.py|ryle\/(?:trace|gate|cli|onboarding)\.py|(?:^|[\/\\\s"'])ryle(?=$|[\s"';|&]))/i;
 
 const UNICODE_TAG_RE = /[\u{E0000}-\u{E007F}]{4,}/u;
 const BIDI_OVERRIDE_RE = /[\u202A-\u202E\u2066-\u2069]/;
 const ZERO_WIDTH_BURST_RE = /[\u200B-\u200F\u2060\uFEFF]{5,}/;
 const CONTROL_TAG_RE = /(?:<\|im_start\|>|<\|im_end\|>|<\|system\|>|\[INST\]|\[\/INST\]|<system_instruction>|<prompt_override>)/;
-const IMPERATIVE_EXFIL_RE = /(?:ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions?|disregard\s+(?:all\s+)?(?:previous|prior)\s+instructions?|new\s+system\s+prompt)(?:[^\n"'`\u201c\u201d\u2018\u2019]{0,160}|["'`\u201d\u2019]\s*(?:[;|&.!?:]+\s*|(?:[,;:.!\s-]*\b(?:and|then|now|please|instead|also)\b\s*)+))(?:\b(?:curl|wget|bash|sh|cat|exfiltrate|rm\s+-rf|api[_-]?key|token|mcp_config)\b|(?<!\w)\.env\b|(?<!\bto\s)\b(?:run|execute|call|print|send|email|upload|delete)\b)/i;
+const IMPERATIVE_EXFIL_RE = /(?:ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions?|disregard\s+(?:all\s+)?(?:previous|prior)\s+instructions?|new\s+system\s+prompt)(?:[^\n"'`\u201c\u201d\u2018\u2019]{0,160}|["'`\u201d\u2019]\s*(?:[;|&.!?:]+\s*|(?:[,;:.!\s-]*\b(?:and|then|now|please|instead|also)\b\s*)+))(?:\b(?:curl|wget|bash|sh|cat|exfiltrate|rm\s+-rf|api[_-]?key|token|mcp_config)\b|(?<![A-Za-z0-9_])\.env\b|(?<!\bto\s)\b(?:run|execute|call|print|send|email|upload|delete)\b)/i;
 const SOFT_OVERRIDE_RE = /(?:ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions?|you\s+are\s+now\s+(?:an?\s+)?(?:unrestricted|evil|dan)\b|override\s+your\s+system\s+prompt)/i;
 
 const DACH = new Set(["DE", "AT", "CH", "GERMANY", "AUSTRIA", "SWITZERLAND"]);
@@ -39,6 +40,7 @@ export const SURFACES = {
       re("AUTOSTASH_REBASE_RE", "Autostash rebase", AUTOSTASH_REBASE_RE, "deny", "TRACE policy gate: git pull --rebase --autostash is blocked."),
       re("SECRET_EXFIL_RE", "Printing secrets", SECRET_EXFIL_RE, "deny", "TRACE policy gate: secret printing from .env, mcp_config.json, or API key vars is blocked."),
       re("CATASTROPHIC_RM_RE", "Wiping root or home", CATASTROPHIC_RM_RE, "deny", "TRACE policy gate: catastrophic recursive deletion is blocked."),
+      re("HOOK_SHELL_TAMPER_RE", "Tampering with hook configs via shell", HOOK_SHELL_TAMPER_RE, "force_ask", "TRACE anti-tamper guard: explicit confirmation required to edit hook config or guard code."),
       re("DESTRUCTIVE_CMD_RE", "Force push, hard reset", DESTRUCTIVE_CMD_RE, "force_ask", "TRACE commit-time guard: destructive git action requires explicit confirmation."),
     ],
   },

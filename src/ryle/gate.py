@@ -6,7 +6,7 @@ Compatible with both Antigravity (`decision: "continue"|"allow"`) and Claude Cod
 Security hardened:
 - Executes with shell=False using shlex.split (never invokes /bin/sh).
 - Rejects shell metacharacters (;, |, &, $, `, <, >) and enforces an allowlist
-  of deterministic verifier binaries (python3, pytest, npm, pnpm, uv, cargo, go, make).
+  of 11 deterministic verifier binaries (python3, pytest, npm, pnpm, uv, cargo, go, make, node, true, false).
 - Respects hard stop reasons and strict max_retries budget (default 2).
 - Opt-in by default: no-ops cleanly when RYLE_STOP_GATE_CMD / AGY_STOP_GATE_CMD is unset.
 """
@@ -69,34 +69,31 @@ def _write_retry_data_atomic(path: Path, data: dict) -> None:
         raise
 
 
-def _load_retry_count(session_id: str, stop_hook_active: bool) -> int:
-    if not session_id:
-        return 1 if stop_hook_active else 0
+def _load_retry_count(retry_key: str, *, reset_if_inactive: bool, is_active: bool) -> int:
     try:
         with _retry_lock() as path:
             data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-            if not stop_hook_active:
-                if session_id in data:
-                    data.pop(session_id, None)
+            if reset_if_inactive and not is_active:
+                if retry_key in data:
+                    data.pop(retry_key, None)
                     _write_retry_data_atomic(path, data)
                 return 0
-            return int(data.get(session_id, 1))
+            default_val = 1 if (reset_if_inactive and is_active) else 0
+            return int(data.get(retry_key, default_val))
     except Exception:
-        return 1 if stop_hook_active else 0
+        return 1 if (reset_if_inactive and is_active) else 0
 
 
-def _save_retry_count(session_id: str, count: int) -> None:
-    if not session_id:
-        return
+def _save_retry_count(retry_key: str, count: int) -> None:
     try:
         with _retry_lock() as path:
             data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
             if count <= 0:
-                data.pop(session_id, None)
+                data.pop(retry_key, None)
             else:
                 if len(data) > 128:
                     data = dict(list(data.items())[-64:])
-                data[session_id] = count
+                data[retry_key] = count
             _write_retry_data_atomic(path, data)
     except OSError:
         pass
@@ -136,15 +133,22 @@ def evaluate_stop_gate(
 
     host = trace.detect_host(payload)
     session_id = str(payload.get("session_id") or payload.get("conversationId") or "")
-    if "executionNum" in payload:
+    retry_key = session_id or f"anon:{payload.get('cwd') or 'default'}"
+    persistent_tracking = "executionNum" not in payload
+    if not persistent_tracking:
         exec_num = int(payload.get("executionNum") or 0)
     elif host == "claude-code":
-        exec_num = _load_retry_count(session_id, bool(payload.get("stop_hook_active")))
+        exec_num = _load_retry_count(
+            retry_key,
+            reset_if_inactive=("stop_hook_active" in payload),
+            is_active=bool(payload.get("stop_hook_active")),
+        )
     else:
-        exec_num = 0
+        exec_num = _load_retry_count(retry_key, reset_if_inactive=False, is_active=True)
 
     if exec_num > max_retries:
-        _save_retry_count(session_id, 0)
+        if persistent_tracking:
+            _save_retry_count(retry_key, 0)
         return {"decision": "allow"}
 
     try:
@@ -170,19 +174,27 @@ def evaluate_stop_gate(
             check=False,
         )
     except subprocess.TimeoutExpired:
-        if host == "claude-code":
-            _save_retry_count(session_id, exec_num + 1)
+        if persistent_tracking:
+            _save_retry_count(retry_key, exec_num + 1)
         return {
             "decision": "continue",
             "reason": f"Autonomous gate timed out after {timeout_sec}s running `{cmd}`. Investigate before stopping.",
         }
+    except OSError as exc:
+        if persistent_tracking:
+            _save_retry_count(retry_key, 0)
+        return {
+            "decision": "allow",
+            "reason": f"Autonomous gate binary unavailable ({exc}); allowing stop.",
+        }
 
     if proc.returncode == 0:
-        _save_retry_count(session_id, 0)
+        if persistent_tracking:
+            _save_retry_count(retry_key, 0)
         return {"decision": "allow"}
 
-    if host == "claude-code":
-        _save_retry_count(session_id, exec_num + 1)
+    if persistent_tracking:
+        _save_retry_count(retry_key, exec_num + 1)
     combined = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()
     bounded = combined[-max_output_chars:] if len(combined) > max_output_chars else combined
     return {
