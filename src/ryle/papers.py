@@ -114,6 +114,9 @@ INTENT_RULES: list[tuple[str, str, tuple[str, ...]]] = [
             "finops",
             "429",
             "503",
+            "filesystem memory",
+            "longmemeval",
+            "cost of remembering",
         ),
     ),
     (
@@ -131,6 +134,10 @@ INTENT_RULES: list[tuple[str, str, tuple[str, ...]]] = [
             "reflexion",
             "continual harness",
             "lesson*",
+            "folder structure",
+            "progressive disclosure",
+            "interpretable context",
+            "icm",
         ),
     ),
     (
@@ -156,6 +163,9 @@ INTENT_RULES: list[tuple[str, str, tuple[str, ...]]] = [
             "retry loop",
             "idempoten*",
             "reconcil*",
+            "psychometric",
+            "ethics engine",
+            "authoritarianism",
         ),
     ),
     (
