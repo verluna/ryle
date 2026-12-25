@@ -38,7 +38,11 @@ cd ryle
 # 3. Run the 10-second plain-English tour
 ./ryle demo
 
-# 4. Run live Python unit + Node browser-parity test suites
+# 4. Audit 5-layer progressive context budget (ICM p646 / LongMemEval p648) & verify cited quotes
+./ryle budget
+./ryle quotes path/to/bundle_or_draft.md --sources path/to/raw_sources
+
+# 5. Run live Python unit + Node browser-parity test suites
 ./ryle doctor --run-tests
 ```
 
@@ -82,6 +86,7 @@ Models change every few weeks, and system prompts alone fail under prompt inject
   |  5. gate.py     -> Bounded Stop hook (shell=False)           |
   |  6. cache.py    -> 0o600 SQLite + wire-prefix KV-cache guard |
   |  7. refine.py   -> Local-first lessons + external rollback   |
+  |  8. icm.py      -> 5-layer context budget + quote verifier   |
   +--------------------------------------------------------------+
         |                                     |
         v                                     v
