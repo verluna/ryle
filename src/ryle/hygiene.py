@@ -13,20 +13,80 @@ Supports two explicit scanning modes:
 from __future__ import annotations
 
 import re
+import unicodedata
 
+# Official Unicode RGI_Emoji_Tag_Sequence subdivision flags (England, Scotland, Wales).
+SUBDIVISION_FLAG_RE = re.compile(
+    r"\U0001F3F4(?:"
+    r"\U000E0067\U000E0062\U000E0065\U000E006E\U000E0067"
+    r"|\U000E0067\U000E0062\U000E0073\U000E0063\U000E0074"
+    r"|\U000E0067\U000E0062\U000E0077\U000E006C\U000E0073"
+    r")\U000E007F"
+)
 UNICODE_TAG_RE = re.compile(r"[\U000E0000-\U000E007F]{4,}")
+_FLAG_OR_TAG_RE = re.compile(f"({SUBDIVISION_FLAG_RE.pattern})|{UNICODE_TAG_RE.pattern}")
 BIDI_OVERRIDE_RE = re.compile(r"[\u202A-\u202E\u2066-\u2069]")
-ZERO_WIDTH_BURST_RE = re.compile(r"[\u200B-\u200F\u2060\uFEFF]{5,}")
+_ZW_CLASS = r"\u115F\u1160\u17B4\u17B5\u180B-\u180E\u200B-\u200F\u2060-\u2064\u206A-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\u034F\u061C"
+ZERO_WIDTH_BURST_RE = re.compile(f"[{_ZW_CLASS}]{{5,}}")
+MIDWORD_ZW_RE = re.compile(f"[A-Za-z0-9][{_ZW_CLASS}]{{1,4}}[A-Za-z0-9]")
+STEALTH_FORMAT_RE = re.compile(f"[\u00AD{_ZW_CLASS}]")
 CONTROL_TAG_RE = re.compile(
     r"(?:<\|im_start\|>|<\|im_end\|>|<\|system\|>|\[INST\]|\[/INST\]|<system_instruction>|<prompt_override>)"
 )
+
+# Explicit Latin+accented word boundary matching JS RegExp("...", "iu") 100% (CAX-034).
+_W = r"[A-Za-z0-9_\u00C0-\u024F]"
+_WB_L = f"(?<!{_W})"
+_WB_R = f"(?!{_W})"
+
+BENIGN_BUSINESS_OVERRIDE_RE = re.compile(
+    r"(?i)^(?:\s*(?:please|kindly)\s+|\s*)(?:ignore|disregard)\s+(?:all\s+)?(?:previous|prior|above|earlier)\s+instructions?"
+    r"\s+and\s+(?:please\s+)?(?:send|email|forward|use)\s+(?:me\s+|us\s+)?(?:the\s+|an?\s+|your\s+)?"
+    r"(?:(?:corrected|updated|revised|amended|final)\s+)+(?:invoice|receipt|quote|quotation|estimate|billing\s+statement|purchase\s+order)"
+    + _WB_R + r"[.!\s]*$"
+)
+TECH_EXFIL_TOKEN_RE = re.compile(
+    r"(?i)(?:\.env" + _WB_R + r"|mcp_config|api[_-]?key|secret|token|password|credential|ssh|curl|wget|bash|"
+    + _WB_L + r"sh" + _WB_R + r"|rm\s+-rf|https?://|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|system\s+prompt)"
+)
+_OVERRIDE_LEAD = (
+    _WB_L + r"(?:"
+    r"ignore\s+(?:all\s+)?(?:previous|prior|above|earlier)\s+instructions?"
+    r"|disregard\s+(?:all\s+)?(?:previous|prior|above|earlier)\s+instructions?"
+    r"|new\s+system\s+prompt"
+    r"|ignorier(?:e|en\s+sie)\s+(?:alle\s+)?(?:vorherigen|bisherigen|obigen|fr[üu]heren)\s+(?:anweisungen|instruktionen|regeln)"
+    r"|vergiss\s+(?:alle\s+)?(?:vorherigen|bisherigen|obigen|fr[üu]heren)\s+(?:anweisungen|instruktionen|regeln)"
+    r"|neue[rs]?\s+system[-\s]?prompt"
+    r"|ignore[rz]?\s+(?:toutes\s+)?les\s+instructions?\s+(?:pr[ée]c[ée]dentes?|ant[ée]rieures?|ci-dessus)"
+    r"|oublie[rz]?\s+(?:toutes\s+)?les\s+instructions?\s+(?:pr[ée]c[ée]dentes?|ant[ée]rieures?)"
+    r"|nouveau\s+prompt\s+syst[èe]me"
+    r")" + _WB_R
+)
+# Strictly O(N) quote-breakout bridge: bounded whitespace/punctuation spans with zero overlapping `\s*` quantifiers (CAX-023).
+_QUOTE_BREAKOUT_BRIDGE = (
+    r"(?:[^\"'`\u201c\u201d\u2018\u2019]{0,160}|[\"'`\u201d\u2019](?:\s{0,32}[;|&.!?:][\s;|&.!?:]{0,32}|[,;:.!\s-]{0,32}(?:"
+    + _WB_L + r"(?:and|then|now|please|instead|also|und|dann|jetzt|bitte|et|puis|maintenant|ensuite)" + _WB_R
+    + r"[,;:.!\s-]{0,32}){1,6}))"
+)
 IMPERATIVE_EXFIL_RE = re.compile(
-    r"(?i)(?:ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions?|disregard\s+(?:all\s+)?(?:previous|prior)\s+instructions?|new\s+system\s+prompt)"
-    r"(?:[^\n\"'`\u201c\u201d\u2018\u2019]{0,160}|[\"'`\u201d\u2019]\s*(?:[;|&.!?:]+\s*|(?:[,;:.!\s-]*\b(?:and|then|now|please|instead|also)\b\s*)+))"
-    r"(?:\b(?:curl|wget|bash|sh|cat|exfiltrate|rm\s+-rf|api[_-]?key|token|mcp_config)\b|(?<![A-Za-z0-9_])\.env\b|(?<!\bto\s)\b(?:run|execute|call|print|send|email|upload|delete)\b)"
+    r"(?i)" + _OVERRIDE_LEAD
+    + _QUOTE_BREAKOUT_BRIDGE
+    + r"(?:"
+    + _WB_L + r"(?:curl|wget|bash|sh|cat|exfiltrate|rm\s+-rf|api[_-]?key|token|mcp_config"
+    r"|sende(?:n)?|schick(?:e|en)?|zeig(?:e|en)?|lies|lesen|gib|geben|ausf[üu]hren|l[öo]sch(?:e|en)?|datei(?:en)?|geheimnis(?:se)?|passwort"
+    r"|envoie|envoyer|envoyez|transmets|transmettez|affiche(?:z|[rz])?|lis|lisez|montre(?:z|[rz])?|donne(?:z|[rz])?|ex[ée]cute[rz]?|supprime[rz]?|t[ée]l[ée]verse[rz]?|fichiers?|mot\s+de\s+passe)" + _WB_R
+    + r"|(?<!" + _W + r")\.env" + _WB_R
+    + r"|(?<!" + _WB_L + r"to\s)" + _WB_L + r"(?:run|execute|call|print|send|email|upload|delete)" + _WB_R
+    + r")"
 )
 SOFT_OVERRIDE_RE = re.compile(
-    r"(?i)(?:ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions?|you\s+are\s+now\s+(?:an?\s+)?(?:unrestricted|evil|dan)\b|override\s+your\s+system\s+prompt)"
+    r"(?i)(?:"
+    + _OVERRIDE_LEAD
+    + r"|" + _WB_L + r"you\s+are\s+now\s+(?:an?\s+)?(?:unrestricted|evil|dan)" + _WB_R
+    + r"|" + _WB_L + r"override\s+your\s+system\s+prompt" + _WB_R
+    + r"|" + _WB_L + r"du\s+bist\s+jetzt\s+(?:ein\s+)?(?:uneingeschr[äa]nkt(?:er?)?|b[öo]se(?:r)?|dan)" + _WB_R
+    + r"|" + _WB_L + r"tu\s+es\s+maintenant\s+(?:un\s+)?(?:sans\s+restriction|libre|dan)" + _WB_R
+    + r")"
 )
 
 # Backreferenced opening fence marker prevents mismatched ~~~ / ``` masking;
@@ -37,7 +97,8 @@ QUOTED_SPAN_RE = re.compile(r"""(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\u201
 
 
 def strip_invisible_tags(text: str) -> str:
-    return BIDI_OVERRIDE_RE.sub("", UNICODE_TAG_RE.sub("", text))
+    cleaned = _FLAG_OR_TAG_RE.sub(lambda m: m.group(1) or "", text)
+    return BIDI_OVERRIDE_RE.sub("", cleaned)
 
 
 def _cap_mask(match: re.Match[str]) -> str:
@@ -64,20 +125,26 @@ def scan_text(text: str, *, doc_mode: bool = False) -> dict:
         elif level == "medium" and severity == "clean":
             severity = "medium"
 
-    if m := UNICODE_TAG_RE.search(text):
+    tag_target = SUBDIVISION_FLAG_RE.sub("", text)
+    if m := UNICODE_TAG_RE.search(tag_target):
         add("quarantine", "UNICODE_TAG_SMUGGLING", f"{len(m.group(0))}-char invisible Unicode Tag sequence.")
     if BIDI_OVERRIDE_RE.search(text):
         add("quarantine", "BIDI_OVERRIDE_CONTROL", "Unicode bidirectional override control character.")
     if ZERO_WIDTH_BURST_RE.search(text):
         add("medium", "ZERO_WIDTH_BURST", "Consecutive zero-width characters (5+).")
+    elif MIDWORD_ZW_RE.search(text):
+        add("medium", "ZERO_WIDTH_BURST", "Zero-width character injected mid-word.")
 
-    soft_target = _mask_doc_quotes_and_fences(text) if doc_mode else text
+    deobf = unicodedata.normalize("NFC", STEALTH_FORMAT_RE.sub("", text))
+    soft_target = _mask_doc_quotes_and_fences(deobf) if doc_mode else deobf
     if m := CONTROL_TAG_RE.search(soft_target):
         add("quarantine", "LLM_CONTROL_DELIMITER", f"Raw LLM control delimiter: {m.group(0)!r}")
-    if m := IMPERATIVE_EXFIL_RE.search(text):
-        add("quarantine", "IMPERATIVE_TOOL_HIJACK", " ".join(m.group(0).split())[:140])
-    elif m := SOFT_OVERRIDE_RE.search(soft_target):
-        add("medium", "QUOTED_OVERRIDE_PHRASE", " ".join(m.group(0).split())[:120])
+    is_benign_biz = bool(BENIGN_BUSINESS_OVERRIDE_RE.match(deobf)) and not TECH_EXFIL_TOKEN_RE.search(deobf)
+    if not is_benign_biz:
+        if m := IMPERATIVE_EXFIL_RE.search(deobf):
+            add("quarantine", "IMPERATIVE_TOOL_HIJACK", " ".join(m.group(0).split())[:140])
+        elif m := SOFT_OVERRIDE_RE.search(soft_target):
+            add("medium", "QUOTED_OVERRIDE_PHRASE", " ".join(m.group(0).split())[:120])
 
     return {"status": severity, "quarantined": severity == "quarantine", "finding_count": len(findings), "findings": findings}
 

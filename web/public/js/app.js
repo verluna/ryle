@@ -464,7 +464,7 @@ async function copy(text, button, useIcon = false) {
 {
   const KIT = [
     ["Audit your AI setup in one command", "Read-only local scan of Claude Code, Antigravity, prompt hygiene, 14-day spend, KV cache reuse, and launchd jobs.", "./ryle audit",
-      'RYLE SYSTEM AUDIT v0.3.0 (read-only, 140 ms, 0 network calls)\n[VERIFIED] Hygiene   : skill/rule/agent .md files scanned (doc-aware mode) -> 0 quarantine\n[VERIFIED] Usage 14d : KV cache reuse 96.1% + honest FinOps diagnosis\n[UNSET]    Harnesses : preview non-breaking wiring with ./ryle init --dry-run', "Sample output"],
+      'RYLE SYSTEM AUDIT v0.5.0 (read-only, 140 ms, 0 network calls)\n[VERIFIED] Hygiene   : skill/rule/agent .md files scanned (doc-aware mode) -> 0 quarantine\n[VERIFIED] Usage 14d : KV cache reuse 96.1% + honest FinOps diagnosis\n[UNSET]    Harnesses : preview non-breaking wiring with ./ryle init --dry-run', "Sample output"],
     ["Run the 10-second tour", "Plain-English demo showing real savings, blocked hidden attacks, and dual-host command blocking.", "./ryle demo",
       '1. LOWER AI BILLS: $3.20 -> $0.88 per 100 tasks (-72.5%)\n2. HIDDEN PDF ATTACK: QUARANTINE (<1 ms, 0 LLM)\n3. CLAUDE CODE & ANTIGRAVITY GUARD: DENY / DENY (cat .env blocked)', "Sample output"],
     ["Preview safe hook installation", "Generates an absolute-path diff for Claude Code or Antigravity while preserving existing user hooks and locks.", "./ryle init --dry-run",

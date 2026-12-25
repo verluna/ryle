@@ -39,14 +39,36 @@ def load_cards(path: Path | None = None) -> dict:
     return json.loads((path or DEFAULT_CARDS_PATH).read_text(encoding="utf-8"))
 
 
+_VENDOR_DOT_PREFIX_RE = re.compile(r"(?i)^(?:anthropic|google|openai|meta|mistral|cohere)\.")
+
+
+def _normalize_bare_model_token(model_id: str) -> str:
+    raw = (model_id or "").strip()
+    if not raw:
+        return ""
+    low = raw.lower()
+    if low.startswith(("ollama:", "ollama/", "vllm:", "vllm/")):
+        return raw
+    tail = raw.rsplit("/", 1)[-1]
+    if ":" in tail:
+        left, right = tail.split(":", 1)
+        # Provider prefix like 'aws-bedrock:anthropic.claude-...' vs tag suffix like 'qwen2.5:14b-v0'
+        if any(p in left.lower() for p in ("bedrock", "vertex", "azure", "openrouter", "anthropic", "openai", "google")):
+            tail = right
+        else:
+            tail = left
+    tail = _VENDOR_DOT_PREFIX_RE.sub("", tail)
+    return SNAPSHOT_SUFFIX_RE.sub("", tail)
+
+
 def resolve_model_info(cards: dict, model_id: str) -> dict | None:
-    """Resolve exact model card or normalize dated/variant model IDs safely."""
+    """Resolve exact model card or normalize provider-qualified/dated/variant model IDs safely (CAX-033)."""
     if not model_id:
         return None
     models = cards.get("models", {})
     if model_id in models:
         return {**models[model_id], "id": model_id, "estimated": False}
-    stripped = SNAPSHOT_SUFFIX_RE.sub("", model_id.split(":")[0])
+    stripped = _normalize_bare_model_token(model_id)
     if stripped in models:
         return {**models[stripped], "id": stripped, "estimated": False}
     for pat, meta in FAMILY_FALLBACKS:
@@ -139,17 +161,60 @@ def pick_model(
     }
 
 
+def infer_model_family(model_id: str) -> str:
+    """Infer vendor family from an arbitrary or provider-qualified model identifier (CAX-033)."""
+    raw = (model_id or "").strip().lower()
+    if not raw:
+        return "unknown"
+    if raw.startswith(("ollama:", "ollama/", "vllm:", "vllm/", "local-")):
+        return "local"
+    low = _normalize_bare_model_token(model_id).lower()
+    if any(low.startswith(p) for p in ("claude", "anthropic")) or "anthropic" in raw:
+        return "anthropic"
+    if any(low.startswith(p) for p in ("gemini", "gemma", "google")) or "gemini" in raw:
+        return "google"
+    if any(low.startswith(p) for p in ("gpt", "o1", "o3", "o4", "codex", "openai")) or "openai/" in raw:
+        return "openai"
+    if any(low.startswith(p) for p in ("intellect", "prime")):
+        return "prime-intellect"
+    if any(low.startswith(p) for p in ("local-", "ollama", "vllm", "qwen", "llama", "mistral", "deepseek")):
+        return "local"
+    return "unknown"
+
+
 def pick_cross_family_verifier(cards: dict, author_model: str, min_tier: int = 2) -> dict:
     author = resolve_model_info(cards, author_model)
-    if not author:
-        raise ValueError(f"Unknown model: {author_model}")
+    author_family = author["family"] if author else infer_model_family(author_model)
     candidates = [
-        (mid, m) for mid, m in cards["models"].items()
-        if m["family"] != author["family"] and m["tier"] >= min_tier
+        (mid, m) for mid, m in cards.get("models", {}).items()
+        if m["family"] != author_family and m["tier"] >= min_tier
     ]
+    if not candidates:
+        raise ValueError(
+            f"No cross-family verifier found with tier >= {min_tier} independent of family '{author_family}'."
+        )
     candidates.sort(key=lambda kv: (kv[1]["tier"], kv[1]["output_usd_per_mtok"]))
     mid, m = candidates[0]
-    return {"author_model": author_model, "author_family": author["family"], "verifier_model": mid, "verifier_family": m["family"]}
+    out: dict = {
+        "author_model": author_model,
+        "author_family": author_family,
+        "verifier_model": mid,
+        "verifier_family": m["family"],
+        "independence_verified": author_family != "unknown",
+    }
+    if author is None:
+        out["author_recognized"] = False
+        if author_family == "unknown":
+            out["note"] = (
+                f"Unlisted model '{author_model}' has unknown vendor family; "
+                f"selected tier {m['tier']} verifier '{mid}' ({m['family']}), verify vendor independence manually."
+            )
+        else:
+            out["note"] = (
+                f"Unlisted model '{author_model}'; inferred family '{author_family}' "
+                f"and selected independent {m['family']} verifier '{mid}'."
+            )
+    return out
 
 
 def audit_escalation_rate(cards: dict, escalations: int, total: int) -> dict:

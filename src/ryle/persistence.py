@@ -39,8 +39,16 @@ EMPTY_EXPIRY_VALUES = {"", "-", "none", "null", "n/a", "na", "tbd", "never", "to
 
 LABEL_RE = re.compile(r"`?((?:[a-zA-Z0-9_-]+\.){2,}[a-zA-Z0-9._-]+)`?")
 BACKTICK_LABEL_RE = re.compile(r"`((?:[a-zA-Z0-9_-]+\.){2,}[a-zA-Z0-9._-]+)`")
+SLUG_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{1,80}$")
 FILE_EXT_IGNORE = (".plist", ".log", ".json", ".md", ".py", ".sh", ".txt")
 INACTIVE_HOSTS = {"none", "retired", "parked", "disabled", "off", "decommissioned", "inactive"}
+PREFIX_ROOT_KEYS = ("label_prefix", "labelPrefix", "prefix", "namespace", "domain")
+JOB_DICT_HINT_KEYS = {
+    "host", "hosts", "machine", "schedule", "cron", "interval", "start_interval", "startInterval",
+    "calendar", "start_calendar_interval", "program", "command", "cmd", "script", "args",
+    "program_arguments", "state", "status", "lifecycle", "enabled", "disabled",
+    "retired", "expires", "expiry", "review_date", "keep_alive", "keepAlive", "run_at_load", "runAtLoad",
+}
 
 
 def configured_prefixes() -> tuple[str, ...] | None:
@@ -119,13 +127,36 @@ def _is_valid_job_label(label: str) -> bool:
     return "." in label
 
 
-def _dict_explicit_label(d: dict) -> str | None:
-    for lk in ("label", "id", "job", "service", "plist", "name"):
+def _is_valid_job_slug(slug: str) -> bool:
+    if not slug or slug == "Label" or " " in slug or "/" in slug or "." in slug:
+        return False
+    if slug.lower() in INACTIVE_HOSTS or slug.lower() in {"mini", "mbp", "both"}:
+        return False
+    return bool(SLUG_RE.match(slug))
+
+
+def _qualify_slug(slug: str, prefix: str | None) -> str:
+    if prefix and "." not in slug:
+        cand = f"{prefix}.{slug}"
+        if _is_valid_job_label(cand):
+            return cand
+    return slug
+
+
+def _dict_explicit_label(d: dict, *, allow_slug: bool = False, prefix: str | None = None) -> str | None:
+    for lk in ("label", "id", "job", "service", "plist", "slug", "name"):
         val = d.get(lk)
         if isinstance(val, str):
-            cand = val[:-6] if val.endswith(".plist") else val
+            cand = val[:-6] if val.endswith(".plist") else val.strip()
             if _is_valid_job_label(cand):
                 return cand
+    if allow_slug:
+        for lk in ("label", "slug", "id", "job", "service", "plist", "name"):
+            val = d.get(lk)
+            if isinstance(val, str):
+                cand = val[:-6] if val.endswith(".plist") else val.strip()
+                if _is_valid_job_slug(cand):
+                    return _qualify_slug(cand, prefix)
     return None
 
 
@@ -162,48 +193,148 @@ def _dict_has_expiry(d: dict) -> bool:
 
 
 MANIFEST_CONTAINER_KEYS = ("jobs", "daemons", "agents", "entries", "services", "schedules")
+RESERVED_MANIFEST_KEYS = {
+    "id", "name", "title", "schema", "schema_version", "schemaVersion", "version",
+    "prefix", "label_prefix", "labelPrefix", "namespace", "domain", "owner",
+    "description", "notes", "updated", "updated_at", "updatedAt", "generated_at", "generatedAt",
+    "defaults", "default", "meta", "metadata", "config", "settings", "env", "environment",
+    "hosts", "machines", "paths", "templates",
+    *MANIFEST_CONTAINER_KEYS,
+}
 
 
-def _extract_json_entries(obj, depth: int = 0) -> list[tuple[str, str, bool]]:
-    """Recursively extract (label, host_or_state, has_expiry) tuples from any JSON manifest shape."""
+def _extract_manifest_prefix(obj) -> str | None:
+    if not isinstance(obj, dict):
+        return None
+    for pk in PREFIX_ROOT_KEYS:
+        val = obj.get(pk)
+        if isinstance(val, str):
+            cleaned = val.strip().strip(".").strip()
+            if cleaned and " " not in cleaned and "/" not in cleaned:
+                return cleaned
+    return None
+
+
+def _extract_json_entries(
+    obj,
+    depth: int = 0,
+    *,
+    prefix: str | None = None,
+    in_container: bool = False,
+) -> list[tuple[str, str, bool]]:
+    """Recursively extract (label_or_slug, host_or_state, has_expiry) tuples from any JSON manifest shape."""
     if depth > 16:
         return []
+    eff_prefix = _extract_manifest_prefix(obj) or prefix
     found: list[tuple[str, str, bool]] = []
     if isinstance(obj, dict):
         has_container = any(isinstance(obj.get(ck), (list, dict)) for ck in MANIFEST_CONTAINER_KEYS)
-        direct_lbl = None if has_container else _dict_explicit_label(obj)
+        direct_lbl = (
+            None
+            if has_container
+            else _dict_explicit_label(obj, allow_slug=in_container, prefix=eff_prefix)
+        )
         if direct_lbl:
             found.append((direct_lbl, _dict_host_or_state(obj), _dict_has_expiry(obj)))
             return found
 
         for k, v in obj.items():
-            cand_k = k[:-6] if isinstance(k, str) and k.endswith(".plist") else str(k)
-            if _is_valid_job_label(cand_k):
+            if not isinstance(k, str):
+                continue
+            if k in MANIFEST_CONTAINER_KEYS and isinstance(v, (dict, list)):
+                found.extend(_extract_json_entries(v, depth + 1, prefix=eff_prefix, in_container=True))
+                continue
+            # When an explicit jobs/daemons container exists on this object, never inspect sibling metadata keys (CAX-032).
+            if has_container or k in PREFIX_ROOT_KEYS:
+                continue
+            cand_k = k[:-6] if k.endswith(".plist") else k.strip()
+            is_full = _is_valid_job_label(cand_k)
+            is_slug_entry = (
+                not is_full
+                and cand_k not in RESERVED_MANIFEST_KEYS
+                and _is_valid_job_slug(cand_k)
+                and (
+                    in_container
+                    or (isinstance(v, dict) and bool(set(v.keys()) & JOB_DICT_HINT_KEYS))
+                )
+            )
+            if is_full or is_slug_entry:
+                resolved_k = cand_k if is_full else _qualify_slug(cand_k, eff_prefix)
                 if isinstance(v, dict):
-                    # Prefer explicit nested label when present (CAX-010).
-                    eff_lbl = _dict_explicit_label(v) or cand_k
+                    # Prefer explicit nested full label when present (CAX-010); otherwise keep resolved key/slug.
+                    eff_lbl = _dict_explicit_label(v, allow_slug=False, prefix=eff_prefix) or resolved_k
                     found.append((eff_lbl, _dict_host_or_state(v), _dict_has_expiry(v)))
                 elif isinstance(v, str):
                     low_v = v.strip().lower()
-                    found.append((cand_k, "none" if low_v in INACTIVE_HOSTS else (low_v or "both"), False))
+                    found.append((resolved_k, "none" if low_v in INACTIVE_HOSTS else (low_v or "both"), False))
                 elif isinstance(v, bool):
-                    found.append((cand_k, "both" if v else "none", False))
+                    found.append((resolved_k, "both" if v else "none", False))
                 else:
-                    found.append((cand_k, "both", False))
-            elif isinstance(v, (dict, list)):
-                found.extend(_extract_json_entries(v, depth + 1))
+                    found.append((resolved_k, "both", False))
+            elif in_container and isinstance(v, (dict, list)):
+                found.extend(_extract_json_entries(v, depth + 1, prefix=eff_prefix, in_container=in_container))
     elif isinstance(obj, list):
         for item in obj:
             if isinstance(item, str):
-                cand = item[:-6] if item.endswith(".plist") else item
+                cand = item[:-6] if item.endswith(".plist") else item.strip()
                 if _is_valid_job_label(cand):
                     found.append((cand, "both", False))
+                elif _is_valid_job_slug(cand):
+                    found.append((_qualify_slug(cand, eff_prefix), "both", False))
             elif isinstance(item, (dict, list)):
-                found.extend(_extract_json_entries(item, depth + 1))
+                found.extend(_extract_json_entries(item, depth + 1, prefix=eff_prefix, in_container=True))
     return found
 
 
-def parse_ledger_entries_with_metadata(text: str) -> list[tuple[str, str, bool]]:
+def _resolve_bare_slugs(
+    entries: list[tuple[str, str, bool]],
+    known_labels: set[str] | None,
+) -> list[tuple[str, str, bool]]:
+    """Resolve unambiguous short manifest slugs against loaded/plist reverse-DNS labels (CAX-032 safe)."""
+    if not entries or not any("." not in lbl for lbl, _, _ in entries):
+        return entries
+    pool = sorted(lbl for lbl in (known_labels or set()) if _is_valid_job_label(lbl))
+    unambiguous_prefixes: set[str] = set()
+    for lbl, _, _ in entries:
+        if "." in lbl:
+            parts = lbl.split(".")
+            if len(parts) >= 3:
+                unambiguous_prefixes.add(".".join(parts[:-1]))
+
+    direct_unique: dict[str, str] = {}
+    ambiguous_slugs: set[str] = set()
+    for lbl, _, _ in entries:
+        if "." in lbl:
+            continue
+        suffix = f".{lbl}"
+        hits = [kl for kl in pool if kl.endswith(suffix) and kl[: -len(suffix)]]
+        if len(hits) == 1:
+            full = hits[0]
+            direct_unique[lbl] = full
+            unambiguous_prefixes.add(full[: -len(suffix)])
+        elif len(hits) > 1:
+            ambiguous_slugs.add(lbl)
+
+    sole_prefix = next(iter(unambiguous_prefixes)) if len(unambiguous_prefixes) == 1 and not ambiguous_slugs else None
+
+    resolved: list[tuple[str, str, bool]] = []
+    for lbl, host_tag, has_exp in entries:
+        if "." in lbl or lbl in ambiguous_slugs:
+            resolved.append((lbl, host_tag, has_exp))
+        elif lbl in direct_unique:
+            resolved.append((direct_unique[lbl], host_tag, has_exp))
+        elif sole_prefix and _is_valid_job_label(f"{sole_prefix}.{lbl}"):
+            resolved.append((f"{sole_prefix}.{lbl}", host_tag, has_exp))
+        else:
+            resolved.append((lbl, host_tag, has_exp))
+    return resolved
+
+
+def parse_ledger_entries_with_metadata(
+    text: str,
+    *,
+    known_labels: set[str] | None = None,
+) -> list[tuple[str, str, bool]]:
     """Return all (label, host_tag, has_expiry_value) rows from Markdown or JSON manifests."""
     stripped_all = text.strip()
     if not stripped_all:
@@ -212,7 +343,7 @@ def parse_ledger_entries_with_metadata(text: str) -> list[tuple[str, str, bool]]
     if stripped_all.startswith("{") or stripped_all.startswith("["):
         try:
             data = json.loads(stripped_all)
-            return _extract_json_entries(data)
+            return _resolve_bare_slugs(_extract_json_entries(data), known_labels)
         except json.JSONDecodeError:
             pass
 
@@ -286,11 +417,16 @@ def parse_ledger_entries(text: str) -> list[tuple[str, str]]:
     return [(lbl, host_tag) for lbl, host_tag, _ in parse_ledger_entries_with_metadata(text)]
 
 
-def parse_active_ledger_labels(text: str, *, host_role: str | None = None) -> set[str]:
+def parse_active_ledger_labels(
+    text: str,
+    *,
+    host_role: str | None = None,
+    known_labels: set[str] | None = None,
+) -> set[str]:
     """Parse active job labels from SCHEDULES.md, Launch Daemons.md, or JSON manifest."""
     active: set[str] = set()
     role = host_role.strip().lower() if host_role else None
-    for label, host_tag, _ in parse_ledger_entries_with_metadata(text):
+    for label, host_tag, _ in parse_ledger_entries_with_metadata(text, known_labels=known_labels):
         if host_tag in INACTIVE_HOSTS:
             continue
         if role and host_tag in {"mini", "mbp"} and host_tag != role:
@@ -424,10 +560,15 @@ def audit(
     has_ledger = ledger_found if ledger_found is not None else bool(ledger_text.strip())
     raw_loaded = parse_launchctl_list(launchctl_output, prefixes=prefixes)
     raw_label_set = {j["label"] for j in raw_loaded}
+    known_label_pool = raw_label_set | (user_plist_labels or set())
 
-    entries = parse_ledger_entries_with_metadata(ledger_text) if has_ledger else []
+    entries = parse_ledger_entries_with_metadata(ledger_text, known_labels=known_label_pool) if has_ledger else []
     eff_role = host_role or (_infer_role_from_loaded_jobs(entries, raw_label_set) if has_ledger else None)
-    expected = parse_active_ledger_labels(ledger_text, host_role=eff_role) if has_ledger else set()
+    expected = (
+        parse_active_ledger_labels(ledger_text, host_role=eff_role, known_labels=known_label_pool)
+        if has_ledger
+        else set()
+    )
 
     loaded = _mark_superseded_ephemeral_jobs(raw_loaded, expected)
     active_loaded = [j for j in loaded if j["state"] != "superseded"]

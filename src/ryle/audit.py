@@ -88,6 +88,7 @@ def _summarize_hook_file(path: Path) -> dict:
     empty = {
         "exists": False,
         "path": str(path),
+        "disableAllHooks": None,
         "totalHooks": 0,
         "preToolUseHooks": 0,
         "stopHooks": 0,
@@ -103,6 +104,7 @@ def _summarize_hook_file(path: Path) -> dict:
     except (OSError, json.JSONDecodeError) as exc:
         return {**empty, "exists": True, "error": type(exc).__name__}
 
+    disable_all = data.get("disableAllHooks") if isinstance(data, dict) and isinstance(data.get("disableAllHooks"), bool) else None
     hooks_root = data.get("hooks", data) if isinstance(data, dict) else {}
     by_event = _extract_event_commands(hooks_root if isinstance(hooks_root, dict) else {})
     enabled_cmds = [cmd for ev_list in by_event.values() for cmd in ev_list]
@@ -151,6 +153,7 @@ def _summarize_hook_file(path: Path) -> dict:
     return {
         "exists": True,
         "path": str(path),
+        "disableAllHooks": disable_all,
         "totalHooks": len(enabled_cmds),
         "preToolUseHooks": len(pre_cmds),
         "stopHooks": len(stop_cmds),
@@ -223,13 +226,32 @@ def audit_harnesses(home: Path, workspace: Path) -> dict:
     agy_installed = agy_dir.exists() or (workspace / ".agents").exists()
     codex_installed = codex_dir.exists()
 
-    claude_ryle = claude_user["ryleWired"] or claude_proj["ryleWired"] or claude_proj_shared["ryleWired"]
+    cc_hooks_disabled = False
+    cc_disabled_by: str | None = None
+    for summary_obj, label in (
+        (claude_user, "~/.claude/settings.json"),
+        (claude_proj_shared, ".claude/settings.json"),
+        (claude_proj, ".claude/settings.local.json"),
+    ):
+        flag = summary_obj.get("disableAllHooks")
+        if flag is True:
+            cc_hooks_disabled = True
+            cc_disabled_by = label
+        elif flag is False:
+            cc_hooks_disabled = False
+            cc_disabled_by = None
+
+    claude_ryle_configured = claude_user["ryleWired"] or claude_proj["ryleWired"] or claude_proj_shared["ryleWired"]
+    claude_ryle = False if cc_hooks_disabled else claude_ryle_configured
     agy_ryle = agy_proj["ryleWired"] or agy_user["ryleWired"]
 
     cc_total = claude_user["totalHooks"] + claude_proj["totalHooks"] + claude_proj_shared["totalHooks"]
-    cc_pre = claude_user["preToolUseHooks"] + claude_proj["preToolUseHooks"] + claude_proj_shared["preToolUseHooks"]
-    cc_stop = claude_user["stopHooks"] + claude_proj["stopHooks"] + claude_proj_shared["stopHooks"]
-    cc_caps = sorted(set(claude_user["capabilities"]) | set(claude_proj["capabilities"]) | set(claude_proj_shared["capabilities"]))
+    cc_pre_cfg = claude_user["preToolUseHooks"] + claude_proj["preToolUseHooks"] + claude_proj_shared["preToolUseHooks"]
+    cc_stop_cfg = claude_user["stopHooks"] + claude_proj["stopHooks"] + claude_proj_shared["stopHooks"]
+    cc_pre = 0 if cc_hooks_disabled else cc_pre_cfg
+    cc_stop = 0 if cc_hooks_disabled else cc_stop_cfg
+    cc_caps_cfg = sorted(set(claude_user["capabilities"]) | set(claude_proj["capabilities"]) | set(claude_proj_shared["capabilities"]))
+    cc_caps = [] if cc_hooks_disabled else cc_caps_cfg
 
     ag_total = agy_proj["totalHooks"] + agy_user["totalHooks"]
     ag_pre = agy_proj["preToolUseHooks"] + agy_user["preToolUseHooks"]
@@ -237,11 +259,13 @@ def audit_harnesses(home: Path, workspace: Path) -> dict:
     ag_caps = sorted(set(agy_proj["capabilities"]) | set(agy_user["capabilities"]))
     all_caps = sorted(set(cc_caps) | set(ag_caps))
 
-    existing_user_hooks = cc_total + ag_total
+    existing_user_hooks = (0 if cc_hooks_disabled else cc_total) + ag_total
 
     any_buster = any(not p["cacheSafe"] for p in prefix_checks)
     if any_buster:
         status = "issues_found"
+    elif cc_hooks_disabled and not agy_ryle and ag_pre == 0:
+        status = "hooks_disabled"
     elif claude_ryle or agy_ryle:
         status = "verified_ok"
     elif cc_pre > 0 or ag_pre > 0:
@@ -265,12 +289,17 @@ def audit_harnesses(home: Path, workspace: Path) -> dict:
         "anyHookActive": claude_ryle or agy_ryle,
         "claudeCode": {
             "installed": claude_installed,
+            "hooksDisabled": cc_hooks_disabled,
+            "hooksDisabledBy": cc_disabled_by,
             "ryleHookActive": claude_ryle,
+            "ryleHookConfigured": claude_ryle_configured,
             "existingHookCount": cc_total,
             "preToolUseHookCount": cc_pre,
+            "configuredPreToolUseHookCount": cc_pre_cfg,
             "stopHookCount": cc_stop,
+            "configuredStopHookCount": cc_stop_cfg,
             "detectedCapabilities": cc_caps,
-            "sampleGuards": claude_user["sampleGuards"] or claude_proj["sampleGuards"],
+            "sampleGuards": claude_user["sampleGuards"] or claude_proj["sampleGuards"] or claude_proj_shared["sampleGuards"],
             "userSettings": claude_user["path"] if claude_user["exists"] else None,
         },
         "antigravity": {
@@ -655,12 +684,13 @@ def evaluate_scientific_lens(
     stop_hooks = cc.get("stopHookCount", 0) + ag.get("stopHookCount", 0)
     all_caps = set(cc.get("detectedCapabilities", [])) | set(ag.get("detectedCapabilities", []))
     has_verifier = stop_hooks > 0 or "verifier-hook" in all_caps
+    disabled_note = f" (Claude Code disableAllHooks: true in {cc['hooksDisabledBy']})" if cc.get("hooksDisabled") else ""
     if stop_hooks > 0:
         v_finding = f"{stop_hooks} Stop/verifier hook(s) active outside the model."
     elif has_verifier:
         v_finding = "External verifier hook active outside the model (PreToolUse/PostToolUse verifier detected)."
     else:
-        v_finding = "0 deterministic Stop/verifier hooks detected; learned memory or code edits rely on self-review unless tests run."
+        v_finding = f"0 active deterministic Stop/verifier hooks in this workspace{disabled_note}; code edits rely on self-review unless tests run."
     lens: list[dict] = [
         {
             "papers": ["p156", "p456"],
@@ -683,7 +713,7 @@ def evaluate_scientific_lens(
             f"{q_cnt} quarantined skill/rule doc(s) detected."
             if q_cnt > 0
             else (
-                f"{scanned_md} skill/rule docs clean; {cc['preToolUseHookCount']} Claude Code and {ag['preToolUseHookCount']} Antigravity PreToolUse guard(s) active."
+                f"{scanned_md} skill/rule docs clean; {cc['preToolUseHookCount']} Claude Code and {ag['preToolUseHookCount']} Antigravity PreToolUse guard(s) active{disabled_note}."
             )
         ),
     })
@@ -817,6 +847,10 @@ def run_system_audit(
         overall = "partially_configured"
 
     next_steps: list[str] = []
+    if harnesses["claudeCode"].get("hooksDisabled"):
+        next_steps.append(
+            f"Claude Code hooks are disabled in this workspace (disableAllHooks: true in {harnesses['claudeCode']['hooksDisabledBy']})"
+        )
     if jobs["failing"]:
         next_steps.append(f"Inspect {len(jobs['failing'])} failing launchd job(s): {', '.join(jobs['failing'][:3])}")
     if usage.get("avgCacheReadTokensPerCall") and usage["avgCacheReadTokensPerCall"] >= 75_000:
@@ -861,6 +895,7 @@ def _badge(status: str) -> str:
     return {
         "verified_ok": "[VERIFIED]",
         "custom_guards": "[CUSTOM]  ",
+        "hooks_disabled": "[DISABLED]",
         "issues_found": "[ISSUE]   ",
         "unconfigured": "[UNSET]   ",
         "unavailable": "[SKIP]    ",
@@ -887,7 +922,12 @@ def format_audit_report(rep: dict) -> str:
     # 1. Harnesses & KV prefix
     cc = h["claudeCode"]
     ag = h["antigravity"]
-    if cc["ryleHookActive"]:
+    if cc.get("hooksDisabled"):
+        cc_hook_note = (
+            f"ALL HOOKS DISABLED via {cc['hooksDisabledBy']} "
+            f"({cc.get('configuredPreToolUseHookCount', 0)} PreToolUse configured but inactive)"
+        )
+    elif cc["ryleHookActive"]:
         cc_hook_note = f"Ryle active + {cc['existingHookCount']} total hooks"
     elif cc.get("preToolUseHookCount", 0) > 0:
         cc_hook_note = f"{cc['preToolUseHookCount']} PreToolUse / {cc['existingHookCount']} custom hooks active; Ryle optional"
