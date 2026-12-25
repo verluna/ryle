@@ -1196,7 +1196,7 @@ class TestRyleStandalone(unittest.TestCase):
             self.assertEqual(sys_rep["harnesses"]["status"], "custom_guards")
             self.assertEqual(sys_rep["usage14d"]["avgCacheReadTokensPerCall"], 135000)
             self.assertGreater(sys_rep["usage14d"]["estimatedApiListUsd"]["totalUsd"], 0.0)
-            self.assertEqual(len(sys_rep["scientificLens"]), 5)
+            self.assertEqual(len(sys_rep["scientificLens"]), 6)
             txt_rep = audit.format_audit_report(sys_rep)
             self.assertIn("[CUSTOM]", txt_rep)
             self.assertIn("Scientific Architecture Lens", txt_rep)
@@ -1902,6 +1902,186 @@ class TestRyleStandalone(unittest.TestCase):
             routing.pick_cross_family_verifier(cards, "claude-opus-5-6", min_tier=99)
         with self.assertRaises(ValueError):
             routing.pick_cross_family_verifier({"models": {"m1": {"family": "anthropic", "tier": 2, "output_usd_per_mtok": 15.0}}}, "claude-opus-5-6")
+
+    def test_v060_icm_context_budget_and_quote_verifier(self) -> None:
+        from ryle import cli, icm
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            home = root / "home"
+            ws = root / "ws"
+            (home / ".claude").mkdir(parents=True)
+            (ws / "01_research" / "output").mkdir(parents=True)
+            (ws / "references").mkdir(parents=True)
+            (ws / ".agents" / "rules").mkdir(parents=True)
+
+            # L0 canonical AGENTS.md + pointer CLAUDE.md (should NOT flag DUPLICATE_L0_ENTRY_FILES)
+            (ws / "AGENTS.md").write_text("# Workspace Router\nSee stages below.\n", encoding="utf-8")
+            (ws / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
+            (ws / "CONTEXT.md").write_text("# Root Map\n- `01_research/`\n", encoding="utf-8")
+            # Bloated L2 contract (>1,200 tokens -> >4,800 chars)
+            (ws / "01_research" / "CONTEXT.md").write_text(
+                "# Stage 01\n## Inputs\n- `references/spec.md`\n## Outputs\n- `output/brief.md`\n## Check\nScript check.\n"
+                + ("Payload detail that belongs in L3. " * 200),
+                encoding="utf-8",
+            )
+            (ws / "references" / "spec.md").write_text("# Spec\n concise rules.\n", encoding="utf-8")
+            (ws / "01_research" / "output" / "brief.md").write_text("# Brief\nPer-run artifact.\n", encoding="utf-8")
+            # Secret file must NEVER be read or counted
+            (ws / ".env").write_text("OPENAI_API_KEY=sk-secret-do-not-read\n", encoding="utf-8")
+
+            rep = icm.audit_context_budget(ws, home=home, avg_session_context_tokens=354_775)
+            self.assertEqual(rep["status"], "attention")
+            codes = {f["code"] for f in rep["findings"]}
+            self.assertIn("L2_CONTRACT_PAYLOAD_LEAK", codes)
+            self.assertIn("SESSION_CONTEXT_MONOLITH", codes)
+            self.assertNotIn("DUPLICATE_L0_ENTRY_FILES", codes)
+            self.assertGreater(rep["sessionProjection"]["theoreticalStageSplitTokenReductionPct"], 95.0)
+
+            # Duplicate full L0 entry files should flag DUPLICATE_L0_ENTRY_FILES
+            (ws / "CLAUDE.md").write_text("# Duplicate full instructions\n" + ("Rule text " * 40), encoding="utf-8")
+            rep_dup = icm.audit_context_budget(ws, home=home)
+            self.assertIn("DUPLICATE_L0_ENTRY_FILES", {f["code"] for f in rep_dup["findings"]})
+
+            # Verbatim quote verifier: plain, paged, timed, dropped-negation (EN/TR/DE), keep-out, code-fence ignore
+            bundle = root / "bundle"
+            (bundle / "sources" / "raw").mkdir(parents=True)
+            (bundle / "_meta").mkdir(parents=True)
+            (bundle / "notes").mkdir(parents=True)
+
+            (bundle / "sources" / "raw" / "paper_en.txt").write_text(
+                "Page 1\nSystem prompts alone do not block indirect prompt injection in production.\n"
+                "Page 2\nFilesystem memory reads 97 percent fewer tokens on LongMemEval.\n",
+                encoding="utf-8",
+            )
+            (bundle / "sources" / "raw" / "talk_tr.txt").write_text(
+                "[01:10] Bu mimari tek basina genel sohbet faturasini asla otomatik dusurmez.\n"
+                "[01:45] Deterministik kod kapisi sifir ekstra token harcar.\n",
+                encoding="utf-8",
+            )
+            (bundle / "sources" / "raw" / "audit_de.txt").write_text(
+                "Das Modell darf niemals ohne externe Verifikation produktive Daten loeschen.\n",
+                encoding="utf-8",
+            )
+            (bundle / "_meta" / "keep-out.txt").write_text("CONFIDENTIAL_CODENAME\n", encoding="utf-8")
+
+            # 1) Clean note with valid page, timestamp, safe cut, and unquoted code fence
+            clean_note = bundle / "notes" / "clean.md"
+            clean_note.write_text(
+                "---\ntitle: Clean\n---\n"
+                'Valid paged quote: "Filesystem memory reads ... tokens on LongMemEval" (paper_en p. 2).\n'
+                'Valid timed quote: "Deterministik kod kapisi sifir ekstra token harcar" (talk_tr 01:45).\n'
+                "```python\n"
+                'fake = "This long ten word string inside a code block must never trigger warnings at all"\n'
+                "```\n",
+                encoding="utf-8",
+            )
+            q_ok = icm.verify_quotes(bundle)
+            self.assertTrue(q_ok["ok"], q_ok)
+            self.assertEqual(q_ok["status"], "verified_ok")
+            self.assertEqual(q_ok["quotesChecked"], 2)
+            self.assertEqual(len(q_ok["warnings"]), 0)
+
+            # 2) Dropped negations in English, Turkish, and German + wrong page + keep-out
+            bad_note = bundle / "notes" / "bad.md"
+            bad_note.write_text(
+                'EN cut drops not: "System prompts alone ... block indirect prompt injection" (paper_en p. 1).\n'
+                'TR cut drops asla: "Bu mimari tek basina ... otomatik dusurmez" (talk_tr 01:10).\n'
+                'DE cut drops niemals/ohne: "Das Modell darf ... produktive Daten loeschen" (audit_de).\n'
+                'Wrong page: "Filesystem memory reads 97 percent fewer tokens" (paper_en p. 1).\n'
+                "Leaked marker: CONFIDENTIAL_CODENAME.\n",
+                encoding="utf-8",
+            )
+            q_bad = icm.verify_quotes(bundle)
+            self.assertFalse(q_bad["ok"])
+            prob_codes = [p["code"] for p in q_bad["problems"]]
+            self.assertEqual(prob_codes.count("DROPPED_NEGATION_IN_CUT"), 3, q_bad["problems"])
+            self.assertIn("QUOTE_NOT_ON_PAGE", prob_codes)
+            self.assertIn("KEEP_OUT_VIOLATION", prob_codes)
+
+            # CLI exit code check (`0` on clean file, `2` on failed bundle) & MCP tool check
+            self.assertEqual(cli.main(["quotes", str(clean_note), "--sources", str(bundle / "sources" / "raw"), "--json"]), 0)
+            self.assertEqual(cli.main(["quotes", str(bundle), "--json"]), 2)
+            self.assertEqual(cli.main(["budget", "--workspace", str(ws), "--avg-context-tokens", "12000", "--json"]), 0)
+
+            mcp_q = mcp_server.handle_rpc({
+                "jsonrpc": "2.0",
+                "id": 91,
+                "method": "tools/call",
+                "params": {"name": "ryle_verify_quotes", "arguments": {"target": str(clean_note), "sources": str(bundle / "sources" / "raw")}},
+            })
+            self.assertTrue(mcp_q["result"]["structuredContent"]["ok"])
+
+            mcp_b = mcp_server.handle_rpc({
+                "jsonrpc": "2.0",
+                "id": 92,
+                "method": "tools/call",
+                "params": {"name": "ryle_context_budget", "arguments": {"workspace": str(ws), "avg_context_tokens": 50000}},
+            })
+            self.assertIn("layers", mcp_b["result"]["structuredContent"])
+
+            # CAX-037..CAX-052 adversarial regressions
+            # CAX-037: .claude.json and uppercase .ENVRC blocked
+            self.assertFalse(icm._is_safe_regular_file(ws / ".claude.json"))
+            self.assertFalse(icm._is_safe_regular_file(ws / ".ENVRC"))
+
+            # CAX-039 & CAX-047: Unclosed massive fence O(N), longer closing fence, and horizontal rules not swallowed as frontmatter
+            t_fence = time.perf_counter()
+            unclosed = "```" * 1000 + "python\n" + '"fake quote" (paper_en p. 1)\n'
+            self.assertEqual(icm._strip_fenced_code_blocks(unclosed).strip(), "")
+            self.assertLess((time.perf_counter() - t_fence) * 1000.0, 25.0)
+            hr_doc = '---\n"System prompts alone ... block indirect prompt injection" (paper_en p. 1)\n---\n'
+            self.assertIn("System prompts", icm._strip_frontmatter(hr_doc))
+
+            # CAX-041, CAX-042, CAX-043, CAX-044, CAX-045, CAX-046, CAX-048: quote verifier adversarial cases
+            cax_bundle = root / "cax_bundle"
+            (cax_bundle / "sources" / "raw").mkdir(parents=True)
+            (cax_bundle / "notes").mkdir(parents=True)
+            (cax_bundle / "sources" / "raw" / "tr_up.txt").write_text(
+                "[00:10] We will gladly release today\n"
+                "[00:20] We will\nnot\nrelease today\n"
+                "[00:30] We still haven’t approved it and it costs -15 while we’ll see\n"
+                "[00:40] Bunu bugun HİÇ kabul etmeyiz\n",
+                encoding="utf-8",
+            )
+            cax_note = cax_bundle / "notes" / "check.md"
+            cax_note.write_text(
+                '1) Tight window negation (CAX-041 & CAX-045): "We will … release today" (tr_up 00:20).\n'
+                '2) Contraction havent (CAX-042): "We still … approved it" (tr_up 00:30).\n'
+                '3) Turkish uppercase HİÇ (CAX-043): "Bunu bugun … kabul etmeyiz" (tr_up 00:40).\n'
+                '4) Negative sign & apostrophe (CAX-044): "it costs 15" (tr_up 00:30) and "well see" (tr_up 00:30).\n'
+                '5) Invalid seconds & out-of-range (CAX-046): "We will gladly release today" (tr_up 00:90) and "We will gladly release today" (tr_up 99:59).\n'
+                '6) Short quote & missing source (CAX-048): "No" (tr_up 00:10) and "We will release today" (nonexistent_src).\n',
+                encoding="utf-8",
+            )
+            cax_q = icm.verify_quotes(cax_bundle)
+            self.assertFalse(cax_q["ok"])
+            cax_codes = [p["code"] for p in cax_q["problems"]]
+            self.assertEqual(cax_codes.count("DROPPED_NEGATION_IN_CUT"), 3, cax_q["problems"])
+            self.assertGreaterEqual(cax_codes.count("QUOTE_NOT_AT_TIMESTAMP"), 3, cax_q["problems"])
+            self.assertIn("INVALID_TIMESTAMP_RANGE", cax_codes)
+            self.assertIn("TIMESTAMP_OUT_OF_RANGE", cax_codes)
+            self.assertIn("UNKNOWN_SOURCE_KEY", cax_codes)
+
+            # CAX-049: Strict MCP JSON-RPC argument validation (-32602 on bool/float/missing target/list args)
+            for bad_call in (
+                {"name": "ryle_context_budget", "arguments": {"avg_context_tokens": True}},
+                {"name": "ryle_context_budget", "arguments": {"avg_context_tokens": 12.5}},
+                {"name": "ryle_verify_quotes", "arguments": {}},
+                {"name": "ryle_verify_quotes", "arguments": {"target": False}},
+                {"name": "ryle_verify_quotes", "arguments": ["not-a-dict"]},
+            ):
+                err_rpc = mcp_server.handle_rpc({"jsonrpc": "2.0", "id": 99, "method": "tools/call", "params": bad_call})
+                self.assertEqual(err_rpc["error"]["code"], -32602, bad_call)
+
+            # CAX-050 & CAX-051: Looping symlink safety + .claude/rules/CONTEXT.md counted in always-on budget
+            loop_link = ws / "loop.md"
+            loop_link.symlink_to("loop.md")
+            (ws / ".claude" / "rules").mkdir(parents=True, exist_ok=True)
+            (ws / ".claude" / "rules" / "CONTEXT.md").write_text("Rule payload " * 2600, encoding="utf-8")
+            rep_rule = icm.audit_context_budget(ws, home=home)
+            self.assertEqual(rep_rule["status"], "issues_found")
+            self.assertIn("ALWAYS_ON_EXCEEDS_STAGE_BUDGET", {f["code"] for f in rep_rule["findings"]})
 
 
 if __name__ == "__main__":

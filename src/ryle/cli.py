@@ -6,7 +6,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import __version__, audit, cache, gate, hygiene, mcp_server, onboarding, papers, persistence, radar, refine, routing, trace
+from . import __version__, audit, cache, gate, hygiene, icm, mcp_server, onboarding, papers, persistence, radar, refine, routing, trace
 
 DOC_EXTENSIONS = {".md", ".mdx", ".rst"}
 
@@ -131,6 +131,18 @@ def main(argv: list[str] | None = None) -> int:
     ca_st.add_argument("--verifier-failed", action="store_true")
     ca_st.add_argument("--security-critical", action="store_true")
 
+    bg = sp.add_parser("budget", help="Audit workspace against ICM's 5-layer progressive context budget (p646, p648)")
+    bg.add_argument("--workspace", type=Path, default=None, help="Target workspace directory (defaults to cwd)")
+    bg.add_argument("--avg-context-tokens", type=int, default=None, help="Optional measured session context tokens/call")
+    bg.add_argument("--json", action="store_true", help="Emit structured JSON instead of terminal report")
+
+    qt = sp.add_parser("quotes", help="Deterministically verify cited quotes word-for-word and catch dropped negations (p156)")
+    qt.add_argument("path", type=Path, nargs="?", default=Path("."), help="Target Markdown file or ICM bundle directory")
+    qt.add_argument("--sources", type=Path, default=None, help="Optional raw sources directory or file (defaults to sources/raw/)")
+    qt.add_argument("--keep-out", type=Path, default=None, help="Optional keep-out phrase list (defaults to _meta/keep-out.txt)")
+    qt.add_argument("--show-cuts", action="store_true", help="Show exact text dropped inside ellipsis cuts")
+    qt.add_argument("--json", action="store_true", help="Emit structured JSON output")
+
     a = ap.parse_args(argv)
 
     if a.cmd == "audit":
@@ -146,6 +158,27 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(audit.format_audit_report(rep))
         return 0
+
+    if a.cmd == "budget":
+        ws = a.workspace or Path.cwd()
+        avg_tok = a.avg_context_tokens
+        if avg_tok is None:
+            usage = audit.audit_usage_14d(Path.home(), routing.load_cards(), days=14)
+            avg_tok = usage.get("avgContextTokensPerCall")
+        rep = icm.audit_context_budget(ws, avg_session_context_tokens=avg_tok)
+        if a.json:
+            print(json.dumps(rep, indent=2, ensure_ascii=False))
+        else:
+            print(icm.format_budget_report(rep))
+        return 0 if rep["status"] != "issues_found" else 2
+
+    if a.cmd == "quotes":
+        rep = icm.verify_quotes(a.path, sources_dir=a.sources, keep_out_path=a.keep_out)
+        if a.json:
+            print(json.dumps(rep, indent=2, ensure_ascii=False))
+        else:
+            print(icm.format_quotes_report(rep, show_cuts=a.show_cuts))
+        return 0 if rep["ok"] else 2
 
     if a.cmd == "init":
         plan = onboarding.plan_init(

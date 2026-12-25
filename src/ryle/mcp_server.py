@@ -15,7 +15,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import __version__, audit, onboarding, papers
+from . import __version__, audit, icm, onboarding, papers
 
 APP_URI = "ui://ryle/scorecard.html"
 APP_MIME = "text/html;profile=mcp-app"
@@ -163,6 +163,53 @@ TOOLS = [
             "ui": {"visibility": ["app"]},
         },
     },
+    {
+        "name": "ryle_context_budget",
+        "title": "Audit 5-Layer ICM Context Budget",
+        "description": (
+            "Audit a workspace against ICM's 5-layer progressive context hierarchy (p646, p648) "
+            "to catch bloated AGENTS.md/CLAUDE.md/CONTEXT.md/SKILL.md files and estimate stage-split token savings."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "workspace": {
+                    "type": "string",
+                    "description": "Optional target workspace directory (defaults to current working directory).",
+                },
+                "avg_context_tokens": {
+                    "type": "integer",
+                    "description": "Optional measured average context tokens per call.",
+                },
+            },
+        },
+    },
+    {
+        "name": "ryle_verify_quotes",
+        "title": "Verify Cited Quotes Against Raw Sources",
+        "description": (
+            "Deterministically verify every cited quote word-for-word against raw transcripts or paged documents "
+            "(0 LLM tokens), enforcing page/timestamp ranges and failing if an ellipsis cut drops a negation."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "target": {
+                    "type": "string",
+                    "description": "Path to Markdown file or ICM knowledge bundle directory.",
+                },
+                "sources": {
+                    "type": "string",
+                    "description": "Optional path to raw sources directory or file (defaults to sources/raw/).",
+                },
+                "keep_out": {
+                    "type": "string",
+                    "description": "Optional path to keep-out phrase list.",
+                },
+            },
+            "required": ["target"],
+        },
+    },
 ]
 
 
@@ -247,18 +294,27 @@ def handle_rpc(msg: dict) -> dict | None:
 
     if method == "tools/call":
         name = params.get("name")
-        args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+        raw_args = params.get("arguments")
+        if raw_args is not None and not isinstance(raw_args, dict):
+            return _err(req_id, -32602, "Argument 'arguments' must be a JSON object.")
+        args = raw_args if isinstance(raw_args, dict) else {}
         try:
             if name == "ryle_audit_system":
                 if "deep" in args and not isinstance(args["deep"], bool):
                     return _err(req_id, -32602, "Argument 'deep' must be a boolean.")
+                if "days" in args and args["days"] is not None:
+                    if isinstance(args["days"], bool) or not isinstance(args["days"], int) or args["days"] < 1:
+                        raise ValueError("Argument 'days' must be a positive integer.")
+                for skey in ("workspace", "ledger_path", "host_role"):
+                    if skey in args and args[skey] is not None and (not isinstance(args[skey], str) or not args[skey].strip()):
+                        return _err(req_id, -32602, f"Argument '{skey}' must be a non-empty string.")
                 ws = Path(args["workspace"]).expanduser() if args.get("workspace") else None
                 lp = Path(args["ledger_path"]).expanduser() if args.get("ledger_path") else None
                 rep = audit.run_system_audit(
                     workspace=ws,
                     ledger_path=lp,
                     host_role=args.get("host_role"),
-                    days=int(args.get("days") or 14),
+                    days=args["days"] if args.get("days") is not None else 14,
                     deep=args.get("deep") is True,
                 )
                 return _ok(
@@ -295,6 +351,44 @@ def handle_rpc(msg: dict) -> dict | None:
                     {
                         "content": [{"type": "text", "text": summary_text}],
                         "structuredContent": classified,
+                    },
+                )
+            if name == "ryle_context_budget":
+                if "workspace" in args and args["workspace"] is not None:
+                    if not isinstance(args["workspace"], str) or not args["workspace"].strip():
+                        return _err(req_id, -32602, "Argument 'workspace' must be a non-empty string.")
+                avg_tok: int | None = None
+                if "avg_context_tokens" in args and args["avg_context_tokens"] is not None:
+                    raw_tok = args["avg_context_tokens"]
+                    if isinstance(raw_tok, bool) or not isinstance(raw_tok, int) or raw_tok < 0:
+                        return _err(req_id, -32602, "Argument 'avg_context_tokens' must be a non-negative integer.")
+                    avg_tok = raw_tok
+                ws = Path(args["workspace"]).expanduser() if args.get("workspace") else Path.cwd()
+                rep = icm.audit_context_budget(ws, avg_session_context_tokens=avg_tok)
+                return _ok(
+                    req_id,
+                    {
+                        "content": [{"type": "text", "text": icm.format_budget_report(rep)}],
+                        "structuredContent": rep,
+                    },
+                )
+            if name == "ryle_verify_quotes":
+                raw_t = args.get("target")
+                if not isinstance(raw_t, str) or not raw_t.strip():
+                    return _err(req_id, -32602, "Argument 'target' is required and must be a non-empty string.")
+                for opt_k in ("sources", "keep_out"):
+                    if opt_k in args and args[opt_k] is not None:
+                        if not isinstance(args[opt_k], str) or not args[opt_k].strip():
+                            return _err(req_id, -32602, f"Argument '{opt_k}' must be a non-empty string.")
+                t_path = Path(raw_t).expanduser()
+                s_path = Path(args["sources"]).expanduser() if args.get("sources") else None
+                k_path = Path(args["keep_out"]).expanduser() if args.get("keep_out") else None
+                rep = icm.verify_quotes(t_path, sources_dir=s_path, keep_out_path=k_path)
+                return _ok(
+                    req_id,
+                    {
+                        "content": [{"type": "text", "text": icm.format_quotes_report(rep, show_cuts=True)}],
+                        "structuredContent": rep,
                     },
                 )
         except Exception as exc:

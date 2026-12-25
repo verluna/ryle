@@ -19,7 +19,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import __version__, cache, hygiene, persistence, refine, routing, trace
+from . import __version__, cache, hygiene, icm, persistence, refine, routing, trace
 
 SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".tox", ".mypy_cache", "dist", "build"}
 CACHE_MULTIPLIERS: dict[str, tuple[float, float]] = {
@@ -674,6 +674,7 @@ def evaluate_scientific_lens(
     hygiene_rep: dict,
     usage: dict,
     jobs: dict,
+    ctx_budget: dict | None = None,
 ) -> list[dict]:
     """Deterministically evaluate the live local setup against Ryle's core scientific papers."""
     skill_names = _discover_skill_names(home, workspace)
@@ -797,6 +798,42 @@ def evaluate_scientific_lens(
         "verdict": r_verdict,
         "finding": r_note,
     })
+
+    # 6. p646 & p648: Progressive 5-Layer Context Budget & Filesystem Memory (ICM)
+    if ctx_budget is not None:
+        always_tok = ctx_budget.get("alwaysOnEstTokens", 0)
+        bloated_n = sum(layer.get("bloatedCount", 0) for layer in (ctx_budget.get("layers") or {}).values())
+        proj = ctx_budget.get("sessionProjection") or {}
+        if ctx_budget["status"] == "unconfigured":
+            icm_verdict = "skipped"
+            icm_note = "No context/skill Markdown files detected in workspace."
+        elif ctx_budget["status"] == "issues_found":
+            icm_verdict = "gap"
+            icm_note = (
+                f"Always-on L0/rules load (~{always_tok:,} tok) exceeds ICM's 8,000-token stage target "
+                f"({bloated_n} bloated context/skill file(s))."
+            )
+        elif proj.get("exceedsMonolithicThreshold") or bloated_n > 0:
+            icm_verdict = "partial"
+            parts = [f"Always-on entry load is ~{always_tok:,} tok (<=8k target)"]
+            if bloated_n > 0:
+                parts.append(f"{bloated_n} bloated L0-L3 file(s)")
+            if proj.get("exceedsMonolithicThreshold"):
+                parts.append(
+                    f"live sessions average ~{proj['measuredAvgContextTokensPerCall']:,} tok/call "
+                    f"({proj['bloatRatioVsIcmStage']}x 8k stage target; stage handoffs or /compact cut up to "
+                    f"{proj['theoreticalStageSplitTokenReductionPct']}%)"
+                )
+            icm_note = "; ".join(parts) + "."
+        else:
+            icm_verdict = "strong"
+            icm_note = f"Always-on entry load is ~{always_tok:,} tok across {ctx_budget['scannedFiles']} context/skill files with 0 bloated layers."
+        lens.append({
+            "papers": ["p646", "p648"],
+            "principle": "Progressive 5-layer context & filesystem memory (ICM)",
+            "verdict": icm_verdict,
+            "finding": icm_note,
+        })
     return lens
 
 
@@ -818,6 +855,11 @@ def run_system_audit(
     hyg = audit_markdown_hygiene(h, ws, deep=deep)
     usage = audit_usage_14d(h, cards, days=days)
     jobs = persistence.run_live_audit(ledger_path, host_role=host_role, workspace=ws)
+    ctx_budget = icm.audit_context_budget(
+        ws,
+        home=h,
+        avg_session_context_tokens=usage.get("avgContextTokensPerCall"),
+    )
     sci_lens = evaluate_scientific_lens(
         home=h,
         workspace=ws,
@@ -825,6 +867,7 @@ def run_system_audit(
         hygiene_rep=hyg,
         usage=usage,
         jobs=jobs,
+        ctx_budget=ctx_budget,
     )
 
     trace_ok, trace_entries, trace_msg = trace.verify_chain()
@@ -880,6 +923,7 @@ def run_system_audit(
         "harnesses": harnesses,
         "hygiene": hyg,
         "usage14d": usage,
+        "contextBudget": ctx_budget,
         "backgroundJobs": jobs,
         "scientificLens": sci_lens,
         "ryleRuntime": {
@@ -900,6 +944,7 @@ def _badge(status: str) -> str:
         "unconfigured": "[UNSET]   ",
         "unavailable": "[SKIP]    ",
         "partially_configured": "[PARTIAL] ",
+        "attention": "[ATTN]    ",
         "no_local_logs": "[NO LOGS] ",
     }.get(status, "[INFO]    ")
 
@@ -1001,7 +1046,22 @@ def format_audit_report(rep: dict) -> str:
         lines.append(f"            Mix       : {top_mix}")
         lines.append(f"            FinOps    : {u['finopsDiagnosis']}")
 
-    # 5. Ryle Runtime Ledger
+    # 5. Progressive 5-Layer Context Budget (ICM p646 / p648)
+    cb = rep.get("contextBudget")
+    if cb:
+        bloated_n = sum(layer.get("bloatedCount", 0) for layer in cb["layers"].values())
+        proj = cb.get("sessionProjection")
+        proj_str = (
+            f" | Live session bloat: {proj['bloatRatioVsIcmStage']}x 8k target (~{proj['measuredAvgContextTokensPerCall']:,} tok/call)"
+            if proj and proj.get("exceedsMonolithicThreshold")
+            else ""
+        )
+        lines.append(
+            f"{_badge(cb['status'])} Context 5L: Always-on load ~{cb['alwaysOnEstTokens']:,} / {cb['icmStageTargetTokens']:,} tok "
+            f"({cb['scannedFiles']} L0-L4 files, {bloated_n} bloated){proj_str}"
+        )
+
+    # 6. Ryle Runtime Ledger
     tc = rt["traceChain"]
     tc_desc = (
         f"not active yet (0 entries in {trace._default_trace_log().name})"
