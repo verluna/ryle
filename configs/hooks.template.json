@@ -1,4 +1,5 @@
 {
+  "_comment": "Antigravity .agents/hooks.json template. Prefer running './ryle init --host antigravity --apply' so /ABSOLUTE/PATH/TO/ryle is filled in automatically.",
   "ryle-trace": {
     "enabled": true,
     "PreToolUse": [
@@ -7,7 +8,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "PYTHONPATH=./src python3 -m ryle trace hook",
+            "command": "/ABSOLUTE/PATH/TO/ryle trace hook",
             "timeout": 5
           }
         ]
@@ -19,7 +20,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "PYTHONPATH=./src python3 -m ryle trace hook",
+            "command": "/ABSOLUTE/PATH/TO/ryle trace hook",
             "timeout": 5
           }
         ]
@@ -31,7 +32,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "PYTHONPATH=./src python3 -m ryle gate --max-retries 2",
+        "command": "/ABSOLUTE/PATH/TO/ryle gate --max-retries 2",
         "timeout": 30
       }
     ]

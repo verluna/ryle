@@ -1,6 +1,6 @@
 {
-  "schema_version": "1.0",
-  "updated_at": "2026-12-24",
+  "schema_version": "1.1",
+  "updated_at": "2026-12-25",
   "research_basis": [
     "p316 (Dexter AI: declarative model cards, monotonic escalation, fault isolation)",
     "p567 (The Harness Is the Contract: vendor-agnostic policy gates outside the model)",
@@ -88,6 +88,28 @@
       "caveats": ["Escalate to Opus 5.6 or cross-family audit on high-risk security or concurrency changes."],
       "verified_date": "2026-12-24"
     },
+    "claude-sonnet-5-5": {
+      "family": "anthropic",
+      "tier": 2,
+      "strength": 4,
+      "input_usd_per_mtok": 3.00,
+      "output_usd_per_mtok": 15.00,
+      "context_tokens": 1000000,
+      "strengths": ["subagent-workhorse", "balanced-coding", "fast-tool-use"],
+      "caveats": ["Escalate to Opus 5.6 or cross-family audit on high-risk security or concurrency changes."],
+      "verified_date": "2026-12-25"
+    },
+    "claude-sonnet-5-6": {
+      "family": "anthropic",
+      "tier": 2,
+      "strength": 4,
+      "input_usd_per_mtok": 3.00,
+      "output_usd_per_mtok": 15.00,
+      "context_tokens": 1000000,
+      "strengths": ["claude-code-sonnet-current", "subagent-default", "fast-tool-use"],
+      "caveats": ["Escalate to Opus 5.6 or cross-family audit on high-risk security or concurrency changes."],
+      "verified_date": "2026-12-25"
+    },
     "intellect-4": {
       "family": "prime-intellect",
       "tier": 1,
@@ -109,6 +131,29 @@
       "strengths": ["antigravity-primary", "parallel-workflows", "tool-orchestration", "fast-frontier"],
       "caveats": ["Use a non-Google verifier for critical security or architecture sign-offs."],
       "verified_date": "2026-12-24"
+    },
+    "claude-fable-5-2": {
+      "family": "anthropic",
+      "tier": 2,
+      "strength": 5,
+      "input_usd_per_mtok": 5.00,
+      "output_usd_per_mtok": 25.00,
+      "pricing_estimated": true,
+      "context_tokens": 1000000,
+      "strengths": ["editorial-writing", "synthesis", "high-taste-reasoning"],
+      "caveats": ["Pair with deterministic verifier for code or compliance mutations."],
+      "verified_date": "2026-12-25"
+    },
+    "claude-opus-5-5": {
+      "family": "anthropic",
+      "tier": 2,
+      "strength": 5,
+      "input_usd_per_mtok": 5.00,
+      "output_usd_per_mtok": 25.00,
+      "context_tokens": 1000000,
+      "strengths": ["agentic-coding", "deep-architecture", "terminal-tasks"],
+      "caveats": ["Reserve for complex architecture or escalated tasks where Sonnet/Haiku fail checks."],
+      "verified_date": "2026-12-25"
     },
     "claude-opus-5-6": {
       "family": "anthropic",
@@ -145,6 +190,13 @@
     }
   },
   "ladders": {
+    "claude-code": {
+      "default": {
+        "rungs": ["claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6"],
+        "verifier": "python3 -m unittest discover -s tests",
+        "cross_family_verifier": "gemini-4-neon"
+      }
+    },
     "local-agent": {
       "default": {
         "rungs": ["local-ollama", "claude-sonnet-4-6", "claude-opus-5-6"],

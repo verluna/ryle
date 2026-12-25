@@ -240,11 +240,25 @@ def purge(db_path: Path | None = None) -> dict:
         conn.close()
 
 
-def stats(db_path: Path | None = None) -> dict:
+def stats(db_path: Path | None = None, *, read_only: bool = False) -> dict:
     path = db_path or DEFAULT_CACHE_DB
     if not path.exists():
         return {"entries": 0, "total_hits": 0, "db_path": str(path), "mode": None}
     now = time.time()
+    if read_only:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5.0)
+        try:
+            count, hits = conn.execute(
+                "SELECT COUNT(*), COALESCE(SUM(hits), 0) FROM entries WHERE expires_at >= ?",
+                (now,),
+            ).fetchone()
+        except sqlite3.Error:
+            count, hits = 0, 0
+        finally:
+            conn.close()
+        mode = oct(os.stat(path).st_mode & 0o777)
+        return {"entries": int(count), "total_hits": int(hits), "db_path": str(path), "mode": mode}
+
     conn = _connect(path)
     try:
         conn.execute("BEGIN IMMEDIATE")

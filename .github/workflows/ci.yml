@@ -17,12 +17,17 @@ jobs:
         with:
           node-version: "22"
       - name: Run Python unit tests
-        run: PYTHONPATH=src python3 -m unittest discover -s tests -v
-      - name: Run browser-to-Python parity tests
+        run: ./ryle doctor --run-tests
+      - name: Run browser-to-Python parity tests directly
         run: node --test web/test/parity.test.mjs
-      - name: Verify editable install and CLI
+      - name: Verify zero-install onboarding commands and editable install
         run: |
+          ./ryle audit --json > /dev/null
+          ./ryle init --host claude-code --dry-run > /dev/null
+          ./ryle init --host antigravity --dry-run > /dev/null
+          ./ryle hygiene scan CLAUDE.md
+          ./ryle cache check-prefix AGENTS.md
           python3 -m pip install -e .
           ryle doctor
-          ryle route pick --domain regulated-outreach --attempt 1
+          ryle route pick --domain claude-code --attempt 1
           ryle route pick --domain regulated-outreach --attempt 2

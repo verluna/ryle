@@ -1,8 +1,12 @@
 """Zero-dependency stdio MCP Apps server (SEP-1865) for Ryle.
 
-Exposes Ryle's scientific scorecard (612 -> 89 -> 21 -> 4) and live
-prompt-to-paper citation gauge as an interactive MCP App (ui://ryle/scorecard.html)
-compatible with both Antigravity and Claude MCP Apps hosts. Stdlib only.
+Exposes:
+1. `ryle_audit_system`: Read-only local AI setup audit (Claude Code, Antigravity,
+   Codex, prompt hygiene, KV-cache prefix check, 14-day token/cache FinOps diagnosis,
+   and macOS launchd job health) so "analyze my system with Ryle" works in one call.
+2. `ryle_init_hooks`: Non-destructive hook preview/installer (dry-run by default).
+3. `ryle_scorecard` & `ryle_classify_prompt`: Interactive 4-tab Scientific Scorecard
+   & Live Prompt-to-Paper Gauge (ui://ryle/scorecard.html).
 """
 from __future__ import annotations
 
@@ -11,12 +15,12 @@ import os
 import sys
 from pathlib import Path
 
-from . import papers
+from . import __version__, audit, onboarding, papers
 
 APP_URI = "ui://ryle/scorecard.html"
 APP_MIME = "text/html;profile=mcp-app"
 DEFAULT_HTML_PATH = Path(__file__).resolve().parent / "ui" / "scorecard.html"
-SERVER_INFO = {"name": "ryle", "version": "0.2.0"}
+SERVER_INFO = {"name": "ryle", "version": __version__}
 
 RESOURCE_META = {
     "ui": {"prefersBorder": False},
@@ -25,10 +29,80 @@ RESOURCE_META = {
 
 TOOLS = [
     {
+        "name": "ryle_audit_system",
+        "title": "Audit Local AI System with Ryle",
+        "description": (
+            "Run a fast, read-only local AI harness audit (0 network calls, 0 secret reads, 0 LLM tokens). "
+            "Use this whenever the user asks to 'analyze my system with Ryle' or check their Claude Code, "
+            "Antigravity, Codex, prompt-injection hygiene, KV-cache prefix safety, 14-day token spend, "
+            "or background launchd jobs. Separates verified checks from unconfigured items honestly."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "workspace": {
+                    "type": "string",
+                    "description": "Optional target workspace directory (defaults to current working directory).",
+                },
+                "days": {
+                    "type": "integer",
+                    "description": "Lookback window in days for local token/cache usage logs (default 14).",
+                },
+                "deep": {
+                    "type": "boolean",
+                    "description": "Also scan installed plugin Markdown docs in addition to skills, rules, and agents.",
+                },
+                "ledger_path": {
+                    "type": "string",
+                    "description": "Optional path to SCHEDULES.md, Launch Daemons.md, or launchd manifest.json.",
+                },
+                "host_role": {
+                    "type": "string",
+                    "description": "Optional host role filter for multi-Mac manifests (e.g. 'mini' or 'mbp').",
+                },
+            },
+        },
+    },
+    {
+        "name": "ryle_init_hooks",
+        "title": "Preview or Apply Ryle Runtime Hooks",
+        "description": (
+            "Preview (dry-run default) or non-destructively wire Ryle's absolute-path PreToolUse/PostToolUse "
+            "hooks into Claude Code or Antigravity while preserving all existing user hooks and locks."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "host": {
+                    "type": "string",
+                    "enum": ["auto", "claude-code", "antigravity", "both"],
+                    "description": "Target agent host (default 'auto').",
+                },
+                "scope": {
+                    "type": "string",
+                    "enum": ["project", "user"],
+                    "description": "Write to project config (.claude/settings.local.json or .agents/hooks.json) or user config.",
+                },
+                "workspace": {
+                    "type": "string",
+                    "description": "Optional target project directory when scope is 'project'.",
+                },
+                "with_stop_gate": {
+                    "type": "boolean",
+                    "description": "Also add Ryle's autonomous Stop gate hook.",
+                },
+                "apply": {
+                    "type": "boolean",
+                    "description": "Actually write changes (creates .ryle.bak backup). Defaults to false (dry-run diff only).",
+                },
+            },
+        },
+    },
+    {
         "name": "ryle_scorecard",
         "title": "Ryle Scientific Scorecard",
         "description": (
-            "Display Ryle's first-run interactive scientific paper scorecard "
+            "Display Ryle's interactive scientific paper scorecard "
             "(612 screened -> 89 agent/harness core -> 21 high-priority -> 4 mapped to code) "
             "and live prompt-to-paper citation gauge."
         ),
@@ -172,6 +246,43 @@ def handle_rpc(msg: dict) -> dict | None:
     if method == "tools/call":
         name = params.get("name")
         args = params.get("arguments") or {}
+        if name == "ryle_audit_system":
+            if "deep" in args and not isinstance(args["deep"], bool):
+                return _err(req_id, -32602, "Argument 'deep' must be a boolean.")
+            ws = Path(args["workspace"]).expanduser() if args.get("workspace") else None
+            lp = Path(args["ledger_path"]).expanduser() if args.get("ledger_path") else None
+            rep = audit.run_system_audit(
+                workspace=ws,
+                ledger_path=lp,
+                host_role=args.get("host_role"),
+                days=int(args.get("days") or 14),
+                deep=args.get("deep") is True,
+            )
+            return _ok(
+                req_id,
+                {
+                    "content": [{"type": "text", "text": audit.format_audit_report(rep)}],
+                    "structuredContent": rep,
+                },
+            )
+        if name == "ryle_init_hooks":
+            for bkey in ("apply", "with_stop_gate"):
+                if bkey in args and not isinstance(args[bkey], bool):
+                    return _err(req_id, -32602, f"Argument '{bkey}' must be a boolean.")
+            ws = Path(args["workspace"]).expanduser() if args.get("workspace") else None
+            plan = onboarding.plan_init(
+                host=str(args.get("host") or "auto"),
+                scope=str(args.get("scope") or "project"),
+                workspace=ws,
+                with_stop_gate=args.get("with_stop_gate") is True,
+            )
+            if args.get("apply") is True:
+                res = onboarding.apply_init(plan)
+                text = json.dumps(res, indent=2, ensure_ascii=False)
+                return _ok(req_id, {"content": [{"type": "text", "text": text}], "structuredContent": res})
+            safe_plan = onboarding.public_plan(plan)
+            diffs = "\n".join(f"# {t['host']} -> {t['path']}\n{t['diff']}" for t in safe_plan["targets"])
+            return _ok(req_id, {"content": [{"type": "text", "text": diffs}], "structuredContent": safe_plan})
         if name in {"ryle_scorecard", "ryle_classify_prompt", "ryle_app_classify"}:
             prompt = str(args.get("prompt") or "")
             classified = papers.classify_prompt(prompt)

@@ -18,9 +18,41 @@ AMBIGUOUS_DISPATCH_RE = re.compile(
     r"(?i)\b(?:mid[_ ]?prefill[_ ]?503|ambiguous[_ ]?503|503|504|gateway[_ ]?timeout|stream[_ ]?reset|read[_ ]?timeout[_ ]?after[_ ]?send|connection[_ ]?reset)\b"
 )
 
+SNAPSHOT_SUFFIX_RE = re.compile(r"-(?:20\d{6}|latest|preview|beta)$")
+
+FAMILY_FALLBACKS: list[tuple[re.Pattern[str], dict]] = [
+    (re.compile(r"(?i)^claude-(?:opus|fable)"), {"family": "anthropic", "tier": 2, "strength": 5, "input_usd_per_mtok": 4.0, "output_usd_per_mtok": 20.0}),
+    (re.compile(r"(?i)^claude-[0-9.-]+-opus"), {"family": "anthropic", "tier": 2, "strength": 5, "input_usd_per_mtok": 4.0, "output_usd_per_mtok": 20.0}),
+    (re.compile(r"(?i)^claude-(?:sonnet|[0-9.-]+-sonnet)"), {"family": "anthropic", "tier": 2, "strength": 4, "input_usd_per_mtok": 3.0, "output_usd_per_mtok": 15.0}),
+    (re.compile(r"(?i)^claude-(?:haiku|[0-9.-]+-haiku)"), {"family": "anthropic", "tier": 1, "strength": 2, "input_usd_per_mtok": 1.0, "output_usd_per_mtok": 5.0}),
+    (re.compile(r"(?i)^gemini-.*flash-lite"), {"family": "google", "tier": 1, "strength": 1, "input_usd_per_mtok": 0.1, "output_usd_per_mtok": 0.4}),
+    (re.compile(r"(?i)^gemini-.*(?:flash|helium)"), {"family": "google", "tier": 1, "strength": 2, "input_usd_per_mtok": 0.3, "output_usd_per_mtok": 1.2}),
+    (re.compile(r"(?i)^gemini-.*(?:carbon|ultra)"), {"family": "google", "tier": 3, "strength": 5, "input_usd_per_mtok": 6.0, "output_usd_per_mtok": 30.0}),
+    (re.compile(r"(?i)^gemini-"), {"family": "google", "tier": 2, "strength": 4, "input_usd_per_mtok": 3.5, "output_usd_per_mtok": 18.0}),
+    (re.compile(r"(?i)^(?:gpt-.*mini|gpt-.*nano|o[134]-mini)"), {"family": "openai", "tier": 1, "strength": 2, "input_usd_per_mtok": 0.4, "output_usd_per_mtok": 1.6}),
+    (re.compile(r"(?i)^(?:gpt-|o[134]\b|codex)"), {"family": "openai", "tier": 3, "strength": 5, "input_usd_per_mtok": 8.0, "output_usd_per_mtok": 40.0}),
+    (re.compile(r"(?i)^(?:local-|ollama[:/]|vllm[:/]|qwen|llama|mistral|deepseek)"), {"family": "local", "tier": 1, "strength": 2, "input_usd_per_mtok": 0.0, "output_usd_per_mtok": 0.0}),
+]
+
 
 def load_cards(path: Path | None = None) -> dict:
     return json.loads((path or DEFAULT_CARDS_PATH).read_text(encoding="utf-8"))
+
+
+def resolve_model_info(cards: dict, model_id: str) -> dict | None:
+    """Resolve exact model card or normalize dated/variant model IDs safely."""
+    if not model_id:
+        return None
+    models = cards.get("models", {})
+    if model_id in models:
+        return {**models[model_id], "id": model_id, "estimated": False}
+    stripped = SNAPSHOT_SUFFIX_RE.sub("", model_id.split(":")[0])
+    if stripped in models:
+        return {**models[stripped], "id": stripped, "estimated": False}
+    for pat, meta in FAMILY_FALLBACKS:
+        if pat.search(stripped):
+            return {**meta, "id": model_id, "estimated": True}
+    return None
 
 
 def classify_infra_error(infra_error: str) -> str:
@@ -108,7 +140,7 @@ def pick_model(
 
 
 def pick_cross_family_verifier(cards: dict, author_model: str, min_tier: int = 2) -> dict:
-    author = cards["models"].get(author_model)
+    author = resolve_model_info(cards, author_model)
     if not author:
         raise ValueError(f"Unknown model: {author_model}")
     candidates = [

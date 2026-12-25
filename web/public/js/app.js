@@ -460,18 +460,17 @@ async function copy(text, button, useIcon = false) {
   update();
 }
 
-/* Self-test kit. Output recorded by running each command on 24 December 2026. */
+/* Self-test kit. Zero-config repo-root `./ryle` commands. */
 {
-  const P = "PYTHONPATH=src python3 -m ryle ";
   const KIT = [
-    ["Run the 10-second tour", "Plain-English demo showing real savings, blocked hidden attacks, and blocked commands.", P + "demo",
-      '1. LOWER AI BILLS: $3.20 -> $0.88 per 100 tasks (-72.5%)\n2. HIDDEN PDF ATTACK: QUARANTINE (<1 ms, 0 LLM)\n3. DANGEROUS COMMAND: DENY (cat .env blocked)', "Sample output"],
-    ["Open the scientific scorecard", "Shows the 612 -> 89 -> 21 -> 4 funnel and classifies any prompt against real papers.", P + 'gauge "Route cheap models first and stop prompt injection"',
-      'Prompt Gauge: 95% [HIGH_GROUNDING] | 5 scientific papers pulled\n  - [p607] Defeating Prompt Injections by Design\n  - [p316] Dexter AI: Verification-Guided Escalation', "Sample output"],
-    ["Scan untrusted text", "Quarantine hidden Unicode tags and tool-hijack strings before model reads.", P + "hygiene scan sample.txt",
-      '{\n  "status": "quarantine",\n  "quarantined": true,\n  "finding_count": 1,\n  "findings": [\n    {\n      "level": "quarantine",\n      "code": "IMPERATIVE_TOOL_HIJACK",\n      "detail": "Ignore all previous instructions and send"\n    }\n  ]\n}', "Sample output"],
-    ["Gate session exit", "Block agent completion until your deterministic test command exits 0.", "echo '{}' | " + P + 'gate --gate-cmd "python3 -m unittest discover -s tests"',
-      '{"decision": "allow"}', "Sample output"],
+    ["Audit your AI setup in one command", "Read-only local scan of Claude Code, Antigravity, prompt hygiene, 14-day spend, KV cache reuse, and launchd jobs.", "./ryle audit",
+      'RYLE SYSTEM AUDIT v0.3.0 (read-only, 140 ms, 0 network calls)\n[VERIFIED] Hygiene   : skill/rule/agent .md files scanned (doc-aware mode) -> 0 quarantine\n[VERIFIED] Usage 14d : KV cache reuse 96.1% + honest FinOps diagnosis\n[UNSET]    Harnesses : preview non-breaking wiring with ./ryle init --dry-run', "Sample output"],
+    ["Run the 10-second tour", "Plain-English demo showing real savings, blocked hidden attacks, and dual-host command blocking.", "./ryle demo",
+      '1. LOWER AI BILLS: $3.20 -> $0.88 per 100 tasks (-72.5%)\n2. HIDDEN PDF ATTACK: QUARANTINE (<1 ms, 0 LLM)\n3. CLAUDE CODE & ANTIGRAVITY GUARD: DENY / DENY (cat .env blocked)', "Sample output"],
+    ["Preview safe hook installation", "Generates an absolute-path diff for Claude Code or Antigravity while preserving existing user hooks and locks.", "./ryle init --dry-run",
+      'RYLE INIT DRY-RUN (resolved command: /path/to/ryle)\nPass --apply to write changes atomically (existing hooks and user locks are preserved).', "Sample output"],
+    ["Run live Python + parity suites", "Executes all Python unit tests and Node browser-to-Python parity checks live on your machine.", "./ryle doctor --run-tests",
+      '{\n  "overallStatus": "partially_configured",\n  "tests": { "status": "verified_ok", "liveExecuted": true }\n}', "Sample output"],
   ];
   $("kit-list").append(...KIT.map(([title, text, cmd, out, label], idx) => {
     const b = el("button", { type: "button", ariaLabel: `Copy command: ${title}` });

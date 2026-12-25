@@ -1,20 +1,28 @@
 """Autonomous Gate Stop-Hook handler (Prime Agent --autonomous-gate pattern).
 
+Compatible with both Antigravity (`decision: "continue"|"allow"`) and Claude Code
+(`decision: "block"` or `{}` with `stop_hook_active` retry tracking).
+
 Security hardened:
 - Executes with shell=False using shlex.split (never invokes /bin/sh).
 - Rejects shell metacharacters (;, |, &, $, `, <, >) and enforces an allowlist
   of deterministic verifier binaries (python3, pytest, npm, pnpm, uv, cargo, go, make).
-- Respects hard stop reasons (USER_CANCELED, MAX_INVOCATIONS, MAX_TOKEN_BUDGET_EXCEEDED)
-  and strict max_retries budget (default 2) so it never loops indefinitely.
-- Opt-in by default: no-ops cleanly when AGY_STOP_GATE_CMD is unset.
+- Respects hard stop reasons and strict max_retries budget (default 2).
+- Opt-in by default: no-ops cleanly when RYLE_STOP_GATE_CMD / AGY_STOP_GATE_CMD is unset.
 """
 from __future__ import annotations
 
+import fcntl
+import json
 import os
 import re
 import shlex
 import subprocess
+import tempfile
+from contextlib import contextmanager
 from pathlib import Path
+
+from . import trace
 
 HARD_STOP_REASONS = {
     "USER_CANCELED",
@@ -23,8 +31,75 @@ HARD_STOP_REASONS = {
     "MAX_TOKEN_BUDGET_EXCEEDED",
     "TERMINAL_CUSTOM_HOOK",
 }
-ALLOWED_GATE_BINARIES = {"python3", "pytest", "npm", "pnpm", "uv", "cargo", "go", "make", "true", "false"}
+ALLOWED_GATE_BINARIES = {"python3", "pytest", "npm", "pnpm", "uv", "cargo", "go", "make", "node", "true", "false"}
 SHELL_META_RE = re.compile(r"[;&|`$<>\n\r]")
+
+
+def _retry_state_path() -> Path:
+    base = Path(os.environ.get("RYLE_STATE_DIR") or os.environ.get("AGY_HARNESS_STATE_DIR") or (Path.home() / ".ryle"))
+    return base / "stop-gate-retries.json"
+
+
+@contextmanager
+def _retry_lock():
+    path = _retry_state_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_name(".stop-gate-retries.lock")
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    with os.fdopen(fd, "a+", encoding="utf-8") as lf:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+        try:
+            yield path
+        finally:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+
+
+def _write_retry_data_atomic(path: Path, data: dict) -> None:
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=".stop-retries.", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        os.chmod(tmp_path, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as wf:
+            json.dump(data, wf)
+            wf.flush()
+            os.fsync(wf.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _load_retry_count(session_id: str, stop_hook_active: bool) -> int:
+    if not session_id:
+        return 1 if stop_hook_active else 0
+    try:
+        with _retry_lock() as path:
+            data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+            if not stop_hook_active:
+                if session_id in data:
+                    data.pop(session_id, None)
+                    _write_retry_data_atomic(path, data)
+                return 0
+            return int(data.get(session_id, 1))
+    except Exception:
+        return 1 if stop_hook_active else 0
+
+
+def _save_retry_count(session_id: str, count: int) -> None:
+    if not session_id:
+        return
+    try:
+        with _retry_lock() as path:
+            data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+            if count <= 0:
+                data.pop(session_id, None)
+            else:
+                if len(data) > 128:
+                    data = dict(list(data.items())[-64:])
+                data[session_id] = count
+            _write_retry_data_atomic(path, data)
+    except OSError:
+        pass
 
 
 def parse_safe_command(cmd: str) -> list[str]:
@@ -54,12 +129,22 @@ def evaluate_stop_gate(
     if reason in HARD_STOP_REASONS:
         return {"decision": "allow"}
 
-    cmd = gate_cmd if gate_cmd is not None else os.environ.get("AGY_STOP_GATE_CMD", "").strip()
+    default_cmd = (os.environ.get("RYLE_STOP_GATE_CMD") or os.environ.get("AGY_STOP_GATE_CMD") or "").strip()
+    cmd = gate_cmd if gate_cmd is not None else default_cmd
     if not cmd:
         return {"decision": "allow"}
 
-    exec_num = int(payload.get("executionNum") or 0)
+    host = trace.detect_host(payload)
+    session_id = str(payload.get("session_id") or payload.get("conversationId") or "")
+    if "executionNum" in payload:
+        exec_num = int(payload.get("executionNum") or 0)
+    elif host == "claude-code":
+        exec_num = _load_retry_count(session_id, bool(payload.get("stop_hook_active")))
+    else:
+        exec_num = 0
+
     if exec_num > max_retries:
+        _save_retry_count(session_id, 0)
         return {"decision": "allow"}
 
     try:
@@ -85,17 +170,31 @@ def evaluate_stop_gate(
             check=False,
         )
     except subprocess.TimeoutExpired:
+        if host == "claude-code":
+            _save_retry_count(session_id, exec_num + 1)
         return {
             "decision": "continue",
             "reason": f"Autonomous gate timed out after {timeout_sec}s running `{cmd}`. Investigate before stopping.",
         }
 
     if proc.returncode == 0:
+        _save_retry_count(session_id, 0)
         return {"decision": "allow"}
 
+    if host == "claude-code":
+        _save_retry_count(session_id, exec_num + 1)
     combined = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()
     bounded = combined[-max_output_chars:] if len(combined) > max_output_chars else combined
     return {
         "decision": "continue",
         "reason": f"Autonomous gate failed (exit {proc.returncode}) for `{cmd}` (attempt {exec_num + 1}/{max_retries + 1}). Fix and re-verify:\n{bounded}",
     }
+
+
+def format_stop_output(result: dict, *, host: str) -> dict:
+    """Format Stop gate verdict natively for Claude Code (`decision: block` or `{}`) vs Antigravity."""
+    if host == "claude-code":
+        if result.get("decision") == "continue":
+            return {"decision": "block", "reason": str(result.get("reason") or "Autonomous gate check failed.")}
+        return {}
+    return result
