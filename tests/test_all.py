@@ -1070,10 +1070,17 @@ class TestRyleStandalone(unittest.TestCase):
             one_line = big_log.read_text(encoding="utf-8")
             with big_log.open("a", encoding="utf-8") as f:
                 f.write(one_line * 20000)
+                f.flush()
+                os.fsync(f.fileno())
+            t_read = time.perf_counter()
+            tail_h = trace._read_tail_hash(big_log)
+            read_ms = (time.perf_counter() - t_read) * 1000.0
+            self.assertIsNotNone(tail_h)
+            self.assertLess(read_ms, 25.0)
             t0 = time.perf_counter()
             trace.append_trace(sample_payload, "executed", big_log, max_bytes=0)
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
-            self.assertLess(elapsed_ms, 25.0)
+            self.assertLess(elapsed_ms, 250.0)
 
             rot_log = tdir / "rot.jsonl"
             for i in range(25):

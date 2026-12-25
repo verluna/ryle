@@ -428,12 +428,15 @@ def run_live_tests(root: Path | None = None, *, timeout_sec: float = 45.0) -> di
         combined = f"{proc.stdout}\n{proc.stderr}"
         m = re.search(r"Ran\s+(\d+)\s+tests?", combined)
         ran = int(m.group(1)) if m else 0
+        py_ok = proc.returncode == 0 and ran > 0
         py_res = {
-            "status": "verified_ok" if proc.returncode == 0 and ran > 0 else "issues_found",
+            "status": "verified_ok" if py_ok else "issues_found",
             "ran": ran,
-            "ok": proc.returncode == 0 and ran > 0,
+            "ok": py_ok,
             "exitCode": proc.returncode,
         }
+        if not py_ok:
+            py_res["failureTail"] = "\n".join(combined.strip().splitlines()[-20:])
 
     parity_file = r / "web" / "test" / "parity.test.mjs"
     node_bin = shutil.which("node")
