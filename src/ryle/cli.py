@@ -83,11 +83,20 @@ def main(argv: list[str] | None = None) -> int:
     rd.add_argument("--markdown", action="store_true", help="Emit Markdown digest instead of JSON")
     rd.add_argument("--out", type=Path, default=None, help="Optional file path to write the digest")
 
-    ca = sp.add_parser("cache", help="Two-layer local deterministic cache stats and sticky-prefix KV-cache lint")
+    ca = sp.add_parser("cache", help="Hardened local deterministic cache, wire-prefix lint, sticky-family guard, and receipts")
     ca_sp = ca.add_subparsers(dest="ccmd", required=True)
-    ca_sp.add_parser("stats", help="Show local deterministic cache hit counts")
+    ca_sp.add_parser("stats", help="Show local deterministic cache hit counts and file mode")
+    ca_sp.add_parser("purge", help="Purge all Layer 1 cache entries and truncate WAL")
+    ca_sp.add_parser("receipts", help="Summarize observed provider cache_creation / cache_read token receipts")
     ca_chk = ca_sp.add_parser("check-prefix", help="Verify a system prompt file has no dynamic KV-cache busters")
     ca_chk.add_argument("path", type=Path)
+    ca_chk.add_argument("--model", default="")
+    ca_st = ca_sp.add_parser("sticky", help="Check whether switching model families mid-session is safe")
+    ca_st.add_argument("--session-family", required=True)
+    ca_st.add_argument("--candidate-family", required=True)
+    ca_st.add_argument("--prefix-tokens", type=int, default=4000)
+    ca_st.add_argument("--verifier-failed", action="store_true")
+    ca_st.add_argument("--security-critical", action="store_true")
 
     a = ap.parse_args(argv)
 
@@ -213,8 +222,24 @@ def main(argv: list[str] | None = None) -> int:
         if a.ccmd == "stats":
             print(json.dumps(cache.stats(), indent=2))
             return 0
+        if a.ccmd == "purge":
+            print(json.dumps(cache.purge(), indent=2))
+            return 0
+        if a.ccmd == "receipts":
+            print(json.dumps(cache.summarize_receipts(), indent=2))
+            return 0
+        if a.ccmd == "sticky":
+            rep = cache.check_sticky_family(
+                a.session_family,
+                a.candidate_family,
+                prefix_tokens=a.prefix_tokens,
+                verifier_failed=a.verifier_failed,
+                security_critical=a.security_critical,
+            )
+            print(json.dumps(rep, indent=2))
+            return 0 if rep["action"] != "block_mid_session_switch" else 2
         text = a.path.expanduser().read_text(encoding="utf-8", errors="replace")
-        rep = cache.validate_sticky_prefix(text)
+        rep = cache.validate_sticky_prefix(text, model_id=a.model)
         print(json.dumps(rep, indent=2))
         return 0 if rep["cache_safe"] else 2
 
