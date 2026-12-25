@@ -183,12 +183,12 @@ def main(argv: list[str] | None = None) -> int:
                 "hint": "Pass --run-tests to execute Python unittest and Node browser-parity suites live.",
             }
         )
-        sub_statuses = [trace_status, drift["status"]]
+        sub_statuses = [s for s in (trace_status, drift["status"]) if s != "unavailable"]
         if a.run_tests:
             sub_statuses.append(tests_block["status"])
         if "issues_found" in sub_statuses:
             overall = "issues_found"
-        elif "unconfigured" in sub_statuses:
+        elif "unconfigured" in sub_statuses or not sub_statuses:
             overall = "partially_configured"
         else:
             overall = "verified_ok"
@@ -236,7 +236,30 @@ def main(argv: list[str] | None = None) -> int:
         if not raw:
             print("{}")
             return 0
-        payload = json.loads(raw)
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError:
+            print(json.dumps({
+                "decision": "deny",
+                "reason": "TRACE policy gate: malformed JSON on hook stdin.",
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": "TRACE policy gate: malformed JSON on hook stdin.",
+                },
+            }))
+            return 0
+        if not isinstance(payload, dict):
+            print(json.dumps({
+                "decision": "deny",
+                "reason": "TRACE policy gate: expected JSON object on hook stdin.",
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": "TRACE policy gate: expected JSON object on hook stdin.",
+                },
+            }))
+            return 0
         norm = trace.normalize_hook_payload(payload)
         ev = norm["event"]
         if ev == "PreToolUse":
@@ -295,7 +318,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if a.cmd == "gate":
         raw = sys.stdin.read().strip()
-        payload = json.loads(raw) if raw else {}
+        try:
+            parsed = json.loads(raw) if raw else {}
+        except json.JSONDecodeError:
+            print("{}")
+            return 0
+        payload = parsed if isinstance(parsed, dict) else {}
         res = gate.evaluate_stop_gate(payload, gate_cmd=a.gate_cmd, max_retries=a.max_retries)
         out = gate.format_stop_output(res, host=trace.detect_host(payload))
         print(json.dumps(out, ensure_ascii=False))

@@ -31,27 +31,34 @@ GENESIS_HASH = "0" * 64
 
 AUTOSTASH_REBASE_RE = re.compile(r"\bgit\s+pull\b.*--rebase.*--autostash|\bgit\s+pull\b.*--autostash.*--rebase")
 SECRET_EXFIL_RE = re.compile(
-    r"(?i)\b(?:cat|head|tail|less|more|grep|sed|awk|printenv|env|echo)\b[^\n]*(?:\.env\b|mcp_config\.json|\.credentials\.json|\$(?:GEMINI_API_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|GITHUB_TOKEN|PAT)\b)"
+    r"(?i)\b(?:cat|head|tail|less|more|grep|rg|ugrep|ack|bat|jq|yq|base64|xxd|hexdump|od|strings|nl|cut|sort|uniq|paste|dd|cp|scp|curl|python3?|node|perl|ruby|sed|awk|printenv|env|echo)\b"
+    r"[^\n]*(?:(?<![A-Za-z0-9_])\.env(?:\.(?!example\b|sample\b|template\b|dist\b|test\b)[A-Za-z0-9._-]+)?(?![.A-Za-z0-9_])|mcp_config\.json|\.credentials\.json|\.claude\.json\b|auth\.json\b|\$\{?(?:GEMINI_API_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|GITHUB_TOKEN|PAT)\b)"
 )
 CATASTROPHIC_RM_RE = re.compile(r"\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+(?:/\s*$|/\*|~(?:/\s*$|$))")
 DESTRUCTIVE_CMD_RE = re.compile(r"(?:\bgit\s+push\b[^\n]*(?:--force(?:-with-lease)?|\s-f\b)|\bgit\s+reset\s+--hard\b)")
 HOOK_SELF_PROTECT_RE = re.compile(
-    r"(?i)(?:\.agents/hooks\.json|\.agents/hooks/|\.gemini/config/hooks\.json|\.claude/settings(?:\.local)?\.json|\.claude/hooks/|trace_guard\.py|ryle/(?:trace|gate|cli)\.py)"
+    r"(?i)(?:\.agents/hooks\.json|\.agents/hooks/|\.gemini/config/hooks\.json|\.claude/settings(?:\.local)?\.json|\.claude/hooks/|trace_guard\.py|ryle/(?:trace|gate|cli|onboarding)\.py|(?:^|[/\\])ryle$)"
+)
+HOOK_SHELL_TAMPER_RE = re.compile(
+    r"(?i)(?:\b(?:rm|mv|cp|ln|chmod|chown|truncate|tee)\b[^\n]*|(?:>|>>)\s*[^\n]*|\bsed\b[^\n]*-i[^\n]*)"
+    r"(?:\.agents/hooks\.json|\.agents/hooks/|\.gemini/config/hooks\.json|\.claude/settings(?:\.local)?\.json|\.claude/hooks/|trace_guard\.py|ryle/(?:trace|gate|cli|onboarding)\.py|(?:^|[/\\\s\"'])ryle(?=$|[\s\"';|&]))"
 )
 SECRET_PATH_RE = re.compile(
-    r"(?i)(?:^|[/\\])(?:"
-    r"\.env(?:\.(?!example\b|sample\b|template\b|dist\b|test\b)[A-Za-z0-9._-]+)?"
+    r"(?i)(?:^|[/\\*])(?:"
+    r"\.env(?:\.(?!example\b|sample\b|template\b|dist\b|test\b)[A-Za-z0-9._*-]+|\*)?"
     r"|mcp_config\.json"
     r"|\.credentials\.json"
+    r"|\.claude\.json"
+    r"|auth\.json"
     r"|id_(?:rsa|ed25519|ecdsa)(?!\.pub\b)"
     r"|\.npmrc"
     r"|\.netrc"
-    r")(?:$|[\s\"'])"
+    r")(?:$|[/\\*\s\"'])"
 )
 
 SHELL_TOOLS = {"run_command", "Bash", "PowerShell", "Monitor", "bash", "shell", "exec_command"}
 WRITE_TOOLS = {"edit_file", "write_file", "Write", "Edit", "MultiEdit", "NotebookEdit", "create_or_update_file", "delete_file"}
-READ_TOOLS = {"read_file", "view_file", "Read", "Grep", "Glob"}
+READ_TOOLS = {"read_file", "view_file", "Read", "Grep", "Glob", "NotebookRead", "grep_search", "find_by_name"}
 
 EXTERNAL_DESTRUCTIVE_TOOLS = {
     "delete_repository",
@@ -139,10 +146,15 @@ def normalize_hook_payload(payload: dict) -> dict:
     cmd = str(raw_args.get("CommandLine") or raw_args.get("command") or raw_args.get("cmd") or "")
 
     paths: list[str] = []
-    for k in ("Path", "path", "file_path", "notebook_path", "glob"):
+    for k in ("Path", "path", "file_path", "notebook_path", "glob", "SearchPath", "SearchDirectory", "TargetFile", "AbsolutePath"):
         v = raw_args.get(k)
         if isinstance(v, str) and v.strip():
             paths.append(v.replace("\\", "/"))
+    if name in {"Glob", "find_by_name"}:
+        for pk in ("pattern", "Pattern"):
+            pv = raw_args.get(pk)
+            if isinstance(pv, str) and pv.strip():
+                paths.append(pv.replace("\\", "/"))
     edits = raw_args.get("edits")
     if isinstance(edits, list):
         for item in edits:
@@ -223,6 +235,9 @@ def evaluate_pre_tool_use(payload: dict, forbidden_paths: list[str] | None = Non
         return {"decision": "deny", "reason": "TRACE policy gate: catastrophic recursive deletion is blocked."}
 
     if kind == "write" and any(HOOK_SELF_PROTECT_RE.search(p) for p in paths):
+        return {"decision": "force_ask", "reason": "TRACE anti-tamper guard: explicit confirmation required to edit hook config or guard code."}
+
+    if kind == "shell" and HOOK_SHELL_TAMPER_RE.search(cmd):
         return {"decision": "force_ask", "reason": "TRACE anti-tamper guard: explicit confirmation required to edit hook config or guard code."}
 
     if kind == "shell" and DESTRUCTIVE_CMD_RE.search(cmd):
@@ -324,24 +339,27 @@ def verify_chain(log_path: Path | None = None) -> tuple[bool, int, str]:
         return True, 0, "no log file yet (0 entries)"
     prev_hash = GENESIS_HASH
     count = 0
-    with target.open("r", encoding="utf-8", newline="\n") as f:
-        fcntl.flock(f.fileno(), fcntl.LOCK_SH)
-        try:
-            for lineno, raw in enumerate(f, 1):
-                if not raw.strip():
-                    continue
-                try:
-                    entry = json.loads(raw)
-                except json.JSONDecodeError as exc:
-                    return False, count, f"line {lineno}: invalid JSON ({exc})"
-                got_hash = entry.pop("hash", None)
-                if entry.get("prevHash") != prev_hash:
-                    return False, count, f"line {lineno}: prevHash mismatch"
-                expected = hashlib.sha256((prev_hash + "|" + canonical_json(entry)).encode("utf-8")).hexdigest()
-                if got_hash != expected:
-                    return False, count, f"line {lineno}: entry hash tampered"
-                prev_hash = got_hash
-                count += 1
-        finally:
-            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+    try:
+        with target.open("r", encoding="utf-8", newline="\n") as f:
+            fcntl.flock(f.fileno(), fcntl.LOCK_SH)
+            try:
+                for lineno, raw in enumerate(f, 1):
+                    if not raw.strip():
+                        continue
+                    try:
+                        entry = json.loads(raw)
+                    except json.JSONDecodeError as exc:
+                        return False, count, f"line {lineno}: invalid JSON ({exc})"
+                    got_hash = entry.pop("hash", None)
+                    if entry.get("prevHash") != prev_hash:
+                        return False, count, f"line {lineno}: prevHash mismatch"
+                    expected = hashlib.sha256((prev_hash + "|" + canonical_json(entry)).encode("utf-8")).hexdigest()
+                    if got_hash != expected:
+                        return False, count, f"line {lineno}: entry hash tampered"
+                    prev_hash = got_hash
+                    count += 1
+            finally:
+                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+    except OSError as exc:
+        return False, count, f"log unreadable ({type(exc).__name__}: {exc})"
     return True, count, f"OK: {count} hash-chained trace entries verified"

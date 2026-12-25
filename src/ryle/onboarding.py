@@ -22,8 +22,8 @@ from pathlib import Path
 
 from . import trace
 
-CLAUDE_PRE_MATCHER = "Bash|PowerShell|Monitor|Read|Grep|Glob|Write|Edit|MultiEdit|NotebookEdit|mcp__.*"
-CLAUDE_POST_MATCHER = "Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit|mcp__.*"
+CLAUDE_PRE_MATCHER = "*"
+CLAUDE_POST_MATCHER = "*"
 
 
 def repo_root() -> Path:
@@ -58,7 +58,11 @@ def _merge_claude_settings(existing: dict, ryle_cmd: str, *, with_stop_gate: boo
     trace_cmd = f"{ryle_cmd} trace hook"
     gate_cmd = f"{ryle_cmd} gate --max-retries 2"
 
-    for event_name, matcher in (("PreToolUse", CLAUDE_PRE_MATCHER), ("PostToolUse", CLAUDE_POST_MATCHER)):
+    for event_name, matcher in (
+        ("PreToolUse", CLAUDE_PRE_MATCHER),
+        ("PostToolUse", CLAUDE_POST_MATCHER),
+        ("PostToolUseFailure", CLAUDE_POST_MATCHER),
+    ):
         groups = hooks.setdefault(event_name, [])
         if not isinstance(groups, list):
             groups = []
@@ -140,6 +144,18 @@ def _merge_antigravity_hooks(existing: dict, ryle_cmd: str, *, with_stop_gate: b
     return merged
 
 
+def _parse_config_object(raw_text: str, path: Path) -> dict:
+    if not raw_text.strip():
+        return {}
+    try:
+        parsed = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Malformed JSON in {path}: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError(f"Expected JSON object at root of {path}, got {type(parsed).__name__}")
+    return parsed
+
+
 def detect_target_hosts(home: Path, workspace: Path, requested_host: str = "auto") -> list[str]:
     if requested_host in ("claude-code", "antigravity"):
         return [requested_host]
@@ -172,12 +188,12 @@ def plan_init(
         if target_host == "claude-code":
             path = (h / ".claude" / "settings.json") if scope == "user" else (ws / ".claude" / "settings.local.json")
             before_text = path.read_text(encoding="utf-8") if path.exists() else ""
-            existing = json.loads(before_text) if before_text.strip() else {}
+            existing = _parse_config_object(before_text, path)
             after_obj = _merge_claude_settings(existing, ryle_cmd, with_stop_gate=with_stop_gate)
         else:
             path = (h / ".gemini" / "config" / "hooks.json") if scope == "user" else (ws / ".agents" / "hooks.json")
             before_text = path.read_text(encoding="utf-8") if path.exists() else ""
-            existing = json.loads(before_text) if before_text.strip() else {}
+            existing = _parse_config_object(before_text, path)
             after_obj = _merge_antigravity_hooks(existing, ryle_cmd, with_stop_gate=with_stop_gate)
 
         after_text = json.dumps(after_obj, indent=2, ensure_ascii=False) + "\n"

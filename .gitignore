@@ -10,3 +10,7 @@ node_modules/
 .wrangler/
 .DS_Store
 *.log
+.claude/settings.local.json
+.agents/hooks.json
+*.ryle.bak
+ryle-scorecard.html

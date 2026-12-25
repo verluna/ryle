@@ -18,6 +18,7 @@ import os
 import re
 import socket
 import subprocess
+import sys
 from pathlib import Path
 
 SYSTEM_IGNORE_PREFIXES = (
@@ -297,17 +298,7 @@ def run_live_audit(
             ledger_found = True
         except OSError:
             ledger_found = False
-    launchctl_ok = False
-    out = ""
-    try:
-        proc = subprocess.run(["launchctl", "list"], capture_output=True, text=True, timeout=3, check=False)
-        if proc.returncode == 0:
-            out = proc.stdout
-            launchctl_ok = True
-    except (OSError, subprocess.SubprocessError):
-        launchctl_ok = False
-
-    if not launchctl_ok:
+    if sys.platform != "darwin":
         return {
             "status": "unavailable",
             "ledgerFound": ledger_found,
@@ -320,6 +311,31 @@ def run_live_audit(
             "untrackedCount": None,
             "untracked": [],
             "failing": [],
+        }
+
+    launchctl_ok = False
+    out = ""
+    try:
+        proc = subprocess.run(["launchctl", "list"], capture_output=True, text=True, timeout=3, check=False)
+        if proc.returncode == 0:
+            out = proc.stdout
+            launchctl_ok = True
+    except (OSError, subprocess.SubprocessError):
+        launchctl_ok = False
+
+    if not launchctl_ok:
+        return {
+            "status": "issues_found",
+            "ledgerFound": ledger_found,
+            "ledgerPath": str(lp) if lp else None,
+            "hostRole": role,
+            "expectedCount": len(parse_active_ledger_labels(text, host_role=role)) if ledger_found else None,
+            "loadedCount": None,
+            "runningCount": None,
+            "failingCount": 1,
+            "untrackedCount": None,
+            "untracked": [],
+            "failing": ["launchctl list probe failed"],
         }
 
     res = audit(

@@ -19,6 +19,7 @@ import os
 import re
 import sqlite3
 import time
+import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -246,17 +247,20 @@ def stats(db_path: Path | None = None, *, read_only: bool = False) -> dict:
         return {"entries": 0, "total_hits": 0, "db_path": str(path), "mode": None}
     now = time.time()
     if read_only:
-        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5.0)
+        conn = None
         try:
+            quoted = urllib.parse.quote(str(path))
+            conn = sqlite3.connect(f"file:{quoted}?mode=ro", uri=True, timeout=5.0)
             count, hits = conn.execute(
                 "SELECT COUNT(*), COALESCE(SUM(hits), 0) FROM entries WHERE expires_at >= ?",
                 (now,),
             ).fetchone()
-        except sqlite3.Error:
-            count, hits = 0, 0
+            mode = oct(os.stat(path).st_mode & 0o777)
+        except (sqlite3.Error, OSError):
+            count, hits, mode = 0, 0, None
         finally:
-            conn.close()
-        mode = oct(os.stat(path).st_mode & 0o777)
+            if conn is not None:
+                conn.close()
         return {"entries": int(count), "total_hits": int(hits), "db_path": str(path), "mode": mode}
 
     conn = _connect(path)
@@ -409,26 +413,37 @@ def summarize_receipts(log_path: Path | None = None) -> dict:
         }
     totals = {"turns": 0, "input_tokens": 0, "output_tokens": 0, "cache_creation_tokens": 0, "cache_read_tokens": 0}
     by_model: dict[str, dict[str, int]] = {}
-    with path.open("r", encoding="utf-8", newline="\n") as f:
-        fcntl.flock(f.fileno(), fcntl.LOCK_SH)
-        try:
-            for line in f:
-                s = line.strip()
-                if not s:
-                    continue
-                row = json.loads(s)
-                totals["turns"] += 1
-                m = str(row.get("model") or "unknown")
-                bucket = by_model.setdefault(
-                    m, {"turns": 0, "input_tokens": 0, "output_tokens": 0, "cache_creation_tokens": 0, "cache_read_tokens": 0}
-                )
-                bucket["turns"] += 1
-                for k in ("input_tokens", "output_tokens", "cache_creation_tokens", "cache_read_tokens"):
-                    v = int(row.get(k) or 0)
-                    totals[k] += v
-                    bucket[k] += v
-        finally:
-            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+    try:
+        with path.open("r", encoding="utf-8", newline="\n") as f:
+            fcntl.flock(f.fileno(), fcntl.LOCK_SH)
+            try:
+                for line in f:
+                    s = line.strip()
+                    if not s:
+                        continue
+                    try:
+                        row = json.loads(s)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(row, dict):
+                        continue
+                    totals["turns"] += 1
+                    m = str(row.get("model") or "unknown")
+                    bucket = by_model.setdefault(
+                        m, {"turns": 0, "input_tokens": 0, "output_tokens": 0, "cache_creation_tokens": 0, "cache_read_tokens": 0}
+                    )
+                    bucket["turns"] += 1
+                    for k in ("input_tokens", "output_tokens", "cache_creation_tokens", "cache_read_tokens"):
+                        try:
+                            v = max(0, int(row.get(k) or 0))
+                        except (ValueError, TypeError):
+                            v = 0
+                        totals[k] += v
+                        bucket[k] += v
+            finally:
+                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
     denom = totals["input_tokens"] + totals["cache_creation_tokens"] + totals["cache_read_tokens"]
     ratio = round(totals["cache_read_tokens"] / denom, 4) if denom > 0 else 0.0
     return {**totals, "observed_cache_hit_ratio": ratio, "by_model": by_model, "log_path": str(path)}
