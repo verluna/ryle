@@ -3,13 +3,13 @@
 Honesty & zero-config contract:
 - When RYLE_WATCHED_PREFIXES is unset, inspects ALL third-party user launchd jobs
   (excluding com.apple.*, application.*, UIKitApplication:*, anonymous Mach services,
-  and OS SSH agent), so every user gets real job health out of the box.
-- Separates running jobs (live PID, even if previous signal code like -15/143 is shown)
-  from genuinely failing jobs (pid == "-" and status != 0).
-- Never reports "0 untracked problems" when no ledger exists: reports
-  status="unconfigured" and untrackedCount=None unless failing jobs are found.
-- Supports SCHEDULES.md, Launch Daemons.md (including host columns mini/mbp/both/none),
-  and JSON manifests (manifest.json).
+  desktop updater helpers, and OS SSH agent), so every user gets real job health out of the box.
+- Separates running jobs (live PID, even if previous signal code like -15/143 is shown),
+  superseded ephemeral versioned jobs (e.g. unlisted `*.v69` when a healthy `*.v74` is loaded),
+  and genuinely failing daemons (`pid == "-"` and `status != 0`).
+- Parses SCHEDULES.md, Launch Daemons.md, and arbitrary JSON manifests (`jobs`, `daemons`,
+  `agents`, `entries`, `services`, or label maps), and auto-infers `mini` vs `mbp` host roles
+  even on custom hostnames (such as `homeserver`) by matching host-exclusive loaded jobs.
 """
 from __future__ import annotations
 
@@ -33,10 +33,14 @@ SYSTEM_IGNORE_PREFIXES = (
 DESKTOP_APP_HELPER_RE = re.compile(
     r"(?i)(?:^[A-Z0-9]{10}\.|(?:\.ShipIt|sparkle[-a-z]*|updater|keystone[-a-z.]*|Launcher)$|^com\.(?:google\.|jamf\.|github\.macadmins\.|docker\.helper\b|1password\.|valvesoftware\.))"
 )
+VERSIONED_JOB_RE = re.compile(r"^(?P<base>.+)\.v(?P<ver>\d+)$")
+EXPIRY_METADATA_RE = re.compile(r"(?i)\b(?:expiry|expires|expiration|review[_ -]?date|review[_ -]?by|valid[_ -]?until|ttl)\b")
+EMPTY_EXPIRY_VALUES = {"", "-", "none", "null", "n/a", "na", "tbd", "never", "todo"}
 
 LABEL_RE = re.compile(r"`?((?:[a-zA-Z0-9_-]+\.){2,}[a-zA-Z0-9._-]+)`?")
 BACKTICK_LABEL_RE = re.compile(r"`((?:[a-zA-Z0-9_-]+\.){2,}[a-zA-Z0-9._-]+)`")
 FILE_EXT_IGNORE = (".plist", ".log", ".json", ".md", ".py", ".sh", ".txt")
+INACTIVE_HOSTS = {"none", "retired", "parked", "disabled", "off", "decommissioned", "inactive"}
 
 
 def configured_prefixes() -> tuple[str, ...] | None:
@@ -58,6 +62,22 @@ def infer_host_role(explicit_host: str | None = None) -> str | None:
         return "mini"
     if "mbp" in hn or "macbook" in hn:
         return "mbp"
+    if sys.platform == "darwin":
+        try:
+            proc = subprocess.run(
+                ["ioreg", "-rd1", "-p", "IODeviceTree", "-n", "product"],
+                capture_output=True,
+                text=True,
+                timeout=1.5,
+                check=False,
+            )
+            low_out = proc.stdout.lower()
+            if "mac mini" in low_out or "macmini" in low_out:
+                return "mini"
+            if "macbook" in low_out:
+                return "mbp"
+        except (OSError, subprocess.SubprocessError):
+            pass
     return None
 
 
@@ -99,22 +119,108 @@ def _is_valid_job_label(label: str) -> bool:
     return "." in label
 
 
-def parse_active_ledger_labels(text: str, *, host_role: str | None = None) -> set[str]:
-    """Parse active job labels from SCHEDULES.md, Launch Daemons.md, or JSON manifest."""
+def _dict_explicit_label(d: dict) -> str | None:
+    for lk in ("label", "id", "job", "service", "plist", "name"):
+        val = d.get(lk)
+        if isinstance(val, str):
+            cand = val[:-6] if val.endswith(".plist") else val
+            if _is_valid_job_label(cand):
+                return cand
+    return None
+
+
+def _dict_host_or_state(d: dict) -> str:
+    """Resolve lifecycle state BEFORE host placement so retired jobs on a named host stay retired (CAX-011)."""
+    if d.get("retired") is True or d.get("enabled") is False or d.get("disabled") is True:
+        return "none"
+    for sk in ("state", "status", "lifecycle"):
+        sv = d.get(sk)
+        if isinstance(sv, str) and sv.strip().lower() in INACTIVE_HOSTS:
+            return "none"
+    raw_h = d.get("host") if "host" in d else (d.get("hosts") if "hosts" in d else d.get("machine"))
+    if raw_h is None:
+        raw_h = d.get("state") or d.get("status") or "both"
+    if isinstance(raw_h, list):
+        lows = {str(x).strip().lower() for x in raw_h if str(x).strip()}
+        if not lows or lows.issubset(INACTIVE_HOSTS):
+            return "none"
+        active_lows = lows - INACTIVE_HOSTS
+        return "both" if {"mini", "mbp"}.issubset(active_lows) else next(iter(active_lows))
+    h_str = str(raw_h).strip().lower()
+    return "none" if h_str in INACTIVE_HOSTS else (h_str or "both")
+
+
+def _dict_has_expiry(d: dict) -> bool:
+    for k, v in d.items():
+        if EXPIRY_METADATA_RE.search(str(k)):
+            if v is None or v is False:
+                return False
+            sval = str(v).strip().lower()
+            if sval not in EMPTY_EXPIRY_VALUES:
+                return True
+    return False
+
+
+MANIFEST_CONTAINER_KEYS = ("jobs", "daemons", "agents", "entries", "services", "schedules")
+
+
+def _extract_json_entries(obj, depth: int = 0) -> list[tuple[str, str, bool]]:
+    """Recursively extract (label, host_or_state, has_expiry) tuples from any JSON manifest shape."""
+    if depth > 16:
+        return []
+    found: list[tuple[str, str, bool]] = []
+    if isinstance(obj, dict):
+        has_container = any(isinstance(obj.get(ck), (list, dict)) for ck in MANIFEST_CONTAINER_KEYS)
+        direct_lbl = None if has_container else _dict_explicit_label(obj)
+        if direct_lbl:
+            found.append((direct_lbl, _dict_host_or_state(obj), _dict_has_expiry(obj)))
+            return found
+
+        for k, v in obj.items():
+            cand_k = k[:-6] if isinstance(k, str) and k.endswith(".plist") else str(k)
+            if _is_valid_job_label(cand_k):
+                if isinstance(v, dict):
+                    # Prefer explicit nested label when present (CAX-010).
+                    eff_lbl = _dict_explicit_label(v) or cand_k
+                    found.append((eff_lbl, _dict_host_or_state(v), _dict_has_expiry(v)))
+                elif isinstance(v, str):
+                    low_v = v.strip().lower()
+                    found.append((cand_k, "none" if low_v in INACTIVE_HOSTS else (low_v or "both"), False))
+                elif isinstance(v, bool):
+                    found.append((cand_k, "both" if v else "none", False))
+                else:
+                    found.append((cand_k, "both", False))
+            elif isinstance(v, (dict, list)):
+                found.extend(_extract_json_entries(v, depth + 1))
+    elif isinstance(obj, list):
+        for item in obj:
+            if isinstance(item, str):
+                cand = item[:-6] if item.endswith(".plist") else item
+                if _is_valid_job_label(cand):
+                    found.append((cand, "both", False))
+            elif isinstance(item, (dict, list)):
+                found.extend(_extract_json_entries(item, depth + 1))
+    return found
+
+
+def parse_ledger_entries_with_metadata(text: str) -> list[tuple[str, str, bool]]:
+    """Return all (label, host_tag, has_expiry_value) rows from Markdown or JSON manifests."""
     stripped_all = text.strip()
     if not stripped_all:
-        return set()
+        return []
 
     if stripped_all.startswith("{") or stripped_all.startswith("["):
         try:
             data = json.loads(stripped_all)
-            return _parse_json_manifest(data, host_role=host_role)
+            return _extract_json_entries(data)
         except json.JSONDecodeError:
             pass
 
     has_active_heading = any(line.strip().lower().startswith("## active") for line in text.splitlines())
-    active: set[str] = set()
+    entries: list[tuple[str, str, bool]] = []
     in_section = not has_active_heading
+    expiry_cols: list[int] = []
+    expecting_header = True
 
     for line in text.splitlines():
         s = line.strip()
@@ -124,24 +230,47 @@ def parse_active_ledger_labels(text: str, *, host_role: str | None = None) -> se
                 in_section = low.startswith("## active")
             else:
                 in_section = not any(w in low for w in ("retired", "archived", "decommissioned"))
+            expiry_cols = []
+            expecting_header = True
             continue
-        if not in_section or not s.startswith("|") or s.startswith("|---"):
+        if not s.startswith("|"):
+            expecting_header = True
+            continue
+        if re.match(r"^\|\s*[-:]+", s):
+            expecting_header = False
+            continue
+        cells = [c.strip() for c in s.strip("|").split("|")]
+        if expecting_header:
+            has_code_label = bool(BACKTICK_LABEL_RE.search(s)) or any(_is_valid_job_label(c.strip("` ")) for c in cells[:2])
+            if not has_code_label:
+                expiry_cols = [idx for idx, col in enumerate(cells) if EXPIRY_METADATA_RE.search(col)]
+                expecting_header = False
+                continue
+            expecting_header = False
+
+        if not in_section:
             continue
         upper = s.upper()
         if s.startswith("| ~~") or "**PARKED" in upper or "**RETIRED" in upper:
             continue
-        cells = [c.strip() for c in s.strip("|").split("|")]
         if not cells:
             continue
-        # Check host ownership column if present (e.g., | `com.oguz.job` | `mini` | ... |)
+
+        host_tag = "both"
         if len(cells) >= 2:
             c1 = cells[1].strip("` ").lower()
-            if c1 in {"none", "retired", "parked", "disabled"}:
-                continue
-            if host_role and c1 in {"mini", "mbp"} and c1 != host_role:
-                continue
+            if c1 in INACTIVE_HOSTS or c1 in {"mini", "mbp", "both"}:
+                host_tag = "none" if c1 in INACTIVE_HOSTS else c1
         if len(cells) >= 3 and re.search(r"(?i)\bretired\s+20\d{2}\b", cells[2]):
-            continue
+            host_tag = "none"
+
+        row_has_expiry = bool(
+            expiry_cols
+            and any(
+                idx < len(cells) and cells[idx].strip("` ").lower() not in EMPTY_EXPIRY_VALUES
+                for idx in expiry_cols
+            )
+        )
 
         matches = list(BACKTICK_LABEL_RE.finditer(s)) or list(LABEL_RE.finditer(cells[0]))
         for m in matches:
@@ -149,36 +278,43 @@ def parse_active_ledger_labels(text: str, *, host_role: str | None = None) -> se
             if cand.lower() in {"mini", "mbp", "both", "none"}:
                 continue
             if _is_valid_job_label(cand):
-                active.add(cand)
-    return active
+                entries.append((cand, host_tag, row_has_expiry))
+    return entries
 
 
-def _parse_json_manifest(data, *, host_role: str | None = None) -> set[str]:
+def parse_ledger_entries(text: str) -> list[tuple[str, str]]:
+    return [(lbl, host_tag) for lbl, host_tag, _ in parse_ledger_entries_with_metadata(text)]
+
+
+def parse_active_ledger_labels(text: str, *, host_role: str | None = None) -> set[str]:
+    """Parse active job labels from SCHEDULES.md, Launch Daemons.md, or JSON manifest."""
     active: set[str] = set()
-    items = data.get("jobs", data) if isinstance(data, dict) else data
-    if isinstance(items, dict):
-        for k, v in items.items():
-            label = v.get("label", k) if isinstance(v, dict) else str(k)
-            host = str(v.get("host", "both")).lower() if isinstance(v, dict) else "both"
-            if host in {"none", "retired", "disabled"}:
-                continue
-            if host_role and host in {"mini", "mbp"} and host != host_role:
-                continue
-            if _is_valid_job_label(label):
-                active.add(label)
-    elif isinstance(items, list):
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            label = str(item.get("label") or item.get("name") or "")
-            host = str(item.get("host") or item.get("state") or "active").lower()
-            if host in {"none", "retired", "parked", "disabled"}:
-                continue
-            if host_role and host in {"mini", "mbp"} and host != host_role:
-                continue
-            if _is_valid_job_label(label):
-                active.add(label)
+    role = host_role.strip().lower() if host_role else None
+    for label, host_tag, _ in parse_ledger_entries_with_metadata(text):
+        if host_tag in INACTIVE_HOSTS:
+            continue
+        if role and host_tag in {"mini", "mbp"} and host_tag != role:
+            continue
+        active.add(label)
     return active
+
+
+def _infer_role_from_loaded_jobs(entries: list[tuple[str, str, bool]], loaded_labels: set[str]) -> str | None:
+    mini_only = {lbl for lbl, h, _ in entries if h == "mini"}
+    mbp_only = {lbl for lbl, h, _ in entries if h == "mbp"}
+    if not mini_only and not mbp_only:
+        return None
+    mini_hits = len(loaded_labels & mini_only)
+    mbp_hits = len(loaded_labels & mbp_only)
+    if mini_hits > 0 and mbp_hits == 0:
+        return "mini"
+    if mbp_hits > 0 and mini_hits == 0:
+        return "mbp"
+    if mini_hits >= mbp_hits + 2:
+        return "mini"
+    if mbp_hits >= mini_hits + 2:
+        return "mbp"
+    return None
 
 
 def parse_launchctl_list(output: str, prefixes: tuple[str, ...] | None = None) -> list[dict]:
@@ -204,6 +340,34 @@ def parse_launchctl_list(output: str, prefixes: tuple[str, ...] | None = None) -
         state = "running" if pid != "-" else ("idle_ok" if code == 0 else "failing")
         jobs.append({"label": label, "pid": pid, "status": code, "state": state})
     return jobs
+
+
+def _mark_superseded_ephemeral_jobs(jobs: list[dict], expected: set[str]) -> list[dict]:
+    """Mark unlisted stopped `<base>.v<N>` jobs as superseded ONLY when a healthy `<base>.v<M>` (M > N) is loaded (CAX-006)."""
+    highest_healthy_ver: dict[str, int] = {}
+    for j in jobs:
+        if j["state"] not in {"running", "idle_ok"}:
+            continue
+        m = VERSIONED_JOB_RE.match(j["label"])
+        if m:
+            base = m.group("base")
+            ver = int(m.group("ver"))
+            if ver > highest_healthy_ver.get(base, -1):
+                highest_healthy_ver[base] = ver
+
+    out: list[dict] = []
+    for j in jobs:
+        item = dict(j)
+        m = VERSIONED_JOB_RE.match(item["label"])
+        if m and item["pid"] == "-" and item["label"] not in expected:
+            base = m.group("base")
+            ver = int(m.group("ver"))
+            top_healthy = highest_healthy_ver.get(base, -1)
+            if top_healthy > ver:
+                item["state"] = "superseded"
+                item["supersededBy"] = f"{base}.v{top_healthy}"
+        out.append(item)
+    return out
 
 
 def list_user_plist_labels(launch_agents_dir: Path | None = None) -> set[str] | None:
@@ -232,6 +396,22 @@ def _ledger_prefixes(expected: set[str]) -> tuple[str, ...]:
     return tuple(sorted(prefs))
 
 
+def _check_complete_expiry_coverage(
+    entries: list[tuple[str, str, bool]], expected: set[str], host_role: str | None
+) -> bool:
+    if not expected:
+        return False
+    expiry_by_label: dict[str, bool] = {}
+    role = host_role.strip().lower() if host_role else None
+    for lbl, host_tag, has_exp in entries:
+        if host_tag in INACTIVE_HOSTS:
+            continue
+        if role and host_tag in {"mini", "mbp"} and host_tag != role:
+            continue
+        expiry_by_label[lbl] = expiry_by_label.get(lbl, False) or has_exp
+    return all(expiry_by_label.get(lbl, False) for lbl in expected)
+
+
 def audit(
     ledger_text: str,
     launchctl_output: str,
@@ -242,24 +422,39 @@ def audit(
     user_plist_labels: set[str] | None = None,
 ) -> dict:
     has_ledger = ledger_found if ledger_found is not None else bool(ledger_text.strip())
-    expected = parse_active_ledger_labels(ledger_text, host_role=host_role) if has_ledger else set()
-    loaded = parse_launchctl_list(launchctl_output, prefixes=prefixes)
-    failing = sorted(f"{j['label']} (exit {j['status']})" for j in loaded if j["state"] == "failing")
-    running = sorted(j["label"] for j in loaded if j["state"] == "running")
+    raw_loaded = parse_launchctl_list(launchctl_output, prefixes=prefixes)
+    raw_label_set = {j["label"] for j in raw_loaded}
+
+    entries = parse_ledger_entries_with_metadata(ledger_text) if has_ledger else []
+    eff_role = host_role or (_infer_role_from_loaded_jobs(entries, raw_label_set) if has_ledger else None)
+    expected = parse_active_ledger_labels(ledger_text, host_role=eff_role) if has_ledger else set()
+
+    loaded = _mark_superseded_ephemeral_jobs(raw_loaded, expected)
+    active_loaded = [j for j in loaded if j["state"] != "superseded"]
+
+    failing = sorted(f"{j['label']} (exit {j['status']})" for j in active_loaded if j["state"] == "failing")
+    superseded = sorted(
+        f"{j['label']} (exit {j['status']}, superseded by .v{j['supersededBy'].rsplit('.v', 1)[-1]})"
+        for j in loaded
+        if j["state"] == "superseded"
+    )
+    running = sorted(j["label"] for j in active_loaded if j["state"] == "running")
 
     if has_ledger:
         eff_prefs = prefixes if prefixes is not None else configured_prefixes()
         if eff_prefs is None and user_plist_labels is not None:
             lprefs = _ledger_prefixes(expected)
             auditable = [
-                j["label"] for j in loaded
+                j["label"] for j in active_loaded
                 if j["label"] in user_plist_labels or (lprefs and j["label"].startswith(lprefs))
             ]
         else:
-            auditable = [j["label"] for j in loaded]
+            auditable = [j["label"] for j in active_loaded]
         untracked = sorted(lbl for lbl in auditable if lbl not in expected)
     else:
         untracked = []
+
+    has_expiry_metadata = _check_complete_expiry_coverage(entries, expected, eff_role) if has_ledger else None
 
     if failing or (has_ledger and untracked):
         status = "issues_found"
@@ -271,14 +466,17 @@ def audit(
     return {
         "status": status,
         "ledgerFound": has_ledger,
-        "hostRole": host_role,
+        "hasExpiryMetadata": has_expiry_metadata,
+        "hostRole": eff_role,
         "expectedCount": len(expected) if has_ledger else None,
-        "loadedCount": len(loaded),
+        "loadedCount": len(active_loaded),
         "runningCount": len(running),
         "failingCount": len(failing),
+        "supersededCount": len(superseded),
         "untrackedCount": len(untracked) if has_ledger else None,
         "untracked": untracked,
         "failing": failing,
+        "superseded": superseded,
     }
 
 
@@ -298,19 +496,27 @@ def run_live_audit(
             ledger_found = True
         except OSError:
             ledger_found = False
+
+    entries = parse_ledger_entries_with_metadata(text) if ledger_found else []
+    expected_static = parse_active_ledger_labels(text, host_role=role) if ledger_found else set()
+    expiry_static = _check_complete_expiry_coverage(entries, expected_static, role) if ledger_found else None
+
     if sys.platform != "darwin":
         return {
             "status": "unavailable",
             "ledgerFound": ledger_found,
             "ledgerPath": str(lp) if lp else None,
+            "hasExpiryMetadata": expiry_static,
             "hostRole": role,
-            "expectedCount": len(parse_active_ledger_labels(text, host_role=role)) if ledger_found else None,
+            "expectedCount": len(expected_static) if ledger_found else None,
             "loadedCount": None,
             "runningCount": None,
             "failingCount": None,
+            "supersededCount": None,
             "untrackedCount": None,
             "untracked": [],
             "failing": [],
+            "superseded": [],
         }
 
     launchctl_ok = False
@@ -328,14 +534,17 @@ def run_live_audit(
             "status": "issues_found",
             "ledgerFound": ledger_found,
             "ledgerPath": str(lp) if lp else None,
+            "hasExpiryMetadata": expiry_static,
             "hostRole": role,
-            "expectedCount": len(parse_active_ledger_labels(text, host_role=role)) if ledger_found else None,
+            "expectedCount": len(expected_static) if ledger_found else None,
             "loadedCount": None,
             "runningCount": None,
             "failingCount": 1,
+            "supersededCount": 0,
             "untrackedCount": None,
             "untracked": [],
             "failing": ["launchctl list probe failed"],
+            "superseded": [],
         }
 
     res = audit(

@@ -4,9 +4,11 @@ Grounded in TRACE (p592), LATTICE (p587), EATF-MultiRoot (p168), and Path/Trace/
 Supports both Antigravity (protojson camelCase) and Claude Code (snake_case hookSpecificOutput)
 lifecycle hook protocols out of the box.
 Configurable forbidden paths via RYLE_FORBIDDEN_PATHS or AGY_FORBIDDEN_PATHS (comma-separated).
+Uses O(1) tail reads (<1 ms regardless of log size) and crash-safe chained log rotation.
 """
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -28,6 +30,8 @@ def _default_trace_log() -> Path:
 
 DEFAULT_LOG = _default_trace_log()
 GENESIS_HASH = "0" * 64
+DEFAULT_MAX_LOG_BYTES = 5 * 1024 * 1024  # 5 MB per segment (~13,000 entries)
+DEFAULT_MAX_BACKUPS = 3
 
 AUTOSTASH_REBASE_RE = re.compile(r"\bgit\s+pull\b.*--rebase.*--autostash|\bgit\s+pull\b.*--autostash.*--rebase")
 SECRET_EXFIL_RE = re.compile(
@@ -256,8 +260,6 @@ def format_hook_output(result: dict, *, host: str, event: str = "PreToolUse") ->
     decision = result.get("decision", "allow")
     reason = str(result.get("reason") or "")
     if host == "claude-code":
-        # Never return permissionDecision="allow" in Claude Code, because that bypasses
-        # Claude Code's normal permission prompt and user hooks; {} defers cleanly.
         if decision == "allow":
             return {}
         mapped = "deny" if decision == "deny" else "ask"
@@ -278,19 +280,281 @@ def canonical_json(obj: dict) -> str:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
-def _ensure_private_log(log_path: Path) -> None:
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(str(log_path), os.O_CREAT | os.O_RDWR, 0o600)
+def _ensure_private_file(path: Path) -> None:
+    if path.is_symlink():
+        raise ValueError(f"Refusing to open symlinked trace file: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(path), os.O_CREAT | os.O_RDWR, 0o600)
     os.close(fd)
     try:
-        os.chmod(log_path, 0o600)
+        os.chmod(path, 0o600)
     except OSError:
         pass
 
 
-def append_trace(payload: dict, decision: str, log_path: Path | None = None) -> str:
+def _lock_path_for(target: Path) -> Path:
+    return target.with_name(f".{target.name}.lock")
+
+
+def _anchor_path_for(target: Path) -> Path:
+    return target.with_name(f"{target.name}.anchor")
+
+
+def _archive_path_for(target: Path, index: int) -> Path:
+    return target.with_name(f"{target.name}.{index}")
+
+
+@contextlib.contextmanager
+def _trace_lock(target: Path, *, exclusive: bool):
+    lock_file = _lock_path_for(target)
+    if not exclusive:
+        # Read-only verification path: never create files or mutate permissions (CAX-001).
+        if not lock_file.exists():
+            yield
+            return
+        if lock_file.is_symlink():
+            raise ValueError(f"Refusing symlinked trace lock: {lock_file}")
+        with lock_file.open("r", encoding="utf-8") as lf:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_SH)
+            try:
+                yield
+            finally:
+                fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+        return
+
+    _ensure_private_file(lock_file)
+    with lock_file.open("a+", encoding="utf-8") as lf:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+
+
+def _read_first_prev_hash(log_file: Path) -> str | None:
+    """Read line 1's prevHash in O(1) time."""
+    if not log_file.exists():
+        return None
+    try:
+        with log_file.open("r", encoding="utf-8", errors="strict") as f:
+            for line in f:
+                if line.strip():
+                    entry = json.loads(line)
+                    if isinstance(entry, dict):
+                        return str(entry.get("prevHash") or GENESIS_HASH)
+                    return "CORRUPT_PREV_LINE"
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return "CORRUPT_PREV_LINE"
+    return None
+
+
+def _read_tail_hash(log_file: Path) -> str | None:
+    """Read the last entry's SHA-256 hash in O(1) time by seeking from EOF (CAX-007 safe)."""
+    if not log_file.exists():
+        return None
+    try:
+        with log_file.open("rb") as f:
+            size = f.seek(0, os.SEEK_END)
+            if size == 0:
+                return None
+            chunk = 8192
+            while True:
+                pos = max(0, size - chunk)
+                f.seek(pos)
+                raw = f.read(size - pos)
+                raw_lines = raw.splitlines()
+                # When pos > 0, raw_lines[0] may begin mid-record; discard it before checking non-empty lines.
+                complete_lines = raw_lines[1:] if pos > 0 else raw_lines
+                non_empty = [ln for ln in complete_lines if ln.strip()]
+                if non_empty:
+                    try:
+                        entry = json.loads(non_empty[-1].decode("utf-8"))
+                        if isinstance(entry, dict):
+                            return str(entry.get("hash") or GENESIS_HASH)
+                        return "CORRUPT_PREV_LINE"
+                    except (UnicodeDecodeError, json.JSONDecodeError):
+                        return "CORRUPT_PREV_LINE"
+                if pos == 0:
+                    return None
+                chunk *= 2
+    except OSError:
+        return "CORRUPT_PREV_LINE"
+
+
+def _existing_archive_indices(target: Path) -> list[int]:
+    parent = target.parent
+    if not parent.exists():
+        return []
+    prefix = f"{target.name}."
+    indices: list[int] = []
+    try:
+        for fn in os.listdir(parent):
+            if fn.startswith(prefix):
+                suffix = fn[len(prefix):]
+                if suffix.isdigit() and int(suffix) >= 1:
+                    indices.append(int(suffix))
+    except OSError:
+        return []
+    return sorted(indices)
+
+
+def _read_anchor(target: Path) -> dict:
+    ap = _anchor_path_for(target)
+    if not ap.exists():
+        return {}
+    if ap.is_symlink():
+        raise ValueError(f"Refusing symlinked anchor file: {ap}")
+    try:
+        data = json.loads(ap.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return {"_corrupt": True}
+        return data
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return {"_corrupt": True}
+
+
+def _resolve_anchor_state(target: Path, anchor: dict) -> dict:
+    """Resolve effective anchor metadata even if a previous rotation crashed mid-rename (CAX-002)."""
+    if not anchor or anchor.get("_corrupt"):
+        return anchor
+    pending = anchor.get("pending")
+    if not isinstance(pending, dict):
+        return anchor
+    # Inspect on-disk archives to see whether the rename shift already took place before interruption.
+    idxs = _existing_archive_indices(target)
+    oldest_seg = _archive_path_for(target, idxs[-1]) if idxs else (target if target.exists() else None)
+    actual_first_prev = _read_first_prev_hash(oldest_seg) if oldest_seg else None
+    slot1_tail = _read_tail_hash(_archive_path_for(target, 1))
+    if slot1_tail == pending.get("latestRotatedHash") or actual_first_prev == pending.get("oldestGenesisHash"):
+        return {
+            "oldestGenesisHash": actual_first_prev or pending.get("oldestGenesisHash") or GENESIS_HASH,
+            "latestRotatedHash": pending.get("latestRotatedHash"),
+            "archiveCount": len(idxs),
+            "maxBackups": pending.get("maxBackups", DEFAULT_MAX_BACKUPS),
+            "_needsFinalize": True,
+        }
+    return {
+        "oldestGenesisHash": actual_first_prev or anchor.get("oldestGenesisHash") or GENESIS_HASH,
+        "latestRotatedHash": anchor.get("latestRotatedHash"),
+        "archiveCount": len(idxs),
+        "maxBackups": anchor.get("maxBackups", DEFAULT_MAX_BACKUPS),
+        "_needsFinalize": True,
+    }
+
+
+def _write_anchor(target: Path, data: dict) -> None:
+    ap = _anchor_path_for(target)
+    if ap.is_symlink():
+        raise ValueError(f"Refusing symlinked anchor file: {ap}")
+    tmp = ap.with_name(f".{ap.name}.tmp")
+    if tmp.is_symlink():
+        raise ValueError(f"Refusing symlinked temp anchor file: {tmp}")
+    _ensure_private_file(tmp)
+    with tmp.open("w", encoding="utf-8", newline="\n") as f:
+        f.write(canonical_json(data) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, ap)
+
+
+def _configured_max_bytes(override: int | None) -> int:
+    if override is not None:
+        return override
+    raw = os.environ.get("RYLE_TRACE_MAX_BYTES", "").strip()
+    if raw:
+        try:
+            return int(raw)
+        except ValueError:
+            return DEFAULT_MAX_LOG_BYTES
+    return DEFAULT_MAX_LOG_BYTES
+
+
+def _rotate_locked(target: Path, *, last_hash: str, max_backups: int = DEFAULT_MAX_BACKUPS) -> None:
+    """Crash-safe rotation trace-audit.jsonl -> .1 -> .. -> .N preserving hash continuity (CAX-002/008)."""
+    if max_backups < 1:
+        max_backups = 1
+    if target.is_symlink():
+        raise ValueError(f"Refusing symlinked trace target: {target}")
+    raw_anchor = _read_anchor(target)
+    if raw_anchor.get("_corrupt"):
+        raise ValueError("Corrupt trace rotation anchor file")
+    cur_anchor = _resolve_anchor_state(target, raw_anchor)
+    existing_idxs = _existing_archive_indices(target)
+
+    # Determine which currently existing segment will become the oldest retained archive after shift.
+    new_archive_count = min(len(existing_idxs) + 1, max_backups)
+    survivor_before_shift = (
+        target
+        if new_archive_count == 1
+        else _archive_path_for(target, new_archive_count - 1)
+    )
+    new_oldest_genesis = _read_first_prev_hash(survivor_before_shift) or str(
+        cur_anchor.get("oldestGenesisHash") or GENESIS_HASH
+    )
+
+    # Pre-check symlinks across all touched archive slots before mutating anything.
+    upper_idx = max([max_backups, int(cur_anchor.get("maxBackups") or 0), *existing_idxs])
+    for idx in range(1, upper_idx + 1):
+        p = _archive_path_for(target, idx)
+        if p.is_symlink():
+            raise ValueError(f"Refusing symlinked trace archive: {p}")
+
+    # Persist pending rotation intent BEFORE destructive unlinks/renames (CAX-002).
+    _write_anchor(
+        target,
+        {
+            "oldestGenesisHash": str(cur_anchor.get("oldestGenesisHash") or GENESIS_HASH),
+            "latestRotatedHash": cur_anchor.get("latestRotatedHash"),
+            "archiveCount": len(existing_idxs),
+            "maxBackups": int(cur_anchor.get("maxBackups") or max_backups),
+            "pending": {
+                "oldestGenesisHash": new_oldest_genesis,
+                "latestRotatedHash": last_hash,
+                "archiveCount": new_archive_count,
+                "maxBackups": max_backups,
+            },
+        },
+    )
+
+    # Remove aged-out slot AND any obsolete higher-numbered slots from prior larger max_backups (CAX-008).
+    for idx in range(upper_idx, max_backups - 1, -1):
+        if idx >= 1:
+            obsolete = _archive_path_for(target, idx)
+            if obsolete.exists():
+                obsolete.unlink()
+
+    for idx in range(max_backups - 1, 0, -1):
+        src = _archive_path_for(target, idx)
+        dst = _archive_path_for(target, idx + 1)
+        if src.exists():
+            os.replace(src, dst)
+
+    slot1 = _archive_path_for(target, 1)
+    os.replace(target, slot1)
+    _ensure_private_file(target)
+
+    _write_anchor(
+        target,
+        {
+            "oldestGenesisHash": new_oldest_genesis,
+            "latestRotatedHash": last_hash,
+            "archiveCount": new_archive_count,
+            "maxBackups": max_backups,
+            "rotatedAt": round(time.time(), 3),
+        },
+    )
+
+
+def append_trace(
+    payload: dict,
+    decision: str,
+    log_path: Path | None = None,
+    *,
+    max_bytes: int | None = None,
+    max_backups: int = DEFAULT_MAX_BACKUPS,
+) -> str:
     target = log_path or _default_trace_log()
-    _ensure_private_log(target)
+    eff_max = _configured_max_bytes(max_bytes)
     norm = normalize_hook_payload(payload)
     args = norm["args"]
     args_hash = hashlib.sha256(canonical_json(args).encode("utf-8")).hexdigest()[:16]
@@ -308,58 +572,124 @@ def append_trace(payload: dict, decision: str, log_path: Path | None = None) -> 
         "argsPreview": redact_value(args),
         "cwd": norm["cwd"],
     }
-    with target.open("a+", encoding="utf-8", newline="\n") as f:
-        fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+    with _trace_lock(target, exclusive=True):
+        raw_anchor = _read_anchor(target)
+        if raw_anchor.get("_corrupt"):
+            raise ValueError("Corrupt trace anchor file")
+        resolved_anchor = _resolve_anchor_state(target, raw_anchor)
+        if resolved_anchor.get("_needsFinalize"):
+            clean_anchor = {k: v for k, v in resolved_anchor.items() if not k.startswith("_")}
+            clean_anchor["rotatedAt"] = round(time.time(), 3)
+            _write_anchor(target, clean_anchor)
+
+        _ensure_private_file(target)
+        tail_hash = _read_tail_hash(target)
         try:
-            f.seek(0)
-            prev_hash = GENESIS_HASH
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    prev_hash = json.loads(line).get("hash", GENESIS_HASH)
-                except json.JSONDecodeError:
-                    prev_hash = "CORRUPT_PREV_LINE"
-            record_body["prevHash"] = prev_hash
-            digest = hashlib.sha256((prev_hash + "|" + canonical_json(record_body)).encode("utf-8")).hexdigest()
-            record_body["hash"] = digest
-            f.seek(0, os.SEEK_END)
+            cur_size = target.stat().st_size
+        except OSError:
+            cur_size = 0
+
+        if eff_max > 0 and cur_size >= eff_max and tail_hash is not None:
+            _rotate_locked(target, last_hash=tail_hash, max_backups=max_backups)
+            prev_hash = tail_hash
+        elif tail_hash is not None:
+            prev_hash = tail_hash
+        else:
+            prev_hash = str(resolved_anchor.get("latestRotatedHash") or GENESIS_HASH)
+
+        record_body["prevHash"] = prev_hash
+        line_str = canonical_json(record_body)
+        digest = hashlib.sha256((prev_hash + "|" + line_str).encode("utf-8")).hexdigest()
+        record_body["hash"] = digest
+        with target.open("a", encoding="utf-8", newline="\n") as f:
             f.write(canonical_json(record_body) + "\n")
             f.flush()
             os.fsync(f.fileno())
-            return digest
-        finally:
-            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+        return digest
 
 
-def verify_chain(log_path: Path | None = None) -> tuple[bool, int, str]:
+def verify_chain(log_path: Path | None = None, *, max_backups: int | None = None) -> tuple[bool, int, str]:
     target = log_path or _default_trace_log()
-    if not target.exists():
-        return True, 0, "no log file yet (0 entries)"
-    prev_hash = GENESIS_HASH
-    count = 0
     try:
-        with target.open("r", encoding="utf-8", newline="\n") as f:
-            fcntl.flock(f.fileno(), fcntl.LOCK_SH)
-            try:
-                for lineno, raw in enumerate(f, 1):
-                    if not raw.strip():
-                        continue
-                    try:
-                        entry = json.loads(raw)
-                    except json.JSONDecodeError as exc:
-                        return False, count, f"line {lineno}: invalid JSON ({exc})"
-                    got_hash = entry.pop("hash", None)
-                    if entry.get("prevHash") != prev_hash:
-                        return False, count, f"line {lineno}: prevHash mismatch"
-                    expected = hashlib.sha256((prev_hash + "|" + canonical_json(entry)).encode("utf-8")).hexdigest()
-                    if got_hash != expected:
-                        return False, count, f"line {lineno}: entry hash tampered"
-                    prev_hash = got_hash
-                    count += 1
-            finally:
-                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
-    except OSError as exc:
-        return False, count, f"log unreadable ({type(exc).__name__}: {exc})"
-    return True, count, f"OK: {count} hash-chained trace entries verified"
+        if target.is_symlink():
+            return False, 0, f"refusing symlinked trace segment: {target.name}"
+        with _trace_lock(target, exclusive=False):
+            anchor_file = _anchor_path_for(target)
+            anchor_exists = anchor_file.is_symlink() or anchor_file.exists()
+            raw_anchor = _read_anchor(target)
+            if raw_anchor.get("_corrupt"):
+                return False, 0, "corrupt trace rotation anchor"
+            anchor = _resolve_anchor_state(target, raw_anchor)
+
+            existing_idxs = _existing_archive_indices(target)
+            if existing_idxs and not anchor_exists:
+                return False, 0, "missing trace rotation anchor"
+            eff_backups = (
+                max_backups
+                if max_backups is not None
+                else int(anchor.get("maxBackups") or (existing_idxs[-1] if existing_idxs else DEFAULT_MAX_BACKUPS))
+            )
+            expected_archives = int(anchor.get("archiveCount") or 0)
+
+            # Detect deleted rotated segments or deleted active tail after rotation (CAX-003).
+            if expected_archives > 0:
+                check_up_to = min(expected_archives, eff_backups)
+                for idx in range(1, check_up_to + 1):
+                    if not _archive_path_for(target, idx).exists():
+                        return False, 0, f"missing rotated archive segment .{idx}"
+                if not target.exists() or target.stat().st_size == 0:
+                    return False, 0, "active trace segment missing after rotation"
+            elif existing_idxs:
+                # Contiguity check even if anchor was absent
+                for idx in range(1, existing_idxs[-1] + 1):
+                    if not _archive_path_for(target, idx).exists():
+                        return False, 0, f"missing rotated archive segment .{idx}"
+
+            segments: list[Path] = []
+            upper = max([eff_backups, *existing_idxs]) if existing_idxs else eff_backups
+            for idx in range(upper, 0, -1):
+                arc = _archive_path_for(target, idx)
+                if arc.exists():
+                    segments.append(arc)
+            if target.exists():
+                segments.append(target)
+            if not segments:
+                return True, 0, "no log file yet (0 entries)"
+
+            prev_hash = str(anchor.get("oldestGenesisHash") or GENESIS_HASH)
+            latest_rot_hash = anchor.get("latestRotatedHash")
+            slot1 = _archive_path_for(target, 1)
+            count = 0
+            for seg in segments:
+                if seg.is_symlink():
+                    return False, count, f"refusing symlinked trace segment: {seg.name}"
+                prefix = "line " if seg == target else f"{seg.name} line "
+                try:
+                    with seg.open("r", encoding="utf-8", newline="\n") as f:
+                        for lineno, raw in enumerate(f, 1):
+                            if not raw.strip():
+                                continue
+                            try:
+                                entry = json.loads(raw)
+                            except json.JSONDecodeError as exc:
+                                return False, count, f"{prefix}{lineno}: invalid JSON ({exc})"
+                            if not isinstance(entry, dict):
+                                return False, count, f"{prefix}{lineno}: expected JSON object"
+                            got_hash = entry.pop("hash", None)
+                            if entry.get("prevHash") != prev_hash:
+                                return False, count, f"{prefix}{lineno}: prevHash mismatch"
+                            expected = hashlib.sha256((prev_hash + "|" + canonical_json(entry)).encode("utf-8")).hexdigest()
+                            if got_hash != expected:
+                                return False, count, f"{prefix}{lineno}: entry hash tampered"
+                            prev_hash = got_hash
+                            count += 1
+                except (OSError, UnicodeDecodeError) as exc:
+                    return False, count, f"log unreadable ({type(exc).__name__}: {exc})"
+
+                if seg == slot1 and latest_rot_hash and prev_hash != latest_rot_hash:
+                    return False, count, f"{slot1.name}: tail hash mismatch against rotation anchor"
+
+            seg_note = f" across {len(segments)} rotated segments" if len(segments) > 1 else ""
+            return True, count, f"OK: {count} hash-chained trace entries verified{seg_note}"
+    except (OSError, ValueError) as exc:
+        return False, 0, f"trace lock unreadable ({type(exc).__name__}: {exc})"

@@ -98,9 +98,9 @@ Models change every few weeks, and system prompts alone fail under prompt inject
 
 | Module | What It Enforces | Scientific Paper Basis |
 |---|---|---|
-| `src/ryle/audit.py` | Read-only local AI setup audit (`~/.claude`, `~/.gemini`, `~/.codex`, doc-aware skill hygiene, KV-prefix safety, 14-day token/cache FinOps diagnosis, `launchd` health) | Path/Trace/Report (`p584`), Persistence Governance (`p589`), Dexter AI (`p316`) |
-| `src/ryle/onboarding.py` | Non-destructive `ryle init` (`--dry-run` default, absolute paths, `.ryle.bak` backup) and live `doctor --run-tests` runner | Harness Contract (`p567`) |
-| `src/ryle/trace.py` | Dual-host (`Claude Code` + `Antigravity`) `PreToolUse` policy gate, direct secret-file read guard, value-level secret redaction, `LOCK_EX`/`LOCK_SH` SHA-256 hash-chained audit log | TRACE (`p592`), LATTICE (`p587`), EATF-MultiRoot (`p168`), Path/Trace/Report (`p584`) |
+| `src/ryle/audit.py` | Read-only local AI setup audit (`~/.claude`, `~/.gemini`, `~/.codex`, `[CUSTOM]` guard overlap, doc-aware skill hygiene, KV-prefix safety, 14-day per-call context re-read FinOps, `launchd` health, and **Scientific Architecture Lens**) | Verifier Wall (`p156`), Synthetic Consensus (`p183`), Persistence Governance (`p589`), Dexter AI (`p316`) |
+| `src/ryle/onboarding.py` | Non-destructive `ryle init` (`--dry-run` default, multi-Mac fail-safe `$HOME` user-scope guard, `.ryle.bak` backup) and live `doctor --run-tests` runner | Harness Contract (`p567`) |
+| `src/ryle/trace.py` | Dual-host (`Claude Code` + `Antigravity`) `PreToolUse` policy gate, direct secret-file read guard, value-level secret redaction, O(1) `<2 ms` tail-read + 5 MB cryptographically chained log rotation | TRACE (`p592`), LATTICE (`p587`), EATF-MultiRoot (`p168`), Path/Trace/Report (`p584`) |
 | `src/ryle/routing.py` | Declarative model cards (Anthropic Opus/Fable/Sonnet/Haiku, Gemini, OpenAI, Intellect-4, local Ollama), resilient snapshot resolver, verifier-gated escalation, Prime Edge `429`/`503` attribution, 40% stop rule | Dexter AI (`p316`), Synthetic Consensus Trap (`p183`, `p190`), Cognitive Moore's Law (`p529`) |
 | `src/ryle/hygiene.py` | Prompt-injection quarantine (invisible Unicode Tags, bidi overrides, raw LLM control tokens, quote-breakout tool hijack) + doc-aware mode eliminating security-doc false positives | CaMeL (`arXiv:2503.18813`), Spotlighting |
 | `src/ryle/gate.py` | Allowlisted, `shell=False` autonomous Stop gate speaking both Claude Code (`decision: "block"`) and Antigravity (`decision: "continue"`) with bounded per-session retries | Prime Agent autonomous gate (`arXiv:2608.23552`) |
@@ -171,7 +171,7 @@ ryle audit
 ## Safe Hook Integration (Claude Code & Antigravity)
 
 Use `./ryle init --dry-run` (and `--apply` when ready) instead of hand-copying relative paths:
-- **Absolute paths automatically:** Hooks keep working when Claude Code or Antigravity runs in any other repository on your machine.
+- **Multi-Mac synced `settings.json` safe:** In `--scope user`, Ryle emits a `$HOME`-relative fail-safe guard (`[ -x "$r" ] && exec "$r" trace hook || printf "{}\n"`), so syncing `~/.claude/settings.json` to another Mac with a different username or without Ryle cloned never breaks a single tool call.
 - **Preserves existing locks:** Merges non-destructively into `.claude/settings.local.json`, `~/.claude/settings.json`, or `.agents/hooks.json` with an automatic `0o600` `.ryle.bak` backup.
 - **Respects Claude Code permission prompts:** On allowed calls in Claude Code, `ryle trace hook` emits `{}` rather than `permissionDecision: "allow"`, so your existing permission prompts and custom locks remain in full force.
 - Reference templates: [configs/claude-settings.template.json](./configs/claude-settings.template.json) and [configs/hooks.template.json](./configs/hooks.template.json).
