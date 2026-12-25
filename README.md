@@ -19,7 +19,7 @@
 
 Ryle is a standalone, zero-dependency Python runtime harness for AI agents (**Claude Code**, **Antigravity**, **Codex**, **n8n**, and custom local or cloud agent loops). Named after philosopher Gilbert Ryle: do not trust the ghost in the machine; inspect and verify observable behavior in deterministic code.
 
-Every rule and mechanism in Ryle is **backed by scientific papers and checked by code**, synthesized from an indexed corpus of **645+ scientific papers** (peer-reviewed and arXiv preprints, with 32 core papers directly indexed in `configs/papers-index.json`) and verified live by Python and browser-parity test suites.
+Every rule and mechanism in Ryle is **backed by scientific papers and checked by code**, synthesized from an indexed corpus of **648+ scientific papers** (peer-reviewed and arXiv preprints, with 35 core papers directly indexed in `configs/papers-index.json`) and verified live by Python and browser-parity test suites.
 
 ## 30-Second Onboarding (Terminal, Claude Code, or Antigravity)
 

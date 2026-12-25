@@ -103,7 +103,7 @@ TOOLS = [
         "title": "Ryle Scientific Scorecard",
         "description": (
             "Display Ryle's interactive scientific paper scorecard "
-            "(645 screened -> 126 agent/harness core -> 32 indexed across 6 modules) "
+            "(648 screened -> 129 agent/harness core -> 35 indexed across 6 modules) "
             "and live prompt-to-paper citation gauge."
         ),
         "inputSchema": {

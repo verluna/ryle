@@ -1028,10 +1028,10 @@ class TestRyleStandalone(unittest.TestCase):
         self.assertGreaterEqual(ctx_q["gauge"]["score_pct"], 85)
         self.assertIn("p529", [p["id"] for p in ctx_q["pulled_papers"]])
 
-        # 2. papers-index.json integrity: 32 full untruncated claims + 27 verified public URLs
+        # 2. papers-index.json integrity: 35 full untruncated claims + 30 verified public URLs
         idx = papers.load_index()
-        self.assertEqual(len(idx["papers"]), 32)
-        self.assertEqual(sum(1 for p in idx["papers"] if (p.get("url") or "").startswith("https://")), 27)
+        self.assertEqual(len(idx["papers"]), 35)
+        self.assertEqual(sum(1 for p in idx["papers"] if (p.get("url") or "").startswith("https://")), 30)
         for p in idx["papers"]:
             self.assertTrue(p["claim"].endswith("."), f"Truncated claim on {p['id']}: {p['claim']}")
             self.assertTrue(p.get("authors"), f"Missing authors on {p['id']}")
@@ -1476,6 +1476,9 @@ class TestRyleStandalone(unittest.TestCase):
             ("Multi-agent kernel isolation sandbox", "p620"),
             ("Non-idempotent tool crash recovery and reconciliation", "p622"),
             ("Long-term memory poisoning and authorization amplification", "p627"),
+            ("Interpretable context methodology folder structure progressive disclosure", "p646"),
+            ("Ethics Engine psychometric authoritarianism bias evaluation", "p647"),
+            ("The Cost of Remembering filesystem memory LongMemEval", "p648"),
         ):
             clf = papers.classify_prompt(query)
             self.assertGreaterEqual(clf["gauge"]["score_pct"], 75, query)

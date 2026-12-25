@@ -99,7 +99,7 @@ def main(argv: list[str] | None = None) -> int:
     gt.add_argument("--gate-cmd", dest="gate_cmd", default=None, help="Override RYLE_STOP_GATE_CMD / AGY_STOP_GATE_CMD")
     gt.add_argument("--max-retries", type=int, default=2)
 
-    sc = sp.add_parser("scorecard", help="Display Ryle's scientific paper funnel scorecard (645 -> 126 -> 32 indexed across 6 modules)")
+    sc = sp.add_parser("scorecard", help="Display Ryle's scientific paper funnel scorecard (648 -> 129 -> 35 indexed across 6 modules)")
     sc.add_argument("--json", action="store_true", help="Emit JSON instead of terminal scorecard")
     sc.add_argument("--html", type=Path, nargs="?", const=Path("ryle-scorecard.html"), default=None, help="Write standalone interactive HTML scorecard")
 
@@ -452,7 +452,7 @@ def main(argv: list[str] | None = None) -> int:
             f"   Antigravity & Claude verdict  : {gate_ag['decision'].upper()} / {gate_cc['decision'].upper()} ({gate_cc['reason']})",
             "",
             "4. SCIENTIFIC EVIDENCE BEHIND EVERY RULE",
-            "   645 papers screened -> 126 agent/harness core -> 32 indexed across 6 modules",
+            "   648 papers screened -> 129 agent/harness core -> 35 indexed across 6 modules",
             "",
             "Next steps:",
             "  - Audit YOUR local AI setup: ./ryle audit",

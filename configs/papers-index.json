@@ -2,17 +2,17 @@
   "schema_version": "1.1",
   "generated_at": "2026-12-25",
   "summary": {
-    "screened": 645,
-    "agent_harness_core": 126,
-    "agent_harness_core_pct": 19.5,
-    "high_priority": 32,
+    "screened": 648,
+    "agent_harness_core": 129,
+    "agent_harness_core_pct": 19.9,
+    "high_priority": 35,
     "quarantined_on_scan": 2,
-    "mapped_papers": 32,
+    "mapped_papers": 35,
     "mapped_modules": 6,
     "verification_suites": "Python + browser parity",
     "off_topic_excluded": 69,
-    "indexed_papers": 32,
-    "public_url_papers": 27,
+    "indexed_papers": 35,
+    "public_url_papers": 30,
     "working_papers": 5,
     "headline_evidence_cards": 4
   },
@@ -864,6 +864,75 @@
         "agentpoison"
       ],
       "claim": "Identifies 'authorization amplification' where summarized or poisoned long-term memories steer sensitive tool arguments, and shows parameter-level authorization receipts (ATLAS-Scope) cut unauthorized tool-call success under AgentPoison/MINJA/FragFuse to 0.84% (0% in 8 of 10 panels) while keeping 95.56% benign task success."
+    },
+    {
+      "id": "p646",
+      "title": "Interpretable Context Methodology: Folder Structure as Agentic Architecture",
+      "authors": "Van Clief, Jake, McDermott, David",
+      "year": 2026,
+      "venue": "arXiv preprint",
+      "cluster": "agent-architecture",
+      "evidence": "framework-proposal",
+      "module": "refine.py",
+      "url": "https://arxiv.org/abs/2603.16021",
+      "arxiv": "2603.16021",
+      "repo_url": "https://github.com/RinDig/icm-architect",
+      "pdf_sha256": "7f57262dd6b74782",
+      "keywords": [
+        "interpretable context",
+        "folder structure",
+        "filesystem architecture",
+        "progressive disclosure",
+        "stage contract",
+        "icm",
+        "context.md"
+      ],
+      "claim": "Replaces programmatic multi-agent orchestration in sequential human-reviewed workflows with a five-layer Unix-style filesystem hierarchy (AGENTS.md Layer 0, routing CONTEXT.md Layer 1, stage contract Layer 2, stable Layer 3 references, per-run Layer 4 outputs) delivering 2k-8k focused tokens per stage instead of >40k monolithic prompts; lacks controlled task benchmarks beyond self-reported practitioner experience (30/33 U-shaped human edits)."
+    },
+    {
+      "id": "p647",
+      "title": "The Ethics Engine: A Modular Pipeline for Accessible Psychometric Assessment of Large Language Models",
+      "authors": "Van Clief, Jake, Kyritsopoulos, Constantine",
+      "year": 2025,
+      "venue": "arXiv preprint (Edinburgh Futures Institute MSc thesis)",
+      "cluster": "evaluation-verification",
+      "evidence": "experiment",
+      "module": "gate.py",
+      "url": "https://arxiv.org/abs/2510.11742",
+      "arxiv": "2510.11742",
+      "pdf_sha256": "c8f914296226868c",
+      "keywords": [
+        "ethics engine",
+        "psychometric",
+        "authoritarianism",
+        "value expression",
+        "ideological bias",
+        "stateless probe",
+        "edinburgh thesis"
+      ],
+      "claim": "Originating from Van Clief's University of Edinburgh Futures Institute MSc thesis, administers validated psychometric scales (RWA, LWA, MFQ) via isolated stateless single-item API calls (>10,000 responses across GPT-4, Claude Sonnet, and Grok with the Edinburgh Neuropolitics Lab): neutral prompts halve human RWA scores while extreme ideological personas trigger asymmetric value shifts."
+    },
+    {
+      "id": "p648",
+      "title": "The Cost of Remembering: Filesystem Memory Against Long Context on LongMemEval",
+      "authors": "Van Clief, Jake, McDermott, David, Kumar, Kay",
+      "year": 2026,
+      "venue": "GitHub reproducible preprint",
+      "cluster": "agent-architecture",
+      "evidence": "experiment",
+      "module": "routing.py",
+      "url": "https://github.com/RinDig/cost-of-remembering/blob/main/paper/main.pdf",
+      "repo_url": "https://github.com/RinDig/cost-of-remembering",
+      "pdf_sha256": "53088acb7732c82f",
+      "keywords": [
+        "cost of remembering",
+        "filesystem memory",
+        "longmemeval",
+        "markdown memory",
+        "vector-free",
+        "folder memory"
+      ],
+      "claim": "On LongMemEval_S (39 questions, ~48 sessions and 184,186 tokens per history, Claude Sonnet 5), ICM-guided filesystem memory with zero embeddings or vector DB reads 97.1% fewer tokens (5,314 vs 184,186) and costs 95.2% less per query ($0.0177 vs $0.3720, median break-even 6.9 queries) at statistically indistinguishable accuracy (0.744 vs 0.872, McNemar p=0.227, though point estimate favors long context), while unguided filesystem memory drops significantly (0.615, p=0.021)."
     }
   ]
 }
