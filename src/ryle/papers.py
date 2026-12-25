@@ -43,6 +43,14 @@ INTENT_RULES: list[tuple[str, str, tuple[str, ...]]] = [
             "indirect prompt",
             "jailbreak*",
             "bidi",
+            "ai slop",
+            "slop",
+            "sycophan*",
+            "homogeniz*",
+            "excess vocabulary",
+            "sightfirst",
+            "generative ui",
+            "design system",
         ),
     ),
     (
@@ -71,6 +79,9 @@ INTENT_RULES: list[tuple[str, str, tuple[str, ...]]] = [
             "destructive",
             "guardrail*",
             "lock",
+            "sandbox*",
+            "kernel isolation",
+            "memory poison*",
         ),
     ),
     (
@@ -143,6 +154,8 @@ INTENT_RULES: list[tuple[str, str, tuple[str, ...]]] = [
             "medical claim*",
             "regulated",
             "retry loop",
+            "idempoten*",
+            "reconcil*",
         ),
     ),
     (

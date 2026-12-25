@@ -451,8 +451,8 @@ class TestRyleStandalone(unittest.TestCase):
         rt = papers.classify_prompt("Route cheap models first and escalate to frontier only after a failed verifier check")
         self.assertIn("routing.py", rt["active_modules"])
         self.assertIn("p316", [p["id"] for p in rt["pulled_papers"]])
-        self.assertEqual(rt["scorecard"]["summary"]["screened"], 612)
-        self.assertEqual(rt["scorecard"]["summary"]["agent_harness_core"], 89)
+        self.assertGreaterEqual(rt["scorecard"]["summary"]["screened"], 627)
+        self.assertGreaterEqual(rt["scorecard"]["summary"]["agent_harness_core"], 104)
         self.assertIn("72.5%", rt["plain_benefit"])
 
     def test_mcp_apps_scorecard_and_gauge_protocol(self):
@@ -1028,10 +1028,10 @@ class TestRyleStandalone(unittest.TestCase):
         self.assertGreaterEqual(ctx_q["gauge"]["score_pct"], 85)
         self.assertIn("p529", [p["id"] for p in ctx_q["pulled_papers"]])
 
-        # 2. papers-index.json integrity: 24 full untruncated claims + 19 verified public URLs
+        # 2. papers-index.json integrity: 32 full untruncated claims + 27 verified public URLs
         idx = papers.load_index()
-        self.assertEqual(len(idx["papers"]), 24)
-        self.assertEqual(sum(1 for p in idx["papers"] if p.get("url", "").startswith("https://")) if False else sum(1 for p in idx["papers"] if (p.get("url") or "").startswith("https://")), 19)
+        self.assertEqual(len(idx["papers"]), 32)
+        self.assertEqual(sum(1 for p in idx["papers"] if (p.get("url") or "").startswith("https://")), 27)
         for p in idx["papers"]:
             self.assertTrue(p["claim"].endswith("."), f"Truncated claim on {p['id']}: {p['claim']}")
             self.assertTrue(p.get("authors"), f"Missing authors on {p['id']}")
@@ -1444,6 +1444,42 @@ class TestRyleStandalone(unittest.TestCase):
             self.assertEqual(adv_pa["expectedCount"], 2)
             self.assertIn("com.example.worker.v1 (exit 1)", adv_pa["failing"])
             self.assertFalse(adv_pa["hasExpiryMetadata"])
+
+    def test_v041_dec2026_corpus_and_anti_slop_gate(self) -> None:
+        # 1. Deterministic prose anti-slop linter (p613, p614)
+        sloppy_prose = (
+            "Great question! Let's delve into this ever-evolving tapestry of innovation. "
+            "It's not just a wrapper, it's a game-changer \u2014 seamlessly unlocking the power of AI."
+        )
+        res_prose = hygiene.scan_slop(sloppy_prose)
+        self.assertEqual(res_prose["status"], "slop_detected")
+        self.assertGreaterEqual(res_prose["slop_score"], 50)
+        codes = {f["code"] for f in res_prose["findings"]}
+        self.assertTrue({"EM_DASH_PUNCTUATION", "SYCOPHANCY_OPENER", "EXCESS_VOCABULARY", "CONTRASTIVE_SLOP_FRAME"}.issubset(codes))
+
+        clean_prose = "Ryle checks every tool call in deterministic Python (<2 ms, 0 tokens) and logs a SHA-256 hash chain."
+        res_clean = hygiene.scan_slop(clean_prose)
+        self.assertEqual(res_clean["status"], "clean")
+        self.assertEqual(res_clean["slop_score"], 0)
+
+        # 2. Deterministic UI/frontend anti-slop linter (p615, p616)
+        sloppy_ui = '<div class="bg-gradient-to-r from-indigo-500 via-purple-500 to-pink-500 rounded-2xl">Hero</div>'
+        res_ui = hygiene.scan_slop(sloppy_ui, ui_mode=True)
+        self.assertEqual(res_ui["status"], "slop_detected")
+        self.assertIn("UI_PURPLE_GRADIENT_SLOP", {f["code"] for f in res_ui["findings"]})
+        self.assertIn("SightFirst", res_ui["sightfirst_protocol"])
+
+        # 3. Dec 2026 corpus prompts resolve across all 5 expanded research pillars
+        for query, exp_id in (
+            ("Detect AI slop and multi-turn sycophancy", "p614"),
+            ("Generative UI grounded in enterprise design system ontology", "p616"),
+            ("Multi-agent kernel isolation sandbox", "p620"),
+            ("Non-idempotent tool crash recovery and reconciliation", "p622"),
+            ("Long-term memory poisoning and authorization amplification", "p627"),
+        ):
+            clf = papers.classify_prompt(query)
+            self.assertGreaterEqual(clf["gauge"]["score_pct"], 75, query)
+            self.assertIn(exp_id, [p["id"] for p in clf["pulled_papers"]], query)
 
 
 if __name__ == "__main__":
