@@ -236,13 +236,13 @@
         <code class="flow-src">14.5% (relevance &gt;= 2)</code>
       </li>
       <li>
-        <b class="flow-num">21</b>
-        <span class="flow-lab">high-priority papers</span>
-        <span class="split-bar" role="img" aria-label="608 clean, 1 flagged, 3 quarantined"><i class="ok"></i><i class="hold"></i><i class="bad"></i></span>
-        <code class="flow-src">3 quarantined on scan</code>
+        <b class="flow-num">24</b>
+        <span class="flow-lab">indexed core papers</span>
+        <span class="split-bar" role="img" aria-label="19 public DOI or arXiv links, 5 archived working papers"><i class="ok"></i><i class="hold"></i><i class="bad"></i></span>
+        <code class="flow-src">19 public DOI / arXiv links</code>
       </li>
       <li>
-        <b class="flow-num">4<small>-&gt; 3</small></b>
+        <b class="flow-num">24<small>-&gt; 6</small></b>
         <span class="flow-lab">mapped to code modules</span>
         <code class="flow-src">./ryle doctor --run-tests</code>
       </li>
@@ -308,25 +308,25 @@
 
     <div class="evid">
       <article class="evid-row">
-        <header><span class="evid-tag">TRACE · p592</span><code class="evid-mod">trace.py</code></header>
+        <header><span class="evid-tag"><a href="https://doi.org/10.1109/ACCESS.2026.3733578" target="_blank" rel="noopener noreferrer" style="color:inherit">TRACE · p592</a></span><code class="evid-mod">trace.py</code></header>
         <p class="evid-title">Runtime governance and evidence for autonomous agents</p>
         <div class="mbar"><span>Tampered chains rejected</span><div class="bar"><i style="--v:100"></i></div><b>1,440 / 1,440</b></div>
         <div class="mbar"><span>Hypotheses supported</span><div class="bar"><i class="hold" style="--v:57.14"></i></div><b>4 / 7</b></div>
       </article>
       <article class="evid-row">
         <header><span class="evid-tag">Dexter AI · p316</span><code class="evid-mod">routing.py</code></header>
-        <p class="evid-title">Verification-guided escalation, 150 held-out tasks</p>
+        <p class="evid-title">Verification-guided escalation, 150 held-out tasks <em class="evid-caveat">first pick matches cost; escalate lifts accuracy</em></p>
         <div class="mbar"><span>Escalate after a failed check</span><div class="bar"><i class="pass" style="--v:88.7"></i></div><b>88.7%</b></div>
         <div class="mbar"><span>Always the strongest model</span><div class="bar"><i class="dim" style="--v:79.3"></i></div><b>79.3%</b></div>
       </article>
       <article class="evid-row">
-        <header><span class="evid-tag">Synthetic Consensus Trap · p183</span><code class="evid-mod">route cross-check</code></header>
+        <header><span class="evid-tag"><a href="https://doi.org/10.5281/zenodo.22009669" target="_blank" rel="noopener noreferrer" style="color:inherit">Synthetic Consensus Trap · p183</a></span><code class="evid-mod">route cross-check</code></header>
         <p class="evid-title">Same-family models fail together <em class="evid-caveat">illustrative model</em></p>
         <div class="mbar"><span>Majority wrong, independent errors</span><div class="bar"><i class="dim" style="--v:0.87"></i></div><b>0.031%</b></div>
         <div class="mbar"><span>Majority wrong, correlated errors</span><div class="bar"><i class="bad" style="--v:100"></i></div><b>3.56%</b></div>
       </article>
       <article class="evid-row">
-        <header><span class="evid-tag">CaMeL · arXiv:2503.18813</span><code class="evid-mod">hygiene.py</code></header>
+        <header><span class="evid-tag"><a href="https://arxiv.org/abs/2503.18813" target="_blank" rel="noopener noreferrer" style="color:inherit">CaMeL · arXiv:2503.18813</a></span><code class="evid-mod">hygiene.py</code></header>
         <p class="evid-title">Defeating prompt injections by design</p>
         <div class="camel" role="img" aria-label="Untrusted data goes to a quarantined model with no tools. A policy boundary separates it from the privileged planner that holds the tools.">
           <span class="cm-box">Untrusted data</span><span class="cm-arrow" aria-hidden="true"></span>
@@ -350,7 +350,7 @@
       <li><b>0</b><span>runtime dependencies</span><code>pyproject.toml</code><small>Python standard library</small></li>
       <li><b>11</b><span>programs the stop gate may run</span><code>gate.py</code><small>shell=False, no metacharacters</small></li>
       <li><b>Python + JS</b><span>live unit &amp; parity suites</span><code>./ryle doctor --run-tests</code><small>Claude Code &amp; Antigravity hooks</small></li>
-      <li><b>&lt;20 ms</b><span>policy check in process</span><code>trace.py</code><small>53 ms through a Python hook</small></li>
+      <li><b>&lt;2 ms</b><span>O(1) rotated log append</span><code>trace.py</code><small>5 MB chained rotation, 0o600</small></li>
       <li><b>5/5</b><span>direct Python parity checks</span><code>web/test</code><small>+3 browser spec tests, 0 skipped</small></li>
     </ul>
     <ul class="bounds" aria-label="Scope and boundaries">

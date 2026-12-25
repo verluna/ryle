@@ -33,6 +33,9 @@ def main(argv: list[str] | None = None) -> int:
     ini.add_argument("--json", action="store_true", help="Emit JSON output")
 
     doc = sp.add_parser("doctor", help="Check TRACE log integrity, model cards, refinements, persistence drift, and optional live tests")
+    doc.add_argument("--workspace", type=Path, default=None, help="Target workspace directory (defaults to cwd)")
+    doc.add_argument("--ledger", type=Path, default=None, help="Optional path to SCHEDULES.md, Launch Daemons.md, or manifest.json")
+    doc.add_argument("--host-role", default=None, help="Optional host role for multi-Mac manifests (e.g. mini or mbp)")
     doc.add_argument("--run-tests", action="store_true", help="Execute Python unittest and Node browser-parity suites live")
     doc.add_argument("--strict", action="store_true", help="Exit 2 when subsystems are unconfigured")
 
@@ -92,7 +95,7 @@ def main(argv: list[str] | None = None) -> int:
     gt.add_argument("--gate-cmd", dest="gate_cmd", default=None, help="Override RYLE_STOP_GATE_CMD / AGY_STOP_GATE_CMD")
     gt.add_argument("--max-retries", type=int, default=2)
 
-    sc = sp.add_parser("scorecard", help="Display Ryle's scientific paper funnel scorecard (612 -> 89 -> 21 -> 4)")
+    sc = sp.add_parser("scorecard", help="Display Ryle's scientific paper funnel scorecard (612 -> 89 -> 24 indexed across 6 modules)")
     sc.add_argument("--json", action="store_true", help="Emit JSON instead of terminal scorecard")
     sc.add_argument("--html", type=Path, nargs="?", const=Path("ryle-scorecard.html"), default=None, help="Write standalone interactive HTML scorecard")
 
@@ -173,7 +176,7 @@ def main(argv: list[str] | None = None) -> int:
         trace_status = "issues_found" if not ok else ("unconfigured" if count == 0 else "verified_ok")
         cards = routing.load_cards()
         refs = refine.list_refinements(read_only=True)
-        drift = persistence.run_live_audit()
+        drift = persistence.run_live_audit(a.ledger, host_role=a.host_role, workspace=a.workspace)
         tests_block = (
             onboarding.run_live_tests()
             if a.run_tests
@@ -213,8 +216,10 @@ def main(argv: list[str] | None = None) -> int:
                 "status": drift["status"],
                 "ledgerFound": drift["ledgerFound"],
                 "ledgerPath": drift.get("ledgerPath"),
+                "hostRole": drift.get("hostRole"),
                 "loadedCount": drift["loadedCount"],
                 "runningCount": drift["runningCount"],
+                "supersededCount": drift.get("supersededCount", 0),
                 "untrackedCount": drift["untrackedCount"],
                 "failingCount": drift["failingCount"],
                 "failing": drift["failing"],
@@ -265,11 +270,17 @@ def main(argv: list[str] | None = None) -> int:
         if ev == "PreToolUse":
             res = trace.evaluate_pre_tool_use(payload)
             if res["decision"] != "allow":
-                trace.append_trace(payload, res["decision"])
+                try:
+                    trace.append_trace(payload, res["decision"])
+                except Exception as exc:
+                    sys.stderr.write(f"ryle trace log warning: {exc}\n")
             out = trace.format_hook_output(res, host=norm["host"], event="PreToolUse")
             print(json.dumps(out, ensure_ascii=False))
         elif ev in ("PostToolUse", "PostToolUseFailure"):
-            trace.append_trace(payload, "error" if norm["error"] else "executed")
+            try:
+                trace.append_trace(payload, "error" if norm["error"] else "executed")
+            except Exception as exc:
+                sys.stderr.write(f"ryle trace log warning: {exc}\n")
             print("{}")
         else:
             print("{}")

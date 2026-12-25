@@ -1005,6 +1005,439 @@ class TestRyleStandalone(unittest.TestCase):
             self.assertTrue(p.exists(), doc_name)
             self.assertTrue(cache.validate_sticky_prefix(p.read_text(encoding="utf-8"))["cache_safe"], doc_name)
 
+    def test_v040_oguz_session2_regressions(self):
+        # 1. Paper gauge: out-of-scope prompts return 0% OUT_OF_SCOPE (no "banana bread = 62%" or "stopover -> stop" substring bug)
+        for irrelevant in (
+            "Recipe for banana bread with walnuts",
+            "What is the capital of France",
+            "Please water the plants and buy a hotel stopover ticket",
+            "Security Reference Architecture of a Quantum-Centric Supercomputing System",
+        ):
+            res = papers.classify_prompt(irrelevant)
+            self.assertEqual(res["gauge"]["score_pct"], 0, irrelevant)
+            self.assertEqual(res["gauge"]["status"], "OUT_OF_SCOPE", irrelevant)
+            self.assertEqual(res["pulled_papers"], [], irrelevant)
+            self.assertEqual(res["active_modules"], [], irrelevant)
+
+        # In-domain prompts score high and cite verifiable metadata
+        jobs_q = papers.classify_prompt("29 background launchd jobs, some failing, some not in the list")
+        self.assertGreaterEqual(jobs_q["gauge"]["score_pct"], 78)
+        self.assertIn("p589", [p["id"] for p in jobs_q["pulled_papers"]])
+
+        ctx_q = papers.classify_prompt("Long chats re-read 133000 tokens per call, 84 percent of output from Opus and Fable")
+        self.assertGreaterEqual(ctx_q["gauge"]["score_pct"], 85)
+        self.assertIn("p529", [p["id"] for p in ctx_q["pulled_papers"]])
+
+        # 2. papers-index.json integrity: 24 full untruncated claims + 19 verified public URLs
+        idx = papers.load_index()
+        self.assertEqual(len(idx["papers"]), 24)
+        self.assertEqual(sum(1 for p in idx["papers"] if p.get("url", "").startswith("https://")) if False else sum(1 for p in idx["papers"] if (p.get("url") or "").startswith("https://")), 19)
+        for p in idx["papers"]:
+            self.assertTrue(p["claim"].endswith("."), f"Truncated claim on {p['id']}: {p['claim']}")
+            self.assertTrue(p.get("authors"), f"Missing authors on {p['id']}")
+
+        # 3. Radar empty/WAF response never marked clean (e3b0c44298fc1c14 bug) + off-domain quantum hardware filtered out
+        empty_eur = radar.inspect_doc_source("eur-lex-ai-act", "https://eur-lex.europa.eu/eli/reg/2024/1689/oj", "")
+        self.assertFalse(empty_eur["ok"])
+        self.assertEqual(empty_eur["status"], "empty_or_blocked")
+        self.assertEqual(empty_eur["sha256_prefix"], "e3b0c44298fc1c14")
+
+        waf_202 = radar.inspect_doc_source(
+            "eur-lex-ai-act",
+            "https://eur-lex.europa.eu/eli/reg/2024/1689/oj",
+            "<html><body>challenge</body></html>",
+            status_code=202,
+        )
+        self.assertFalse(waf_202["ok"])
+        self.assertEqual(waf_202["status"], "empty_or_blocked")
+
+        q_eval = radar.evaluate_candidates([
+            {
+                "source": "arxiv",
+                "id": "http://arxiv.org/abs/2612.38593v1",
+                "title": "Security Reference Architecture of a Quantum-Centric Supercomputing System",
+                "summary": "Hardware reference architecture for cryogenic supercomputing security.",
+            }
+        ])
+        self.assertEqual(q_eval["accepted_count"], 0)
+
+        # 4. O(1) trace tail-read + chained multi-segment log rotation + tamper detection inside rotated archive
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            big_log = tdir / "big.jsonl"
+            sample_payload = {"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"}}
+            trace.append_trace(sample_payload, "executed", big_log, max_bytes=0)
+            one_line = big_log.read_text(encoding="utf-8")
+            with big_log.open("a", encoding="utf-8") as f:
+                f.write(one_line * 20000)
+            t0 = time.perf_counter()
+            trace.append_trace(sample_payload, "executed", big_log, max_bytes=0)
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            self.assertLess(elapsed_ms, 25.0)
+
+            rot_log = tdir / "rot.jsonl"
+            for i in range(25):
+                trace.append_trace(
+                    {"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": f"echo {i}"}},
+                    "executed",
+                    rot_log,
+                    max_bytes=750,
+                    max_backups=3,
+                )
+            ok, total_verified, msg = trace.verify_chain(rot_log, max_backups=3)
+            self.assertTrue(ok, msg)
+            self.assertGreater(total_verified, 5)
+            self.assertIn("rotated segments", msg)
+
+            # Tamper 1 byte inside rotated archive .2 -> verify_chain MUST fail
+            arc2 = rot_log.with_name("rot.jsonl.2")
+            self.assertTrue(arc2.exists())
+            arc2.write_text(arc2.read_text(encoding="utf-8").replace("echo", "echX", 1), encoding="utf-8")
+            ok_tampered, _, msg_tampered = trace.verify_chain(rot_log, max_backups=3)
+            self.assertFalse(ok_tampered)
+            self.assertIn("tampered", msg_tampered)
+
+            # 5. Multi-Mac synced user-scope hook portability ($HOME + graceful fallback when missing on 2nd Mac)
+            mini_home = tdir / "oguz_mini"
+            fake_repo = mini_home / "Desktop" / "Ryle"
+            fake_repo.mkdir(parents=True)
+            fake_shim = fake_repo / "ryle"
+            fake_shim.write_text("#!/bin/sh\nprintf '{\"ran\":true}\\n'\n", encoding="utf-8")
+            fake_shim.chmod(0o755)
+
+            user_plan = onboarding.plan_init(host="claude-code", scope="user", workspace=tdir, home=mini_home, root=fake_repo)
+            onboarding.apply_init(user_plan)
+            user_cfg = json.loads((mini_home / ".claude" / "settings.json").read_text(encoding="utf-8"))
+            hook_cmd = user_cfg["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+            self.assertIn("$HOME/Desktop/Ryle/ryle", hook_cmd)
+
+            mbp_home = tdir / "oguzoral_mbp"
+            mbp_home.mkdir()
+            import subprocess
+            proc_mbp = subprocess.run(
+                hook_cmd, shell=True, env={"HOME": str(mbp_home), "PATH": "/usr/bin:/bin"}, capture_output=True, text=True
+            )
+            self.assertEqual(proc_mbp.returncode, 0)
+            self.assertEqual(proc_mbp.stdout.strip(), "{}")
+
+            # 6. Persistence nested manifest.json + auto host-role vote + superseded .v69 vs .v74 + [CUSTOM] audit + context FinOps
+            nested_manifest = json.dumps({
+                "schema": 2,
+                "daemons": [
+                    {"id": "com.oguz.orca-autoupdate", "host": "mini"},
+                    {"id": "com.oguz.memory-night", "host": "mini"},
+                    {"id": "com.oguz.claude-config-pull", "host": "mbp"},
+                    {"id": "com.oguz.dashboard", "host": "none"},
+                ],
+            })
+            launchctl_sample = (
+                "PID\tStatus\tLabel\n"
+                "-\t0\tcom.oguz.orca-autoupdate\n"
+                "-\t0\tcom.oguz.memory-night\n"
+                "-\t1\tcom.oguz.agent-lock-daily\n"
+                "-\t-9\tcom.stablyai.orca.terminal.5ea3a391a2d53f86.v69\n"
+                "-\t0\tcom.stablyai.orca.terminal.5ea3a391a2d53f86.v74\n"
+            )
+            pa = persistence.audit(
+                nested_manifest,
+                launchctl_sample,
+                host_role=None,  # Must auto-infer 'mini' from loaded mini-only jobs even on hostname 'homeserver'
+                user_plist_labels={"com.oguz.orca-autoupdate", "com.oguz.memory-night", "com.oguz.agent-lock-daily"},
+            )
+            self.assertEqual(pa["hostRole"], "mini")
+            self.assertEqual(pa["expectedCount"], 2)
+            self.assertEqual(pa["supersededCount"], 1)
+            self.assertEqual(pa["failing"], ["com.oguz.agent-lock-daily (exit 1)"])
+            self.assertEqual(pa["untracked"], ["com.oguz.agent-lock-daily"])
+
+            # Custom guards status ([CUSTOM]) + long-chat re-read FinOps + Scientific Architecture Lens
+            cust_home = tdir / "cust_home"
+            (cust_home / ".claude" / "skills" / "council").mkdir(parents=True)
+            (cust_home / ".claude" / "skills" / "code-review").mkdir(parents=True)
+            (cust_home / ".claude" / "projects" / "p1").mkdir(parents=True)
+            (cust_home / ".claude" / "settings.json").write_text(
+                json.dumps({
+                    "hooks": {
+                        "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "bash guard_secret_redact.sh"}]}],
+                        "Stop": [{"hooks": [{"type": "command", "command": "bash verify_reflex.sh"}]}],
+                    }
+                }),
+                encoding="utf-8",
+            )
+            now_iso = time.strftime("%Y-%m-%dT12:00:00Z", time.gmtime())
+            (cust_home / ".claude" / "projects" / "p1" / "long.jsonl").write_text(
+                json.dumps({
+                    "type": "assistant",
+                    "timestamp": now_iso,
+                    "sessionId": "s_long",
+                    "entrypoint": "cli",
+                    "isSidechain": False,
+                    "message": {
+                        "id": "m_long",
+                        "model": "claude-opus-5-5",
+                        "usage": {
+                            "input_tokens": 200,
+                            "cache_creation_input_tokens": 4000,
+                            "cache_read_input_tokens": 135000,
+                            "output_tokens": 2000,
+                        },
+                    },
+                }) + "\n",
+                encoding="utf-8",
+            )
+            sys_rep = audit.run_system_audit(workspace=tdir, home=cust_home)
+            self.assertEqual(sys_rep["harnesses"]["status"], "custom_guards")
+            self.assertEqual(sys_rep["usage14d"]["avgCacheReadTokensPerCall"], 135000)
+            self.assertGreater(sys_rep["usage14d"]["estimatedApiListUsd"]["totalUsd"], 0.0)
+            self.assertEqual(len(sys_rep["scientificLens"]), 5)
+            txt_rep = audit.format_audit_report(sys_rep)
+            self.assertIn("[CUSTOM]", txt_rep)
+            self.assertIn("Scientific Architecture Lens", txt_rep)
+            self.assertIn("fresh chat", txt_rep)
+
+    def test_cax_v040_adversarial_regressions(self) -> None:
+        import subprocess
+
+        # CAX-014 & CAX-015: Sentence punctuation ("Audit launchd.", "GDPR.") and persistence module-only ("Check launchctl")
+        res_punct = papers.classify_prompt("Audit launchd.")
+        self.assertGreaterEqual(res_punct["gauge"]["score_pct"], 70)
+        self.assertIn("persistence.py", res_punct["active_modules"])
+
+        res_gdpr = papers.classify_prompt("GDPR.")
+        self.assertGreaterEqual(res_gdpr["gauge"]["score_pct"], 70)
+
+        res_launchctl = papers.classify_prompt("Check launchctl")
+        self.assertGreaterEqual(res_launchctl["gauge"]["score_pct"], 70)
+        self.assertIn("p589", [p["id"] for p in res_launchctl["pulled_papers"]])
+
+        res_plural_phrase = papers.classify_prompt("Verify hash chains and audit trails")
+        self.assertGreaterEqual(res_plural_phrase["gauge"]["score_pct"], 70)
+        self.assertIn("trace.py", res_plural_phrase["active_modules"])
+
+        # CAX-016 + Goldfish #9: HTTP 200 >5KB WAF challenge AND HTML-on-JSON authority feed rejected
+        waf_html = (
+            "<html><head><title>Verify you are human</title></head><body>"
+            + ("<div>Checking your browser before accessing the resource.</div>" * 120)
+            + "</body></html>"
+        )
+        self.assertGreater(len(waf_html.encode("utf-8")), 5000)
+        waf_res = radar.inspect_doc_source("eur-lex-ai-act", "https://eur-lex.europa.eu/x", waf_html, status_code=200)
+        self.assertFalse(waf_res["ok"])
+        self.assertEqual(waf_res["status"], "empty_or_blocked")
+
+        html_on_json = radar.inspect_doc_source(
+            "cisa-kev",
+            "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
+            "<!DOCTYPE html><html><body>Temporary maintenance notification page</body></html>",
+            status_code=200,
+        )
+        self.assertFalse(html_on_json["ok"])
+        self.assertEqual(html_on_json["status"], "empty_or_blocked")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+
+            # CAX-001, CAX-002, CAX-003, CAX-007, CAX-008: trace rotation, crash anchor, deleted segment, >8KB record, read-only verify
+            log_p = tdir / "cax.jsonl"
+            huge_arg = "x" * 12000
+            h1 = trace.append_trace(
+                {"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": huge_arg}},
+                "executed",
+                log_p,
+                max_bytes=0,
+            )
+            with log_p.open("a", encoding="utf-8") as fh:
+                fh.write("\n\n")
+            trace.append_trace(
+                {"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": "echo after_blank"}},
+                "executed",
+                log_p,
+                max_bytes=0,
+            )
+            non_empty_lines = [ln for ln in log_p.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            self.assertEqual(len(non_empty_lines), 2)
+            self.assertEqual(json.loads(non_empty_lines[1])["prevHash"], h1)
+            ok_big, cnt_big, msg_big = trace.verify_chain(log_p)
+            self.assertTrue(ok_big, msg_big)
+            self.assertEqual(cnt_big, 2)
+
+            # CAX-001: verify_chain must not mutate lock permissions
+            lock_p = log_p.with_name(".cax.jsonl.lock")
+            if not lock_p.exists():
+                lock_p = log_p.with_name("cax.jsonl.lock")
+            lock_p.chmod(0o644)
+            ok_ro, _, _ = trace.verify_chain(log_p)
+            self.assertTrue(ok_ro)
+            self.assertEqual(lock_p.stat().st_mode & 0o777, 0o644)
+
+            # CAX-003 & CAX-008: rotation + shrink max_backups 3 -> 1 + missing rotated segment detection
+            rot2 = tdir / "shrink.jsonl"
+            for i in range(18):
+                trace.append_trace(
+                    {"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": f"echo {i}"}},
+                    "executed",
+                    rot2,
+                    max_bytes=600,
+                    max_backups=3,
+                )
+            self.assertTrue(rot2.with_name("shrink.jsonl.2").exists())
+            for i in range(6):
+                trace.append_trace(
+                    {"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": f"echo shrink_{i}"}},
+                    "executed",
+                    rot2,
+                    max_bytes=600,
+                    max_backups=1,
+                )
+            self.assertFalse(rot2.with_name("shrink.jsonl.2").exists())
+            ok_sh, _, msg_sh = trace.verify_chain(rot2, max_backups=1)
+            self.assertTrue(ok_sh, msg_sh)
+
+            # Delete rotated segment .1 while anchor exists -> verify_chain MUST fail
+            rot2.with_name("shrink.jsonl.1").unlink()
+            ok_del, _, msg_del = trace.verify_chain(rot2, max_backups=1)
+            self.assertFalse(ok_del)
+            self.assertIn("missing", msg_del)
+
+            # CAX-002: Pending crash journal recovery
+            crash_log = tdir / "crash.jsonl"
+            h_first = trace.append_trace(
+                {"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": "echo 1"}},
+                "executed",
+                crash_log,
+                max_bytes=0,
+            )
+            crash_log.replace(crash_log.with_name("crash.jsonl.1"))
+            anchor_p = trace._anchor_path_for(crash_log)
+            anchor_p.write_text(
+                json.dumps({
+                    "oldestGenesisHash": "0" * 64,
+                    "latestRotatedHash": None,
+                    "archiveCount": 0,
+                    "maxBackups": 1,
+                    "pending": {
+                        "oldestGenesisHash": "0" * 64,
+                        "latestRotatedHash": h_first,
+                        "archiveCount": 1,
+                        "maxBackups": 1,
+                    },
+                }),
+                encoding="utf-8",
+            )
+            trace.append_trace(
+                {"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": "echo 2"}},
+                "executed",
+                crash_log,
+                max_bytes=0,
+                max_backups=1,
+            )
+            ok_cr, cnt_cr, msg_cr = trace.verify_chain(crash_log, max_backups=1)
+            self.assertTrue(ok_cr, msg_cr)
+            self.assertEqual(cnt_cr, 2)
+
+            # CAX-004: CLI PreToolUse fail-closed deny output even if trace log path is a directory (OSError)
+            bad_log_dir = tdir / "unwritable_dir_as_log"
+            bad_log_dir.mkdir()
+            repo_root = Path(__file__).resolve().parents[1]
+            hook_proc = subprocess.run(
+                [sys.executable, "-m", "ryle", "trace", "hook"],
+                input=json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "rm -rf /"}}),
+                env={**os.environ, "PYTHONPATH": str(repo_root / "src"), "RYLE_TRACE_LOG": str(bad_log_dir)},
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(hook_proc.returncode, 0)
+            hook_out = json.loads(hook_proc.stdout.strip())
+            self.assertEqual(hook_out["hookSpecificOutput"]["permissionDecision"], "deny")
+
+            # CAX-009 + Goldfish package-dir check: Directory at $HOME/Desktop/Ryle/ryle must not trigger exec exit 126 or resolve as shim
+            dir_home = tdir / "dir_collision_home"
+            (dir_home / "Desktop" / "Ryle" / "ryle").mkdir(parents=True)
+            with mock.patch("shutil.which", return_value=None):
+                self.assertIsNone(onboarding._resolve_shim_path(dir_home / "Desktop" / "Ryle"))
+            real_home = tdir / "real_mini_home"
+            real_repo = real_home / "Desktop" / "Ryle"
+            real_repo.mkdir(parents=True)
+            (real_repo / "ryle").write_text("#!/bin/sh\nprintf '{\"ok\":true}\\n'\n", encoding="utf-8")
+            (real_repo / "ryle").chmod(0o755)
+            uplan = onboarding.plan_init(host="claude-code", scope="user", workspace=tdir, home=real_home, root=real_repo)
+            onboarding.apply_init(uplan)
+            ucmd = json.loads((real_home / ".claude" / "settings.json").read_text(encoding="utf-8"))["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+            dir_proc = subprocess.run(ucmd, shell=True, env={"HOME": str(dir_home), "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
+            self.assertEqual(dir_proc.returncode, 0)
+            self.assertEqual(dir_proc.stdout.strip(), "{}")
+
+            # CAX-005 & CAX-013: Disabled hook groups + Stop-only Ryle hook + unrounded FinOps share <= 100%
+            dis_home = tdir / "dis_home"
+            (dis_home / ".claude" / "projects" / "p1").mkdir(parents=True)
+            (dis_home / ".claude" / "settings.json").write_text(
+                json.dumps({
+                    "hooks": {
+                        "PreToolUse": [{"enabled": False, "hooks": [{"type": "command", "command": "/opt/ryle/ryle trace hook"}]}],
+                        "Stop": [{"hooks": [{"type": "command", "command": "/opt/ryle/ryle trace hook"}]}],
+                    }
+                }),
+                encoding="utf-8",
+            )
+            now_iso = time.strftime("%Y-%m-%dT12:00:00Z", time.gmtime())
+            (dis_home / ".claude" / "projects" / "p1" / "tiny.jsonl").write_text(
+                "\n".join(
+                    json.dumps({
+                        "type": "assistant",
+                        "timestamp": now_iso,
+                        "sessionId": "s_tiny",
+                        "entrypoint": "cli",
+                        "isSidechain": False,
+                        "message": {
+                            "id": f"m_{idx}",
+                            "model": "claude-haiku-4-5",
+                            "usage": {
+                                "input_tokens": 1,
+                                "cache_creation_input_tokens": 0,
+                                "cache_read_input_tokens": 45000,
+                                "output_tokens": 1,
+                            },
+                        },
+                    })
+                    for idx in range(10)
+                ) + "\n",
+                encoding="utf-8",
+            )
+            dis_rep = audit.run_system_audit(workspace=tdir, home=dis_home)
+            self.assertFalse(dis_rep["harnesses"]["anyHookActive"])
+            self.assertFalse(dis_rep["harnesses"]["claudeCode"]["ryleHookActive"])
+            self.assertLessEqual(dis_rep["usage14d"]["estimatedApiListUsd"]["cacheReadSharePct"], 100.0)
+            self.assertGreater(dis_rep["usage14d"]["models"][0]["estimatedApiUsd"], 0.0)
+
+            # CAX-006, CAX-010, CAX-011, CAX-012 + Goldfish #7: root manifest id + expected version never hidden + retired state + expiry coverage
+            adv_manifest = json.dumps({
+                "id": "com.example.manifest",
+                "jobs": {
+                    "orca_alias": {"label": "com.example.worker.v1", "host": "mini", "expires": "2027-01-01"},
+                    "retired_job": {"label": "com.example.old", "host": "mini", "state": "retired"},
+                    "missing_exp": {"label": "com.example.noexp", "host": "mini", "expires": None},
+                },
+            })
+            adv_launchctl = (
+                "PID\tStatus\tLabel\n"
+                "-\t1\tcom.example.worker.v1\n"
+                "-\t0\tcom.example.worker.v2\n"
+                "-\t0\tcom.example.noexp\n"
+            )
+            adv_pa = persistence.audit(
+                adv_manifest,
+                adv_launchctl,
+                host_role="mini",
+                user_plist_labels={"com.example.worker.v1", "com.example.worker.v2", "com.example.noexp"},
+            )
+            exp_labels = persistence.parse_active_ledger_labels(adv_manifest, host_role="mini")
+            self.assertIn("com.example.worker.v1", exp_labels)
+            self.assertNotIn("com.example.old", exp_labels)
+            self.assertNotIn("com.example.manifest", exp_labels)
+            self.assertEqual(adv_pa["expectedCount"], 2)
+            self.assertIn("com.example.worker.v1 (exit 1)", adv_pa["failing"])
+            self.assertFalse(adv_pa["hasExpiryMetadata"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

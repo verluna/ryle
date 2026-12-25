@@ -118,3 +118,40 @@ test("every prepared payload gets the decision it is there to show", () => {
     assert.ok(SURFACES[p.surface]);
   }
 });
+
+test("standalone scorecard.html prompt classifier matches Python papers.classify_prompt", () => {
+  const html = readFileSync(join(ROOT, "src/ryle/ui/scorecard.html"), "utf8");
+  const idx = JSON.parse(readFileSync(join(ROOT, "configs/papers-index.json"), "utf8"));
+  const start = html.indexOf('var IR=[["prompt-hygiene"');
+  const end = html.indexOf("async function uf(e){", start);
+  assert.ok(start > 0 && end > start, "scorecard.html classifier block found");
+  const block = html.slice(start, end);
+  const jsCf = new Function("init", `const se = {}; const window = { __RYLE_INITIAL__: init }; ${block}; return cf;`)({
+    scorecard: { summary: {} },
+    all_papers: idx.papers,
+  });
+  const prompts = [
+    "prompt-injection",
+    "launchd",
+    "Audit launchd.",
+    "GDPR.",
+    "Check launchctl",
+    "Verify hash chains and audit trails",
+    "29 background launchd jobs with 1 failing daemon",
+    "Long chats re-read 133000 tokens per call",
+    "Recipe for banana bread",
+    "Quantum-Centric Supercomputing System",
+    "Book a hotel stopover in Berlin",
+  ];
+  const pyOut = JSON.parse(py(`
+import json,sys
+from ryle import papers
+print(json.dumps([papers.classify_prompt(q) for q in json.load(sys.stdin)]))`, JSON.stringify(prompts)));
+  prompts.forEach((q, i) => {
+    const j = jsCf(q);
+    assert.equal(j.gauge.score_pct, pyOut[i].gauge.score_pct, `score_pct mismatch on: ${q}`);
+    assert.equal(j.gauge.status, pyOut[i].gauge.status, `status mismatch on: ${q}`);
+    assert.deepEqual(j.active_modules, pyOut[i].active_modules, `modules mismatch on: ${q}`);
+    assert.deepEqual(j.pulled_papers.map((p) => p.id), pyOut[i].pulled_papers.map((p) => p.id), `papers mismatch on: ${q}`);
+  });
+});

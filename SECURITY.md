@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-Ryle is actively maintained on the `main` branch (`v0.3.x`).
+Ryle is actively maintained on the `main` branch (`v0.4.x`).
 
 ## Reporting a Vulnerability
 
