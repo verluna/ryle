@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-Ryle is actively maintained on the `main` branch (`v0.4.x`).
+Ryle is actively maintained on the `main` branch (`v0.5.x`).
 
 ## Reporting a Vulnerability
 
@@ -17,5 +17,5 @@ We aim to acknowledge reports within 48 hours and turn every confirmed bypass in
 ## Explicit Security Boundaries
 
 - **Pattern rules catch what they describe:** Regex and lexical gates are a fast deterministic perimeter (`<20 ms`), not a formal proof against arbitrary obfuscated code. Pair Ryle with OS/container sandboxing for untrusted code execution.
-- **Whole-file log replacement:** SHA-256 hash chaining detects in-place edits or deletions inside `trace-audit.jsonl`, but cannot prevent an attacker with write access from replacing the entire file. Mirror the latest hash off-host for high-assurance audits.
+- **Whole-file & anchor replacement:** SHA-256 hash chaining plus the `.anchor` `headHash` seal detect in-place edits, mid-log deletions, deleted trailing lines, and emptied active `trace-audit.jsonl` files, but cannot prevent an attacker with local write access from deleting or replacing both `trace-audit.jsonl` and `trace-audit.jsonl.anchor` together. Mirror the latest hash off-host for high-assurance audits.
 - **Compliance verifiers:** Bundled verifiers (such as `examples/verify_outreach.py`) assist with audit evidence and guardrails; they are not legal advice.

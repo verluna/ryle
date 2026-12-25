@@ -99,7 +99,7 @@ def main(argv: list[str] | None = None) -> int:
     gt.add_argument("--gate-cmd", dest="gate_cmd", default=None, help="Override RYLE_STOP_GATE_CMD / AGY_STOP_GATE_CMD")
     gt.add_argument("--max-retries", type=int, default=2)
 
-    sc = sp.add_parser("scorecard", help="Display Ryle's scientific paper funnel scorecard (612 -> 89 -> 24 indexed across 6 modules)")
+    sc = sp.add_parser("scorecard", help="Display Ryle's scientific paper funnel scorecard (645 -> 126 -> 32 indexed across 6 modules)")
     sc.add_argument("--json", action="store_true", help="Emit JSON instead of terminal scorecard")
     sc.add_argument("--html", type=Path, nargs="?", const=Path("ryle-scorecard.html"), default=None, help="Write standalone interactive HTML scorecard")
 
@@ -281,11 +281,18 @@ def main(argv: list[str] | None = None) -> int:
             out = trace.format_hook_output(res, host=norm["host"], event="PreToolUse")
             print(json.dumps(out, ensure_ascii=False))
         elif ev in ("PostToolUse", "PostToolUseFailure"):
+            post_res = trace.evaluate_post_tool_use(payload) if ev == "PostToolUse" else {"quarantined": False}
+            decision_tag = (
+                "hygiene_quarantine"
+                if post_res.get("quarantined")
+                else ("error" if norm["error"] else "executed")
+            )
             try:
-                trace.append_trace(payload, "error" if norm["error"] else "executed")
+                trace.append_trace(payload, decision_tag)
             except Exception as exc:
                 sys.stderr.write(f"ryle trace log warning: {exc}\n")
-            print("{}")
+            out = trace.format_hook_output(post_res, host=norm["host"], event="PostToolUse") if ev == "PostToolUse" else {}
+            print(json.dumps(out, ensure_ascii=False))
         else:
             print("{}")
         return 0
@@ -445,7 +452,7 @@ def main(argv: list[str] | None = None) -> int:
             f"   Antigravity & Claude verdict  : {gate_ag['decision'].upper()} / {gate_cc['decision'].upper()} ({gate_cc['reason']})",
             "",
             "4. SCIENTIFIC EVIDENCE BEHIND EVERY RULE",
-            "   612 papers screened -> 89 agent/harness core -> 21 high-priority -> 4 mapped to code",
+            "   645 papers screened -> 126 agent/harness core -> 32 indexed across 6 modules",
             "",
             "Next steps:",
             "  - Audit YOUR local AI setup: ./ryle audit",
