@@ -62,12 +62,16 @@ def main(argv: list[str] | None = None) -> int:
     rs.add_argument("--tasks", type=int, default=100)
     rs.add_argument("--escalation-rate", type=float, default=0.25)
 
-    hy = sp.add_parser("hygiene", help="Prompt-injection hygiene scanner")
+    hy = sp.add_parser("hygiene", help="Prompt-injection & deterministic prose/UI anti-slop scanner")
     hy_sp = hy.add_subparsers(dest="hcmd", required=True)
-    hs = hy_sp.add_parser("scan")
+    hs = hy_sp.add_parser("scan", help="Scan text/Markdown for prompt-injection and invisible Unicode smuggling")
     hs.add_argument("path", type=Path)
     hs.add_argument("--doc-mode", action="store_true", help="Doc-aware mode for trusted skill/rule Markdown files")
     hs.add_argument("--strict", action="store_true", help="Force raw untrusted-input scan even on .md files")
+    hsl = hy_sp.add_parser("slop", help="Deterministic prose & frontend UI anti-slop linter (p613, p614, p615, p616)")
+    hsl.add_argument("path", type=Path, help="File path to lint (or '-' for stdin)")
+    hsl.add_argument("--ui", action="store_true", help="Enable frontend/UI design-system & gradient homogeneity checks")
+    hsl.add_argument("--strict", action="store_true", help="Exit 1 when slop_score >= 25 (or > 0 with --strict)")
 
     rf = sp.add_parser("refine", help="Continual Harness refinement ledger (local -> verified -> global / rollback)")
     rf_sp = rf.add_subparsers(dest="fcmd", required=True)
@@ -298,6 +302,19 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if a.cmd == "hygiene":
+        if a.hcmd == "slop":
+            if str(a.path) == "-":
+                text = sys.stdin.read()
+                ui_flag = bool(a.ui)
+            else:
+                p = a.path.expanduser()
+                text = p.read_text(encoding="utf-8", errors="replace")
+                ui_flag = bool(a.ui or p.suffix.lower() in hygiene.UI_EXTENSIONS)
+            res = hygiene.scan_slop(text, ui_mode=ui_flag)
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+            if a.strict and res["slop_score"] > 0:
+                return 1
+            return 1 if res["status"] == "slop_detected" and a.strict else 0
         p = a.path.expanduser()
         text = p.read_text(encoding="utf-8", errors="replace")
         use_doc_mode = False if a.strict else (a.doc_mode or p.suffix.lower() in DOC_EXTENSIONS)

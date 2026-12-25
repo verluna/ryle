@@ -28,11 +28,12 @@ WAF_CHALLENGE_RE = re.compile(
     r"<title>\s*(?:just\s+a\s+moment|attention\s+required|human\s+verification|bot\s+verification|access\s+denied)\b)"
 )
 
-# Explicit AI / agent domain anchor so unrelated security papers (e.g. quantum hardware) are not misclassified.
+# Explicit AI / agent / HCI-GenUI domain anchor so unrelated security papers (e.g. quantum hardware) are not misclassified.
 AI_AGENT_ANCHOR_RE = re.compile(
     r"(?i)\b(?:ai\s+agents?|llm|llms|large\s+language\s+models?|language\s+models?|agentic|"
     r"prompt[- ]injections?|jailbreaks?|tool[- ]use|tool[- ]augmented|mcp|model\s+context\s+protocol|"
-    r"model\s+routing|coding\s+agents?|autonomous\s+agents?|multi[- ]agent|harnesses?)\b"
+    r"model\s+routing|coding\s+agents?|autonomous\s+agents?|multi[- ]agent|harnesses?|"
+    r"generative\s+ui|sycophancy|kv[- ]cache|human[- ]agent)\b"
 )
 
 OFFICIAL_DOC_SOURCES: dict[str, str] = {
@@ -103,13 +104,18 @@ ALLOWED_DOC_HOSTS = {
 ARXIV_QUERIES = [
     'all:"prompt injection" AND (cat:cs.CR OR cat:cs.AI)',
     'all:"model routing" AND (all:verification OR all:escalation OR all:agent)',
-    'all:"agent governance" OR all:"runtime governance" AND cat:cs.AI',
+    '(all:"agent governance" OR all:"runtime governance" OR all:"memory" AND all:"authorization") AND cat:cs.AI',
+    '(ti:"idempotency" OR ti:"recovery" OR ti:"fault") AND (ti:"agent" OR ti:"agentic") AND (cat:cs.AI OR cat:cs.SE)',
+    '(ti:"KV cache" OR ti:"KV-cache" OR ti:"sandbox") AND (ti:"agent" OR ti:"agentic" OR ti:"multi-agent")',
+    '(ti:"Generative UI" OR ti:"sycophancy" OR ti:"homogenization") AND (cat:cs.HC OR cat:cs.CL)',
 ]
 
 HN_QUERIES = [
     "prompt injection agent",
     "model routing LLM cost",
     "AI agent harness verification",
+    "generative UI design system LLM",
+    "AI slop homogenization sycophancy",
 ]
 
 ATOM_NS = {"a": "http://www.w3.org/2005/Atom"}
