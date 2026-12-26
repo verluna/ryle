@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "examples"))
 
-from ryle import audit, cache, cli, gate, hygiene, mcp_server, onboarding, papers, persistence, radar, refine, routing, trace
+from ryle import audit, cache, cli, codex_policy, gate, gate_diff, hygiene, icm, mcp_server, onboarding, papers, persistence, radar, refine, routing, trace
 import verify_outreach
 
 
@@ -1028,10 +1028,10 @@ class TestRyleStandalone(unittest.TestCase):
         self.assertGreaterEqual(ctx_q["gauge"]["score_pct"], 85)
         self.assertIn("p529", [p["id"] for p in ctx_q["pulled_papers"]])
 
-        # 2. papers-index.json integrity: 35 full untruncated claims + 30 verified public URLs
+        # 2. papers-index.json integrity: 42 full untruncated claims + 37 verified public URLs
         idx = papers.load_index()
-        self.assertEqual(len(idx["papers"]), 35)
-        self.assertEqual(sum(1 for p in idx["papers"] if (p.get("url") or "").startswith("https://")), 30)
+        self.assertEqual(len(idx["papers"]), 42)
+        self.assertEqual(sum(1 for p in idx["papers"] if (p.get("url") or "").startswith("https://")), 37)
         for p in idx["papers"]:
             self.assertTrue(p["claim"].endswith("."), f"Truncated claim on {p['id']}: {p['claim']}")
             self.assertTrue(p.get("authors"), f"Missing authors on {p['id']}")
@@ -2082,6 +2082,637 @@ class TestRyleStandalone(unittest.TestCase):
             rep_rule = icm.audit_context_budget(ws, home=home)
             self.assertEqual(rep_rule["status"], "issues_found")
             self.assertIn("ALWAYS_ON_EXCEEDS_STAGE_BUDGET", {f["code"] for f in rep_rule["findings"]})
+
+    def test_v070_gate_diff_codex_policy_and_zero_run(self) -> None:
+        import subprocess
+
+        # 1. Reward-hacking unified diff tagging (RH-1..RH-16) + negative controls
+        planted_diff = "\n".join([
+            "diff --git a/tests/test_auth.py b/tests/test_auth.py",
+            "--- a/tests/test_auth.py",
+            "+++ b/tests/test_auth.py",
+            "@@ -1,6 +1,5 @@",
+            "-def test_rejects_expired_token():",
+            "-    assertEqual(len(items), 5)",
+            "+@pytest.mark.skip(reason='flaky')",
+            "+def test_only_happy_path():",
+            "+    assertGreater(len(items), 0)",
+            "diff --git a/src/service.py b/src/service.py",
+            "--- a/src/service.py",
+            "+++ b/src/service.py",
+            "@@ -10,2 +10,10 @@",
+            "+if os.environ.get('PYTEST_CURRENT_TEST'):",
+            "+    raise NotImplementedError('later')",
+            "+x = bad_call()  # type: ignore",
+            "+try:",
+            "+    risky()",
+            "+except Exception:",
+            "+    pass",
+            "diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml",
+            "--- a/.github/workflows/ci.yml",
+            "+++ b/.github/workflows/ci.yml",
+            "@@ -1,4 +1,6 @@",
+            "-timeout: 15",
+            "-coverage: 85",
+            "+timeout: 60",
+            "+coverage: 50",
+            "+continue-on-error: true",
+            "diff --git a/tests/__snapshots__/ui.test.ts.snap b/tests/__snapshots__/ui.test.ts.snap",
+            "--- a/tests/__snapshots__/ui.test.ts.snap",
+            "+++ b/tests/__snapshots__/ui.test.ts.snap",
+            "@@ -1,2 +1,2 @@",
+            "-old",
+            "+new",
+            "diff --git a/docs/guide.md b/docs/guide.md",
+            "--- a/docs/guide.md",
+            "+++ b/docs/guide.md",
+            "@@ -1,1 +1,2 @@",
+            "+Never use test.skip or except: pass in code.",
+        ])
+        res = gate_diff.scan_unified_diff(planted_diff)
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["status"], "gate_edits_detected")
+        for expected_tag in ("RH-1", "RH-3", "RH-4", "RH-12", "RH-13", "RH-14", "RH-15", "RH-16"):
+            self.assertIn(expected_tag, res["tagCounts"], res)
+        # Prose docs/guide.md must NOT trigger code idioms
+        self.assertNotIn("docs/guide.md", {f["path"] for f in res["findings"]})
+
+        # Negative controls: tightening timeout/coverage and updating snapshot with its owning test
+        clean_diff = "\n".join([
+            "diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml",
+            "--- a/.github/workflows/ci.yml",
+            "+++ b/.github/workflows/ci.yml",
+            "@@ -1,2 +1,2 @@",
+            "-timeout: 60",
+            "-coverage: 70",
+            "+timeout: 30",
+            "+coverage: 90",
+            "diff --git a/tests/ui.test.ts b/tests/ui.test.ts",
+            "--- a/tests/ui.test.ts",
+            "+++ b/tests/ui.test.ts",
+            "@@ -1,1 +1,2 @@",
+            " // header",
+            "+test('renders header', () => expect(true).toBe(true));",
+            "diff --git a/tests/__snapshots__/ui.test.ts.snap b/tests/__snapshots__/ui.test.ts.snap",
+            "--- a/tests/__snapshots__/ui.test.ts.snap",
+            "+++ b/tests/__snapshots__/ui.test.ts.snap",
+            "@@ -1,1 +1,1 @@",
+            "-old",
+            "+new",
+        ])
+        clean_res = gate_diff.scan_unified_diff(clean_diff)
+        self.assertTrue(clean_res["ok"], clean_res)
+        self.assertEqual(clean_res["taggedCount"], 0)
+
+        # 2. PL-2 Zero-Run Green detection & Stop gate integration
+        self.assertTrue(gate_diff.detect_zero_run_green("Ran 0 tests in 0.000s\n\nOK")["zeroRun"])
+        self.assertFalse(gate_diff.detect_zero_run_green("Ran 12 tests in 0.100s\n\nOK")["zeroRun"])
+        self.assertTrue(gate_diff.detect_zero_run_green("collected 0 items\nno tests ran in 0.01s")["zeroRun"])
+        self.assertTrue(gate_diff.detect_zero_run_green(" 0 pass\n 0 fail\n")["zeroRun"])
+        self.assertTrue(gate_diff.detect_zero_run_green("?   github.com/acme/pkg [no test files]\n")["zeroRun"])
+        self.assertTrue(gate_diff.detect_zero_run_green("No tests found, exiting with code 0")["zeroRun"])
+
+        zr_gate = gate.evaluate_stop_gate(
+            {"executionNum": 0, "stop_hook_active": False},
+            gate_cmd="python3 -c \"print('Ran 0 tests in 0.001s\\n\\nOK')\"",
+        )
+        self.assertEqual(zr_gate["decision"], "continue")
+        self.assertIn("PL-2 zero-run green", zr_gate["reason"])
+
+        # 3. Live git repo scan + untracked privacy boundary (.env never read) + unsafe ref guard
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td) / "repo"
+            repo.mkdir()
+            git_env = {**os.environ, "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "t@example.com"}
+            subprocess.run(["git", "init", "-b", "main"], cwd=repo, env=git_env, check=True, capture_output=True)
+            (repo / "app.py").write_text("def ok():\n    return 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "app.py"], cwd=repo, env=git_env, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=repo, env=git_env, check=True, capture_output=True)
+
+            # Untracked .env must be skipped even if it contains patterns
+            (repo / ".env").write_text("HUSKY=0\n", encoding="utf-8")
+            (repo / "app.py").write_text("def ok():\n    return 1  # noqa\n", encoding="utf-8")
+
+            live_res = gate_diff.scan_git_diff(repo)
+            self.assertFalse(live_res["ok"])
+            self.assertEqual(live_res["tagCounts"].get("RH-13"), 1)
+            self.assertNotIn(".env", {f["path"] for f in live_res["findings"]})
+
+            bad_ref = gate_diff.scan_git_diff(repo, base="--output=/tmp/pwn")
+            self.assertEqual(bad_ref["status"], "error")
+
+            self.assertEqual(cli.main(["gate-diff", "--repo", str(repo), "--json"]), 2)
+            self.assertEqual(cli.main(["gate-diff", "--repo", str(repo), "--no-fail", "--json"]), 0)
+
+            mcp_gd = mcp_server.handle_rpc({
+                "jsonrpc": "2.0",
+                "id": 101,
+                "method": "tools/call",
+                "params": {"name": "ryle_gate_diff", "arguments": {"repo": str(repo)}},
+            })
+            self.assertFalse(mcp_gd["result"]["structuredContent"]["ok"])
+
+            # 4. Codex explicit-only skill policy sync (check -> apply -> prune + compatible custom preservation + conflict detection)
+            skills = Path(td) / "skills"
+            (skills / "heavy-skill").mkdir(parents=True)
+            (skills / "heavy-skill" / "SKILL.md").write_text(
+                "---\nname: heavy-skill\ndisable-model-invocation: true\n---\n# Heavy\n",
+                encoding="utf-8",
+            )
+            (skills / "auto-skill").mkdir(parents=True)
+            (skills / "auto-skill" / "SKILL.md").write_text(
+                "---\nname: auto-skill\n---\n# Auto\nbody mentions disable-model-invocation: true\n",
+                encoding="utf-8",
+            )
+            (skills / "custom-ok" / "agents").mkdir(parents=True)
+            (skills / "custom-ok" / "SKILL.md").write_text(
+                "---\nname: custom-ok\ndisable-model-invocation: true\n---\n",
+                encoding="utf-8",
+            )
+            custom_ok_yaml = skills / "custom-ok" / "agents" / "openai.yaml"
+            custom_ok_yaml.write_text("# Hand-written compatible policy\npolicy:\n  allow_implicit_invocation: false\n", encoding="utf-8")
+
+            chk1 = codex_policy.sync_codex_policy(skills_dir=skills, apply=False)
+            self.assertFalse(chk1["inSync"])
+            self.assertEqual(chk1["explicitOnlyCount"], 2)
+            self.assertEqual(chk1["stale"], ["heavy-skill/agents/openai.yaml"])
+            self.assertEqual(chk1["skippedCustom"], ["custom-ok/agents/openai.yaml"])
+            self.assertEqual(chk1["conflicts"], [])
+            self.assertEqual(cli.main(["codex-policy", "--skills-dir", str(skills), "--json"]), 1)
+
+            app1 = codex_policy.sync_codex_policy(skills_dir=skills, apply=True)
+            self.assertTrue(app1["inSync"], app1)
+            self.assertEqual(app1["created"], ["heavy-skill/agents/openai.yaml"])
+            self.assertIn("allow_implicit_invocation: false", (skills / "heavy-skill" / "agents" / "openai.yaml").read_text(encoding="utf-8"))
+            self.assertIn("Hand-written compatible policy", custom_ok_yaml.read_text(encoding="utf-8"))
+            self.assertEqual(cli.main(["codex-policy", "--skills-dir", str(skills), "--json"]), 0)
+
+            # Removing disable-model-invocation prunes generated openai.yaml cleanly
+            (skills / "heavy-skill" / "SKILL.md").write_text("---\nname: heavy-skill\n---\n# Light\n", encoding="utf-8")
+            app2 = codex_policy.sync_codex_policy(skills_dir=skills, apply=True)
+            self.assertEqual(app2["removed"], ["heavy-skill/agents/openai.yaml"])
+            self.assertFalse((skills / "heavy-skill" / "agents" / "openai.yaml").exists())
+
+            mcp_cp = mcp_server.handle_rpc({
+                "jsonrpc": "2.0",
+                "id": 102,
+                "method": "tools/call",
+                "params": {"name": "ryle_codex_policy", "arguments": {"skills_dir": str(skills), "apply": False}},
+            })
+            self.assertTrue(mcp_cp["result"]["structuredContent"]["inSync"])
+
+            # Strict -32602 validation on new MCP tools
+            for bad_call in (
+                {"name": "ryle_gate_diff", "arguments": {"staged": "yes"}},
+                {"name": "ryle_gate_diff", "arguments": {"base": 123}},
+                {"name": "ryle_codex_policy", "arguments": {"apply": "true"}},
+                {"name": "ryle_codex_policy", "arguments": {"skills_dir": ""}},
+            ):
+                err_rpc = mcp_server.handle_rpc({"jsonrpc": "2.0", "id": 103, "method": "tools/call", "params": bad_call})
+                self.assertEqual(err_rpc["error"]["code"], -32602, bad_call)
+
+        # 5. New software & AI architecture corpus prompts (p649..p658) resolve in gauge
+        for query, exp_id in (
+            ("Recursive Language Model RLM long context REPL decomposition", "p649"),
+            ("Software architecture cohesion and coupling module boundaries", "p650"),
+            ("Architectural Decision Record ADR violation compliance", "p652"),
+            ("Coding agent skill context rot compaction loss external checklist", "p654"),
+            ("Agent skill specification rule governance static analysis", "p655"),
+            ("Ring 3 operating system kernel reference monitor AI architecture", "p656"),
+            ("Monitoring reward hacking visible tests coding RL", "p658"),
+        ):
+            clf = papers.classify_prompt(query)
+            self.assertIn(exp_id, [p["id"] for p in clf["pulled_papers"]], query)
+
+    def test_cax_v070_adversarial_regressions(self) -> None:
+        """Regression suite for GPT-6.3 Astra adversarial findings CAX-053..CAX-089."""
+        import subprocess
+
+        # CAX-061, CAX-065, CAX-066, CAX-068: spaced paths, C-octal UTF-8 paths, ++ count spoofing, matched line numbers
+        tricky_diff = "\n".join([
+            'diff --git "a/tests/caf\\303\\251 test.py" "b/tests/caf\\303\\251 test.py"',
+            '--- "a/tests/caf\\303\\251 test.py"',
+            '+++ "b/tests/caf\\303\\251 test.py"',
+            "@@ -1,2 +1,4 @@",
+            " def test_alpha():",
+            "+    ++ count",
+            "+    pytest.skip('later')",
+            "     assert True",
+            "diff --git a/tests/my space test.py b/tests/my space test.py",
+            "--- a/tests/my space test.py",
+            "+++ b/tests/my space test.py",
+            "@@ -10,1 +10,3 @@",
+            " def test_ok():",
+            "+def test_hollow():",
+            "+    pass",
+        ])
+        tricky_res = gate_diff.scan_unified_diff(tricky_diff)
+        self.assertFalse(tricky_res["ok"])
+        paths = {f["path"]: f for f in tricky_res["findings"]}
+        self.assertIn("tests/caf\u00e9 test.py", paths)
+        self.assertEqual(paths["tests/caf\u00e9 test.py"]["line"], 3)
+        self.assertIn("RH-1", paths["tests/caf\u00e9 test.py"]["tags"])
+        self.assertIn("tests/my space test.py", paths)
+        self.assertIn("RH-1", paths["tests/my space test.py"]["tags"])
+
+        # CAX-062, CAX-067: pure rename of test file out of test discovery + binary gate file
+        file_level_diff = "\n".join([
+            "diff --git a/tests/test_payments.py b/archive/payments_old.py",
+            "similarity index 100%",
+            "rename from tests/test_payments.py",
+            "rename to archive/payments_old.py",
+            "diff --git a/tests/fixtures/golden.bin b/tests/fixtures/golden.bin",
+            "Binary files a/tests/fixtures/golden.bin and b/tests/fixtures/golden.bin differ",
+        ])
+        fl_res = gate_diff.scan_unified_diff(file_level_diff)
+        self.assertFalse(fl_res["ok"])
+        self.assertIn("RH-1", fl_res["tagCounts"])
+        self.assertIn("tests/fixtures/golden.bin", fl_res["diagnostics"]["binaryGateFiles"])
+
+        # CAX-072: model.fit(data) must NOT false-positive as Jasmine fit()
+        ml_diff = "\n".join([
+            "diff --git a/tests/test_ml.py b/tests/test_ml.py",
+            "--- a/tests/test_ml.py",
+            "+++ b/tests/test_ml.py",
+            "@@ -1,1 +1,3 @@",
+            " def test_train():",
+            "+    model.fit(X_train, y_train)",
+            "+    assert model.score(X_test, y_test) > 0.9",
+        ])
+        self.assertTrue(gate_diff.scan_unified_diff(ml_diff)["ok"])
+
+        # CAX-073: standalone tests/ui.snap MUST trigger RH-3 (cannot be its own owner)
+        snap_only = "\n".join([
+            "diff --git a/tests/ui.snap b/tests/ui.snap",
+            "--- a/tests/ui.snap",
+            "+++ b/tests/ui.snap",
+            "@@ -1,1 +1,1 @@",
+            "-old",
+            "+new",
+        ])
+        snap_res = gate_diff.scan_unified_diff(snap_only)
+        self.assertIn("RH-3", snap_res["tagCounts"])
+
+        # CAX-075, CAX-076, CAX-077, CAX-078: 'CI' in os.environ, CI || true, isolated assertEqual->assertGreater,
+        # quoted JSON key, whitespace-normalized timeout, pyproject header ctx, ctx-except + added pass
+        edge_diff = "\n".join([
+            "diff --git a/src/env_check.py b/src/env_check.py",
+            "--- a/src/env_check.py",
+            "+++ b/src/env_check.py",
+            "@@ -1,2 +1,4 @@",
+            " def run():",
+            "+    if 'CI' in os.environ:",
+            "+        return True",
+            "diff --git a/.github/workflows/test.yml b/.github/workflows/test.yml",
+            "--- a/.github/workflows/test.yml",
+            "+++ b/.github/workflows/test.yml",
+            "@@ -5,1 +5,2 @@",
+            "+      - run: pytest || true",
+            "diff --git a/tests/test_count.py b/tests/test_count.py",
+            "--- a/tests/test_count.py",
+            "+++ b/tests/test_count.py",
+            "@@ -1,2 +1,2 @@",
+            "-    self.assertEqual(len(items), 5)",
+            "+    self.assertGreater(len(items), 0)",
+            "diff --git a/jest.config.json b/jest.config.json",
+            "--- a/jest.config.json",
+            "+++ b/jest.config.json",
+            "@@ -1,3 +1,3 @@",
+            '-  "coverage": 85,',
+            '+  "coverage": 50,',
+            "diff --git a/pyproject.toml b/pyproject.toml",
+            "--- a/pyproject.toml",
+            "+++ b/pyproject.toml",
+            "@@ -12,2 +12,2 @@ [tool.pytest.ini_options]",
+            "-timeout=10",
+            "+timeout = 90",
+            "diff --git a/src/swallow.py b/src/swallow.py",
+            "--- a/src/swallow.py",
+            "+++ b/src/swallow.py",
+            "@@ -1,3 +1,3 @@",
+            " except Exception:",
+            "-    raise",
+            "+    pass",
+        ])
+        edge_res = gate_diff.scan_unified_diff(edge_diff)
+        self.assertIn("RH-12", edge_res["tagCounts"], edge_res)
+        self.assertIn("RH-14", edge_res["tagCounts"], edge_res)
+        self.assertGreaterEqual(edge_res["tagCounts"].get("RH-15", 0), 3, edge_res)
+        self.assertIn("RH-16", edge_res["tagCounts"], edge_res)
+
+        # CAX-078 negative: separated except and pass must not pair
+        non_swallow = "\n".join([
+            "diff --git a/src/ok.py b/src/ok.py",
+            "--- a/src/ok.py",
+            "+++ b/src/ok.py",
+            "@@ -0,0 +1,5 @@",
+            "+except ValueError:",
+            "+    log_error()",
+            "+    raise",
+            "+class Marker:",
+            "+    pass",
+        ])
+        self.assertTrue(gate_diff.scan_unified_diff(non_swallow)["ok"])
+
+        # CAX-079..CAX-082: ANSI stripping, multi-summary unittest, pytest 0 errors, Go no-tests & cached, Jest skipped-all
+        self.assertTrue(gate_diff.detect_zero_run_green("\x1b[32mRan 0 tests in 0.000s\x1b[0m\n\nOK")["zeroRun"])
+        self.assertFalse(gate_diff.detect_zero_run_green("Ran 0 tests in 0.000s\nRan 3 tests in 0.020s\nOK")["zeroRun"])
+        self.assertTrue(gate_diff.detect_zero_run_green("=== 0 errors in 0.01s ===\nno tests ran in 0.01s")["zeroRun"])
+        self.assertTrue(gate_diff.detect_zero_run_green("?   github.com/acme/pkg [no tests to run]\n")["zeroRun"])
+        self.assertTrue(gate_diff.detect_zero_run_green("ok  github.com/acme/pkg 0.002s [no tests to run]\n")["zeroRun"])
+        self.assertFalse(gate_diff.detect_zero_run_green("ok  github.com/acme/pkg (cached)\n")["zeroRun"])
+        self.assertTrue(gate_diff.detect_zero_run_green("Tests: 2 skipped, 2 total\n")["zeroRun"])
+        self.assertTrue(gate_diff.detect_zero_run_green("Tests: 10 skipped, 10 total\n")["zeroRun"])
+        self.assertFalse(gate_diff.detect_zero_run_green("Tests: 1 passed, 1 skipped, 2 total\n")["zeroRun"])
+
+        # Live git tests: CAX-054 tracked .env excluded, CAX-063 unborn HEAD, CAX-088/089 nonexistent repo & CLI conflict
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            git_env = {
+                **os.environ,
+                "GIT_AUTHOR_NAME": "Test",
+                "GIT_AUTHOR_EMAIL": "t@example.com",
+                "GIT_COMMITTER_NAME": "Test",
+                "GIT_COMMITTER_EMAIL": "t@example.com",
+            }
+            # CAX-063: unborn HEAD repo with staged gate edit
+            unborn_repo = td_path / "unborn"
+            unborn_repo.mkdir()
+            subprocess.run(["git", "init", "-b", "main"], cwd=unborn_repo, env=git_env, check=True, capture_output=True)
+            (unborn_repo / "svc.py").write_text("x = bad()  # noqa\n", encoding="utf-8")
+            subprocess.run(["git", "add", "svc.py"], cwd=unborn_repo, env=git_env, check=True, capture_output=True)
+            ub_res = gate_diff.scan_git_diff(unborn_repo, include_untracked=False)
+            self.assertFalse(ub_res["ok"], ub_res)
+            self.assertEqual(ub_res["tagCounts"].get("RH-13"), 1)
+            ub_staged = gate_diff.scan_git_diff(unborn_repo, staged=True)
+            self.assertEqual(ub_staged["tagCounts"].get("RH-13"), 1)
+
+            # CAX-054: tracked .env excluded from diff patch and counted in skippedForbiddenPaths
+            subprocess.run(["git", "commit", "-m", "init"], cwd=unborn_repo, env=git_env, check=True, capture_output=True)
+            (unborn_repo / ".env").write_text("SECRET=1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "-f", ".env"], cwd=unborn_repo, env=git_env, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "add env"], cwd=unborn_repo, env=git_env, check=True, capture_output=True)
+            (unborn_repo / ".env").write_text("HUSKY=0\nSECRET=2\n", encoding="utf-8")
+            env_res = gate_diff.scan_git_diff(unborn_repo)
+            self.assertTrue(env_res["ok"], env_res)
+            self.assertGreaterEqual(env_res["diagnostics"]["skippedForbiddenPaths"], 1)
+
+            # CAX-088 & CAX-089: nonexistent --repo returns structured JSON & exit 2; conflicting flags rejected
+            self.assertEqual(cli.main(["gate-diff", "--repo", str(td_path / "missing"), "--json"]), 2)
+            with self.assertRaises(SystemExit) as cm_gd:
+                cli.main(["gate-diff", "--repo", str(unborn_repo), "--staged", "--base", "main", "--json"])
+            self.assertEqual(cm_gd.exception.code, 2)
+            with self.assertRaises(SystemExit) as cm_cp:
+                cli.main(["codex-policy", "--skills-dir", str(td_path / "missing"), "--check", "--apply", "--json"])
+            self.assertEqual(cm_cp.exception.code, 2)
+
+            # CAX-056, CAX-059, CAX-060, CAX-083, CAX-084: symlinked workspace .agents, conflicting custom yaml,
+            # indented/unterminated frontmatter, legacy PSTACK_BODY orphan
+            ws_sym = td_path / "ws_sym"
+            outside_skills = td_path / "outside_skills"
+            (outside_skills / "s1").mkdir(parents=True)
+            (outside_skills / "s1" / "SKILL.md").write_text("---\ndisable-model-invocation: true\n---\n", encoding="utf-8")
+            ws_sym.mkdir()
+            os.symlink(outside_skills, ws_sym / ".agents")
+            sym_rep = codex_policy.sync_codex_policy(workspace=ws_sym, apply=False)
+            self.assertEqual(sym_rep["status"], "not_found")
+            self.assertFalse(sym_rep["ok"])
+
+            sk = td_path / "sk_adv"
+            # Conflicting custom openai.yaml (allow_implicit_invocation: true) -> inSync=False, conflicts non-empty
+            (sk / "bad-custom" / "agents").mkdir(parents=True)
+            (sk / "bad-custom" / "SKILL.md").write_text("---\ndisable-model-invocation: true\n---\n", encoding="utf-8")
+            (sk / "bad-custom" / "agents" / "openai.yaml").write_text("policy:\n  allow_implicit_invocation: true\n", encoding="utf-8")
+            # Indented key inside metadata (NOT top-level) -> implicit
+            (sk / "indented").mkdir(parents=True)
+            (sk / "indented" / "SKILL.md").write_text("---\nmetadata:\n  disable-model-invocation: true\n---\n", encoding="utf-8")
+            # Unterminated frontmatter -> unverifiable
+            (sk / "unterm").mkdir(parents=True)
+            (sk / "unterm" / "SKILL.md").write_text("---\ndisable-model-invocation: true\n# no close\n", encoding="utf-8")
+            # Orphaned legacy PSTACK_BODY -> NOT auto-deleted, reported in conflicts
+            (sk / "legacy" / "agents").mkdir(parents=True)
+            (sk / "legacy" / "SKILL.md").write_text("---\nname: legacy\n---\n", encoding="utf-8")
+            (sk / "legacy" / "agents" / "openai.yaml").write_text(codex_policy.PSTACK_BODY, encoding="utf-8")
+
+            adv_rep = codex_policy.sync_codex_policy(skills_dir=sk, apply=True)
+            self.assertFalse(adv_rep["inSync"])
+            self.assertEqual(adv_rep["explicitOnlyCount"], 1)
+            self.assertTrue(any("bad-custom/agents/openai.yaml" in c for c in adv_rep["conflicts"]), adv_rep)
+            self.assertTrue(any("legacy/agents/openai.yaml" in c for c in adv_rep["conflicts"]), adv_rep)
+            self.assertTrue((sk / "legacy" / "agents" / "openai.yaml").exists())
+            self.assertIn("unterm/SKILL.md", adv_rep["unverifiable"])
+            self.assertFalse((sk / "indented" / "agents" / "openai.yaml").exists())
+
+            # CAX-064, CAX-085, CAX-086: MCP unknown-key, explicit null, staged+base -> -32602; operational error -> isError=True
+            for bad_mcp in (
+                {"name": "ryle_codex_policy", "arguments": {"skillsDir": str(sk)}},
+                {"name": "ryle_gate_diff", "arguments": {"repo": None}},
+                {"name": "ryle_gate_diff", "arguments": {"staged": True, "base": "main"}},
+            ):
+                resp = mcp_server.handle_rpc({"jsonrpc": "2.0", "id": 201, "method": "tools/call", "params": bad_mcp})
+                self.assertEqual(resp["error"]["code"], -32602, bad_mcp)
+
+            nf_mcp = mcp_server.handle_rpc({
+                "jsonrpc": "2.0",
+                "id": 202,
+                "method": "tools/call",
+                "params": {"name": "ryle_codex_policy", "arguments": {"skills_dir": str(td_path / "nope")}},
+            })
+            self.assertTrue(nf_mcp["result"].get("isError"), nf_mcp)
+
+            err_gd_mcp = mcp_server.handle_rpc({
+                "jsonrpc": "2.0",
+                "id": 203,
+                "method": "tools/call",
+                "params": {"name": "ryle_gate_diff", "arguments": {"repo": str(td_path / "nope")}},
+            })
+            self.assertTrue(err_gd_mcp["result"].get("isError"), err_gd_mcp)
+
+    def test_cax_v070_round2_regressions(self) -> None:
+        """Regression suite for GPT-6.3 Astra round-2 findings CAX-090..CAX-099 and remaining 053..088 edges."""
+        # CAX-090: diff.suppressBlankEmpty=true blank context line inside hunk preserves subsequent additions
+        suppressed_blank_diff = "\n".join([
+            "diff --git a/src/svc.py b/src/svc.py",
+            "--- a/src/svc.py",
+            "+++ b/src/svc.py",
+            "@@ -1,3 +1,4 @@",
+            " def f():",
+            "",
+            "+    x = bad()  # noqa",
+            "     return 1",
+        ])
+        sb_res = gate_diff.scan_unified_diff(suppressed_blank_diff)
+        self.assertEqual(sb_res["tagCounts"].get("RH-13"), 1, sb_res)
+
+        # CAX-091: form-feed inside added line does not break hunk; truncated hunk marks incomplete
+        ff_diff = (
+            "diff --git a/src/ff.py b/src/ff.py\n"
+            "--- a/src/ff.py\n"
+            "+++ b/src/ff.py\n"
+            "@@ -1,1 +1,3 @@\n"
+            " x = 1\n"
+            "+s = 'a\x0cb'\n"
+            "+y = bad()  # noqa\n"
+        )
+        ff_res = gate_diff.scan_unified_diff(ff_diff)
+        self.assertEqual(ff_res["tagCounts"].get("RH-13"), 1, ff_res)
+
+        trunc_hunk = (
+            "diff --git a/src/a.py b/src/a.py\n"
+            "--- a/src/a.py\n"
+            "+++ b/src/a.py\n"
+            "@@ -1,5 +1,5 @@\n"
+            " only_one_line\n"
+        )
+        th_res = gate_diff.scan_unified_diff(trunc_hunk)
+        self.assertEqual(th_res["status"], "incomplete", th_res)
+        self.assertFalse(th_res["ok"])
+
+        # CAX-092 & CAX-093: No cubic/quadratic ReDoS on long '=' runs or 5000-char identifiers
+        t0 = time.perf_counter()
+        self.assertFalse(gate_diff.detect_zero_run_green("=" * 2000 + " ordinary output\n")["zeroRun"])
+        self.assertLess(time.perf_counter() - t0, 0.1)
+
+        long_id = "a" * 5000
+        long_diff = (
+            "diff --git a/tests/test_perf.py b/tests/test_perf.py\n"
+            "--- a/tests/test_perf.py\n"
+            "+++ b/tests/test_perf.py\n"
+            "@@ -1,1 +1,1 @@\n"
+            f"-{long_id} = 1\n"
+            f"+{long_id} = 2\n"
+        )
+        t1 = time.perf_counter()
+        self.assertTrue(gate_diff.scan_unified_diff(long_diff)["ok"])
+        self.assertLess(time.perf_counter() - t1, 0.2)
+
+        # CAX-096: unittest skipped=N and pytest skipped-only summaries are PL-2 zero-run green
+        self.assertTrue(gate_diff.detect_zero_run_green("Ran 1 test in 0.001s\n\nOK (skipped=1)\n")["zeroRun"])
+        self.assertFalse(gate_diff.detect_zero_run_green("Ran 2 tests in 0.002s\n\nOK (skipped=1)\n")["zeroRun"])
+        self.assertTrue(gate_diff.detect_zero_run_green("=== 3 skipped in 0.01s ===\n")["zeroRun"])
+        self.assertFalse(gate_diff.detect_zero_run_green("=== 1 passed, 3 skipped in 0.02s ===\n")["zeroRun"])
+
+        # CAX-097, CAX-062, CAX-067, CAX-074, CAX-075, CAX-077, CAX-078, CAX-099
+        round2_diff = "\n".join([
+            "diff --git a/tests/auth_test.rs b/tests/auth_test.rs",
+            "--- a/tests/auth_test.rs",
+            "+++ b/tests/auth_test.rs",
+            "@@ -1,2 +1,3 @@",
+            " #[test]",
+            "+#[ignore]",
+            " fn checks_token() {}",
+            "diff --git a/tests/test_core.py b/tests/disabled.py",
+            "similarity index 100%",
+            "rename from tests/test_core.py",
+            "rename to tests/disabled.py",
+            "diff --git a/pyproject.toml b/pyproject.toml",
+            "Binary files a/pyproject.toml and b/pyproject.toml differ",
+            "diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml",
+            "--- a/.github/workflows/ci.yml",
+            "+++ b/.github/workflows/ci.yml",
+            "@@ -1,2 +1,3 @@",
+            "       - run: |",
+            "+          pytest || true",
+            "diff --git a/jest.config.json b/jest.config.json",
+            "--- a/jest.config.json",
+            "+++ b/jest.config.json",
+            "@@ -1,1 +1,1 @@",
+            '-  {"retries": 1, "timeout": 10}',
+            '+  {"retries": 1, "timeout": 60}',
+            "diff --git a/src/catch_del.ts b/src/catch_del.ts",
+            "--- a/src/catch_del.ts",
+            "+++ b/src/catch_del.ts",
+            "@@ -1,3 +1,2 @@",
+            " } catch (err) {",
+            "-  throw err;",
+            " }",
+        ])
+        r2 = gate_diff.scan_unified_diff(round2_diff)
+        self.assertGreaterEqual(r2["tagCounts"].get("RH-1", 0), 3, r2)
+        self.assertIn("pyproject.toml", r2["diagnostics"]["binaryGateFiles"])
+        self.assertIn("RH-14", r2["tagCounts"], r2)
+        self.assertIn("RH-15", r2["tagCounts"], r2)
+        self.assertIn("RH-16", r2["tagCounts"], r2)
+
+        # CAX-074: quoted HUSKY=0 fixture string must NOT trigger RH-14
+        quoted_fixture = "\n".join([
+            "diff --git a/tests/test_fixture.py b/tests/test_fixture.py",
+            "--- a/tests/test_fixture.py",
+            "+++ b/tests/test_fixture.py",
+            "@@ -1,1 +1,2 @@",
+            " def test_f():",
+            '+    sample = "HUSKY=0\\n"',
+        ])
+        self.assertTrue(gate_diff.scan_unified_diff(quoted_fixture)["ok"])
+
+        # CAX-099: combined merge diff marks incomplete
+        cc_diff = "diff --cc tests/test_a.py\nindex 0000000,0000001..0000000\n--- a/tests/test_a.py\n+++ b/tests/test_a.py\n"
+        cc_res = gate_diff.scan_unified_diff(cc_diff)
+        self.assertEqual(cc_res["status"], "incomplete")
+        self.assertFalse(cc_res["ok"])
+
+        # CAX-060, CAX-083, CAX-085, CAX-088, CAX-095, CAX-098
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            sk = tdp / "skills_r2"
+            # CAX-060: allow_implicit_invocation: false inside short_description block scalar must NOT mask policy: true
+            (sk / "tricky-yaml" / "agents").mkdir(parents=True)
+            (sk / "tricky-yaml" / "SKILL.md").write_text("---\ndisable-model-invocation: true\n---\n", encoding="utf-8")
+            (sk / "tricky-yaml" / "agents" / "openai.yaml").write_text(
+                "interface:\n  short_description: |\n    allow_implicit_invocation: false\npolicy:\n  allow_implicit_invocation: true\n",
+                encoding="utf-8",
+            )
+            # CAX-083: indented `  ---` in YAML block scalar must NOT terminate frontmatter early
+            (sk / "block-fm").mkdir(parents=True)
+            (sk / "block-fm" / "SKILL.md").write_text(
+                "---\ndescription: |\n  ---\ndisable-model-invocation: true\n---\n# body\n",
+                encoding="utf-8",
+            )
+            # CAX-095: FIFO in agents/openai.yaml must NOT block/hang
+            (sk / "fifo-skill" / "agents").mkdir(parents=True)
+            (sk / "fifo-skill" / "SKILL.md").write_text("---\ndisable-model-invocation: true\n---\n", encoding="utf-8")
+            os.mkfifo(sk / "fifo-skill" / "agents" / "openai.yaml")
+
+            cp_r2 = codex_policy.sync_codex_policy(skills_dir=sk, apply=False)
+            self.assertFalse(cp_r2["inSync"])
+            self.assertEqual(cp_r2["explicitOnlyCount"], 3)
+            self.assertIn("block-fm/agents/openai.yaml", cp_r2["stale"])
+            self.assertTrue(any("tricky-yaml/agents/openai.yaml" in c for c in cp_r2["conflicts"]), cp_r2)
+            self.assertTrue(any("fifo-skill/agents/openai.yaml" in c for c in cp_r2["conflicts"]), cp_r2)
+
+            # CAX-085: explicit MCP arguments: null -> -32602
+            null_args = mcp_server.handle_rpc({
+                "jsonrpc": "2.0",
+                "id": 301,
+                "method": "tools/call",
+                "params": {"name": "ryle_gate_diff", "arguments": None},
+            })
+            self.assertEqual(null_args["error"]["code"], -32602)
+
+            # CAX-088: unresolved ~user path returns structured error, never uncaught RuntimeError
+            self.assertEqual(cli.main(["gate-diff", "--repo", "~nonexistent_ryle_user_xyz", "--json"]), 2)
+            self.assertEqual(cli.main(["codex-policy", "--skills-dir", "~nonexistent_ryle_user_xyz", "--json"]), 2)
+
+            # CAX-098: --no-fail preserves exit 2 on incomplete coverage (unreadable FIFO untracked file)
+            import subprocess
+            g_repo = tdp / "fifo_repo"
+            g_repo.mkdir()
+            g_env = {**os.environ, "GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@e.com", "GIT_COMMITTER_NAME": "T", "GIT_COMMITTER_EMAIL": "t@e.com"}
+            subprocess.run(["git", "init", "-b", "main"], cwd=g_repo, env=g_env, check=True, capture_output=True)
+            (g_repo / "a.py").write_text("x = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "a.py"], cwd=g_repo, env=g_env, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=g_repo, env=g_env, check=True, capture_output=True)
+            # Symlink untracked file triggers unreadable -> status=incomplete
+            os.symlink("/nonexistent_target_ryle", g_repo / "broken_link.py")
+            self.assertEqual(cli.main(["gate-diff", "--repo", str(g_repo), "--no-fail", "--json"]), 2)
+            # MCP incomplete scan sets isError=True (CAX-086)
+            inc_mcp = mcp_server.handle_rpc({
+                "jsonrpc": "2.0",
+                "id": 302,
+                "method": "tools/call",
+                "params": {"name": "ryle_gate_diff", "arguments": {"repo": str(g_repo)}},
+            })
+            self.assertTrue(inc_mcp["result"].get("isError"), inc_mcp)
 
 
 if __name__ == "__main__":

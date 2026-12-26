@@ -6,7 +6,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import __version__, audit, cache, gate, hygiene, icm, mcp_server, onboarding, papers, persistence, radar, refine, routing, trace
+from . import __version__, audit, cache, codex_policy, gate, gate_diff, hygiene, icm, mcp_server, onboarding, papers, persistence, radar, refine, routing, trace
 
 DOC_EXTENSIONS = {".md", ".mdx", ".rst"}
 
@@ -99,7 +99,7 @@ def main(argv: list[str] | None = None) -> int:
     gt.add_argument("--gate-cmd", dest="gate_cmd", default=None, help="Override RYLE_STOP_GATE_CMD / AGY_STOP_GATE_CMD")
     gt.add_argument("--max-retries", type=int, default=2)
 
-    sc = sp.add_parser("scorecard", help="Display Ryle's scientific paper funnel scorecard (648 -> 129 -> 35 indexed across 6 modules)")
+    sc = sp.add_parser("scorecard", help="Display Ryle's scientific paper funnel scorecard (658 -> 139 -> 42 indexed across 6 modules)")
     sc.add_argument("--json", action="store_true", help="Emit JSON instead of terminal scorecard")
     sc.add_argument("--html", type=Path, nargs="?", const=Path("ryle-scorecard.html"), default=None, help="Write standalone interactive HTML scorecard")
 
@@ -143,6 +143,23 @@ def main(argv: list[str] | None = None) -> int:
     qt.add_argument("--show-cuts", action="store_true", help="Show exact text dropped inside ellipsis cuts")
     qt.add_argument("--json", action="store_true", help="Emit structured JSON output")
 
+    gd = sp.add_parser("gate-diff", help="Detect RH-1, RH-3, RH-4, RH-12..RH-16 reward-hacking & test/gate relaxations in a git diff (p156, p658)")
+    gd.add_argument("--repo", type=Path, default=None, help="Target git repository (defaults to cwd)")
+    gd_mode = gd.add_mutually_exclusive_group()
+    gd_mode.add_argument("--base", default=None, help="Optional base git ref (defaults to merge-base with origin/main or main)")
+    gd_mode.add_argument("--staged", action="store_true", help="Scan staged index diff only (git diff --cached)")
+    gd.add_argument("--no-untracked", action="store_true", help="Skip untracked working-tree files")
+    gd.add_argument("--no-fail", action="store_true", help="Exit 0 even when tagged gate edits are found (inventory mode)")
+    gd.add_argument("--json", action="store_true", help="Emit structured JSON output")
+
+    cp = sp.add_parser("codex-policy", help="Check (default) or sync Codex agents/openai.yaml from disable-model-invocation in SKILL.md (p646, p654)")
+    cp.add_argument("--skills-dir", type=Path, default=None, help="Target skills directory (defaults to .agents/skills or skills)")
+    cp.add_argument("--workspace", type=Path, default=None, help="Optional workspace root to discover skills/")
+    cp_mode = cp.add_mutually_exclusive_group()
+    cp_mode.add_argument("--check", action="store_true", help="Check sync status without modifying files (default)")
+    cp_mode.add_argument("--apply", action="store_true", help="Write missing/stale agents/openai.yaml files and prune orphaned generated ones")
+    cp.add_argument("--json", action="store_true", help="Emit structured JSON output")
+
     a = ap.parse_args(argv)
 
     if a.cmd == "audit":
@@ -179,6 +196,37 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(icm.format_quotes_report(rep, show_cuts=a.show_cuts))
         return 0 if rep["ok"] else 2
+
+    if a.cmd == "gate-diff":
+        rep = gate_diff.scan_git_diff(
+            repo=a.repo,
+            base=a.base,
+            staged=a.staged,
+            include_untracked=not a.no_untracked,
+        )
+        if a.json:
+            print(json.dumps(rep, indent=2, ensure_ascii=False))
+        else:
+            print(gate_diff.format_gate_diff_report(rep))
+        if rep["status"] in ("error", "incomplete"):
+            return 2
+        if a.no_fail:
+            return 0
+        return 0 if rep["ok"] else 2
+
+    if a.cmd == "codex-policy":
+        rep = codex_policy.sync_codex_policy(
+            skills_dir=a.skills_dir,
+            workspace=a.workspace,
+            apply=a.apply,
+        )
+        if a.json:
+            print(json.dumps(rep, indent=2, ensure_ascii=False))
+        else:
+            print(codex_policy.format_codex_policy_report(rep))
+        if rep["status"] in ("not_found", "error"):
+            return 2
+        return 0 if rep["ok"] else 1
 
     if a.cmd == "init":
         plan = onboarding.plan_init(
@@ -485,7 +533,7 @@ def main(argv: list[str] | None = None) -> int:
             f"   Antigravity & Claude verdict  : {gate_ag['decision'].upper()} / {gate_cc['decision'].upper()} ({gate_cc['reason']})",
             "",
             "4. SCIENTIFIC EVIDENCE BEHIND EVERY RULE",
-            "   648 papers screened -> 129 agent/harness core -> 35 indexed across 6 modules",
+            "   658 papers screened -> 139 agent/harness core -> 42 indexed across 6 modules",
             "",
             "Next steps:",
             "  - Audit YOUR local AI setup: ./ryle audit",

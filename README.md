@@ -19,7 +19,7 @@
 
 Ryle is a standalone, zero-dependency Python runtime harness for AI agents (**Claude Code**, **Antigravity**, **Codex**, **n8n**, and custom local or cloud agent loops). Named after philosopher Gilbert Ryle: do not trust the ghost in the machine; inspect and verify observable behavior in deterministic code.
 
-Every rule and mechanism in Ryle is **backed by scientific papers and checked by code**, synthesized from an indexed corpus of **648+ scientific papers** (peer-reviewed and arXiv preprints, with 35 core papers directly indexed in `configs/papers-index.json`) and verified live by Python and browser-parity test suites.
+Every rule and mechanism in Ryle is **backed by scientific papers and checked by code**, synthesized from an indexed corpus of **658+ scientific papers** (peer-reviewed and arXiv preprints, with 42 core papers directly indexed in `configs/papers-index.json`) and verified live by Python and browser-parity test suites.
 
 ## 30-Second Onboarding (Terminal, Claude Code, or Antigravity)
 
@@ -42,7 +42,11 @@ cd ryle
 ./ryle budget
 ./ryle quotes path/to/bundle_or_draft.md --sources path/to/raw_sources
 
-# 5. Run live Python unit + Node browser-parity test suites
+# 5. Catch reward-hacking test/threshold relaxations in git diffs (RH-1, RH-3, RH-4, RH-12..RH-16) & sync Codex explicit-only skills
+./ryle gate-diff
+./ryle codex-policy --check
+
+# 6. Run live Python unit + Node browser-parity test suites
 ./ryle doctor --run-tests
 ```
 
@@ -86,7 +90,9 @@ Models change every few weeks, and system prompts alone fail under prompt inject
   |  5. gate.py     -> Bounded Stop hook (shell=False)           |
   |  6. cache.py    -> 0o600 SQLite + wire-prefix KV-cache guard |
   |  7. refine.py   -> Local-first lessons + external rollback   |
-  |  8. icm.py      -> 5-layer context budget + quote verifier   |
+  |  8. icm.py          -> 5-layer context budget + quote gate  |
+  |  9. gate_diff.py    -> RH-1/3/4/12..16 diff & PL-2 zero-run |
+  | 10. codex_policy.py -> Explicit-only skill policy syncer    |
   +--------------------------------------------------------------+
         |                                     |
         v                                     v
@@ -99,7 +105,7 @@ Models change every few weeks, and system prompts alone fail under prompt inject
 ## Backed by Scientific Papers, Checked by Code
 
 <p align="left">
-  <img alt="Ryle Research Screening Funnel: 612 scientific papers screened -> 89 agent & harness core -> 21 high-priority -> 4 mapped to 3 code modules" src="./brand/ryle-research-funnel.jpg" width="100%">
+  <img alt="Ryle Research Screening Funnel: 658 scientific papers screened -> 139 agent & harness core -> 42 indexed -> mapped to Ryle runtime modules" src="./brand/ryle-research-funnel.jpg" width="100%">
 </p>
 
 | Module | What It Enforces | Scientific Paper Basis |
@@ -114,12 +120,15 @@ Models change every few weeks, and system prompts alone fail under prompt inject
 | `src/ryle/persistence.py` | Zero-config audit of third-party macOS `launchd` jobs (`SCHEDULES.md`, `Launch Daemons.md`, or `manifest.json` with prefix & short-slug resolution) separating running, superseded, failing, and unconfigured states honestly | Persistence Governance (`p589`) |
 | `src/ryle/radar.py` | Hygiene-gated daily radar across **arXiv**, **EUR-Lex (EU AI Act)**, **Gesetze im Internet (UWG sec. 7)**, **Europe PMC**, **openFDA**, **CISA KEV**, **EBA / DORA**, **Hacker News**, and official `llms.txt` docs at 07:00 UTC (`$0` LLM spend) | CaMeL (`arXiv:2503.18813`), Harness Contract (`p567`) |
 | `src/ryle/cache.py` | Hardened `0o600` SQLite cache (pre-write secret/PII/taint block, LRU cap, WAL truncate), canonical `tools+system` wire-prefix fingerprint, sticky-family guard, and separate JSONL token receipts | Multi-model KV prompt caching + deterministic memoization |
+| `src/ryle/icm.py` | 5-layer progressive context budget auditor (`L0..L4`, monolith skill detector) and zero-token verbatim quote & negation-drop verifier | ICM (`p646`), LongMemEval (`p648`), Context Rot (`p654`) |
+| `src/ryle/gate_diff.py` | Deterministic reward-hacking git-diff auditor (`RH-1, RH-3, RH-4, RH-12..RH-16`, privacy-filtered tracked/untracked scan) and `PL-2` zero-run green Stop-gate detector | Verifier Wall (`p156`), Reward Hacking in Coding RL (`p658`), AaOS Ring 3 (`p656`) |
+| `src/ryle/codex_policy.py` | Cross-harness explicit-only skill syncer (`disable-model-invocation: true` in `SKILL.md` -> `agents/openai.yaml` with `O_NOFOLLOW` atomic writes and custom-policy conflict detection) | Context Rot (`p654`), Specification Modeling of Agent Skills (`p655`) |
 
 ---
 
 ## Interactive MCP App (Claude Code, Claude Desktop & Antigravity)
 
-Ryle ships a zero-dependency **MCP Apps (SEP-1865)** server (`./ryle mcp`) exposing `ryle_audit_system`, `ryle_init_hooks`, `ryle_scorecard`, and `ryle_classify_prompt` (`ui://ryle/scorecard.html`):
+Ryle ships a zero-dependency **MCP Apps (SEP-1865)** server (`./ryle mcp`) exposing `ryle_audit_system`, `ryle_init_hooks`, `ryle_scorecard`, `ryle_classify_prompt`, `ryle_context_budget`, `ryle_verify_quotes`, `ryle_gate_diff`, and `ryle_codex_policy` (`ui://ryle/scorecard.html`):
 
 ```bash
 # Auto-discovered inside this repo via .mcp.json, or register globally with an absolute path:

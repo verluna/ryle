@@ -1,18 +1,18 @@
 {
   "schema_version": "1.1",
-  "generated_at": "2026-12-25",
+  "generated_at": "2026-12-26",
   "summary": {
-    "screened": 648,
-    "agent_harness_core": 129,
-    "agent_harness_core_pct": 19.9,
-    "high_priority": 35,
+    "screened": 658,
+    "agent_harness_core": 139,
+    "agent_harness_core_pct": 21.1,
+    "high_priority": 42,
     "quarantined_on_scan": 2,
-    "mapped_papers": 35,
+    "mapped_papers": 42,
     "mapped_modules": 6,
     "verification_suites": "Python + browser parity",
     "off_topic_excluded": 69,
-    "indexed_papers": 35,
-    "public_url_papers": 30,
+    "indexed_papers": 42,
+    "public_url_papers": 37,
     "working_papers": 5,
     "headline_evidence_cards": 4
   },
@@ -933,6 +933,157 @@
         "folder memory"
       ],
       "claim": "On LongMemEval_S (39 questions, ~48 sessions and 184,186 tokens per history, Claude Sonnet 5), ICM-guided filesystem memory with zero embeddings or vector DB reads 97.1% fewer tokens (5,314 vs 184,186) and costs 95.2% less per query ($0.0177 vs $0.3720, median break-even 6.9 queries) at statistically indistinguishable accuracy (0.744 vs 0.872, McNemar p=0.227, though point estimate favors long context), while unguided filesystem memory drops significantly (0.615, p=0.021)."
+    },
+    {
+      "id": "p649",
+      "title": "Recursive Language Models",
+      "authors": "Zhang, Alex L., Kraska, Tim, Khattab, Omar",
+      "year": 2026,
+      "venue": "arXiv preprint",
+      "cluster": "context-kv-cache-economics",
+      "evidence": "experiment",
+      "module": "routing.py",
+      "url": "https://arxiv.org/abs/2512.24601",
+      "arxiv": "2512.24601",
+      "pdf_sha256": "8567362c22768d9b",
+      "keywords": [
+        "recursive language model",
+        "rlm",
+        "context rot",
+        "long context",
+        "repl decomposition",
+        "inference-time scaling"
+      ],
+      "claim": "Introduces Recursive Language Models (RLMs, MIT CSAIL), treating arbitrarily long inputs (up to 1M+ tokens, >10x native context limits) as external REPL variables that the root LLM programmatically slices and queries via recursive sub-LLM calls, beating compaction by a 26% median, CodeAct+subcalls by 130%, and Claude Code by 13% across S-NIAH, BrowseComp-Plus, OOLONG, and CodeQA at comparable API cost, while post-training RLM-Qwen3-8B yields a 28% median gain."
+    },
+    {
+      "id": "p650",
+      "title": "Efficient Interns or Senior Engineers: On LLMs' Grasp of Cohesion and Coupling",
+      "authors": "Saad, Mootez, Chen, Boqi, Hernandez Lopez, Jose Antonio, Varro, Daniel, Sharma, Tushar",
+      "year": 2026,
+      "venue": "arXiv preprint (submitted to ACM TOSEM)",
+      "cluster": "software-architecture",
+      "evidence": "experiment",
+      "module": "refine.py",
+      "url": "https://arxiv.org/abs/2511.20933",
+      "arxiv": "2511.20933",
+      "pdf_sha256": "9a2a885b4977da4c",
+      "keywords": [
+        "cohesion",
+        "coupling",
+        "software architecture",
+        "architectural erosion",
+        "module boundaries"
+      ],
+      "claim": "Empirical study (with human developer comparison) evaluating DeepSeek-R1 (14B/32B/70B), GPT-5 Nano, and Gemini-2.5 Flash Lite on intra-module cohesion vs inter-module coupling across noise and guidance levels: guided cohesion analysis stays resilient, whereas inter-module coupling F1 collapses by over 50% in noisy, open-ended contexts due to premature reasoning-trace shortcutting over combinatorial dependencies."
+    },
+    {
+      "id": "p652",
+      "title": "Evaluating Large Language Models for Detecting Architectural Decision Violations",
+      "authors": "Su, Ruoyu, Bakhtin, Alexander, Ahmad, Noman, Esposito, Matteo, Lenarduzzi, Valentina, Taibi, Davide",
+      "year": 2026,
+      "venue": "arXiv preprint",
+      "cluster": "software-architecture",
+      "evidence": "experiment",
+      "module": "refine.py",
+      "url": "https://arxiv.org/abs/2602.07609",
+      "arxiv": "2602.07609",
+      "pdf_sha256": "69c8811e04d1b55c",
+      "keywords": [
+        "adr",
+        "architectural decision",
+        "architectural drift",
+        "decision violation",
+        "architecture compliance"
+      ],
+      "claim": "Analyzes 980 Architectural Decision Records (ADRs) across 109 open-source GitHub repositories using a primary screening LLM plus 3 independent validator LLMs and human expert verification: models detect explicit, code-inferable ADR violations reliably (F1 > 0.85 on reasoning/Qwen3 validators, micro-F1 up to 0.911), while failing on implicit, deployment-configuration, or organizational decisions."
+    },
+    {
+      "id": "p654",
+      "title": "When and How Context Rot Appears in Coding Agents: A White-Box Study of Agent Skills in Code Auditing",
+      "authors": "Xue, Yue",
+      "year": 2026,
+      "venue": "arXiv preprint",
+      "cluster": "context-kv-cache-economics",
+      "evidence": "experiment",
+      "module": "refine.py",
+      "url": "https://arxiv.org/abs/2607.17937",
+      "arxiv": "2607.17937",
+      "pdf_sha256": "19286d56cde2f71d",
+      "keywords": [
+        "context rot",
+        "skill rot",
+        "agent skills",
+        "compaction loss",
+        "external checklist",
+        "code auditing"
+      ],
+      "claim": "White-box empirical study of SKILL.md rule retention across tool-using coding-agent trajectories (Codex, Claude Code): context rot manifests as confident, syntactically valid edits that silently drop single mandatory obligations (3/10 pass in repeated long runs); external requirement checklists repair the failure mode far better than generic self-checks, whereas subagent delegation still loses opaque contracts across native compaction (2.4M-char trace)."
+    },
+    {
+      "id": "p655",
+      "title": "Which Rules Govern Which Actions: Specification Modeling of Agent Skills",
+      "authors": "Luan, Xiaokun, Zheng, Xinyi, Lei, Feiran, Yue, Guanzhang, Dong, Jin Song, Sun, Meng, Wang, Kailong",
+      "year": 2026,
+      "venue": "arXiv preprint",
+      "cluster": "agent-governance",
+      "evidence": "experiment",
+      "module": "trace.py",
+      "url": "https://arxiv.org/abs/2612.14628",
+      "arxiv": "2612.14628",
+      "pdf_sha256": "e8ef7ac31b1b9712",
+      "keywords": [
+        "skill specification",
+        "rule governance",
+        "ungoverned action",
+        "agent skills",
+        "static analysis"
+      ],
+      "claim": "Presents Remit, modeling Agent Skill packages by separating declared prose rules from executable script/command interactions and applicability conditions across 20 public skills (594 questions): achieves 75.9-76.6% automatic and 86.4-87.3% reviewed accuracy (+21pp over Semia/SkillSpec, p < 0.001; Direct GPT-5.6 Sol 67.1%), surfacing ungoverned helper scripts that bypass prose confirmation rules."
+    },
+    {
+      "id": "p656",
+      "title": "The Agent Runs in Ring 3: An Operating System Kernel for LLM Agents (AaOS)",
+      "authors": "Huang, Aichun, Li, Xiang, Shen, Kaiwen, Duan, Haixin, Liu, Zheli",
+      "year": 2026,
+      "venue": "arXiv preprint",
+      "cluster": "systems-os-architecture",
+      "evidence": "experiment",
+      "module": "trace.py",
+      "url": "https://arxiv.org/abs/2612.14107",
+      "arxiv": "2612.14107",
+      "pdf_sha256": "26dd1bf40c990bee",
+      "keywords": [
+        "ring 3",
+        "aaos",
+        "agent operating system",
+        "reference monitor",
+        "ai architecture",
+        "irreversible effects"
+      ],
+      "claim": "Introduces AaOS, an AI systems architecture that demotes LLM agents from implicit Ring-0 authority to Ring-3 user processes beneath a tamper-proof reference-monitor kernel mediating every syscall with fsynced begin records (p50 4.5-8.1 ms, p99 <= 9.8 ms) and explicit reversible vs irreversible effect classes, completing 24/24 Terminal-Bench tasks while blocking indirect injection, skill backdoors, and shell-child bypasses."
+    },
+    {
+      "id": "p658",
+      "title": "Monitoring Reward Hacking in Preference Training and Coding RL",
+      "authors": "Ye, Eric, Yan, Tom, Zhao, Yining, Jaques, Natasha",
+      "year": 2026,
+      "venue": "arXiv preprint",
+      "cluster": "evaluation-verification",
+      "evidence": "experiment",
+      "module": "gate.py",
+      "url": "https://arxiv.org/abs/2612.35224",
+      "arxiv": "2612.35224",
+      "pdf_sha256": "3b6026507b99d78d",
+      "keywords": [
+        "reward hacking",
+        "gate diff",
+        "coding rl",
+        "visible tests",
+        "test tampering",
+        "monitor"
+      ],
+      "claim": "Evaluates LLM monitors on reward-hacked preference and coding-RL policies: generic LLM judges suffer high false-positive flagging on unhacked base models and exposing chain-of-thought reasoning yields no detectable gain on failing code, whereas deterministic visible-test failure counts and behavior-specific rubrics (90% balanced accuracy at batch k=8) reliably separate reward-hacked policies."
     }
   ]
 }

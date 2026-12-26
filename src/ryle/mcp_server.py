@@ -15,7 +15,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import __version__, audit, icm, onboarding, papers
+from . import __version__, audit, codex_policy, gate_diff, icm, onboarding, papers
 
 APP_URI = "ui://ryle/scorecard.html"
 APP_MIME = "text/html;profile=mcp-app"
@@ -103,7 +103,7 @@ TOOLS = [
         "title": "Ryle Scientific Scorecard",
         "description": (
             "Display Ryle's interactive scientific paper scorecard "
-            "(648 screened -> 129 agent/harness core -> 35 indexed across 6 modules) "
+            "(658 screened -> 139 agent/harness core -> 42 indexed across 6 modules) "
             "and live prompt-to-paper citation gauge."
         ),
         "inputSchema": {
@@ -210,6 +210,58 @@ TOOLS = [
             "required": ["target"],
         },
     },
+    {
+        "name": "ryle_gate_diff",
+        "title": "Audit Git Diff for Gate Edits & Reward Hacking",
+        "description": (
+            "Deterministically scan a git diff (RH-1, RH-3, RH-4, RH-12..RH-16; p156/p658) for deleted or skipped tests, "
+            "relaxed timeouts/thresholds, lint/type suppressions, CI bypasses, placeholders, or swallowed exceptions."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "repo": {
+                    "type": "string",
+                    "description": "Optional path to target git repository (defaults to current working directory).",
+                },
+                "base": {
+                    "type": "string",
+                    "description": "Optional base git ref (e.g. 'main' or 'origin/main'). Mutually exclusive with 'staged'.",
+                },
+                "staged": {
+                    "type": "boolean",
+                    "description": "Scan staged index diff only (default false). Mutually exclusive with 'base'.",
+                },
+            },
+        },
+    },
+    {
+        "name": "ryle_codex_policy",
+        "title": "Check or Sync Codex Explicit-Only Skill Policy",
+        "description": (
+            "Check (default read-only) or sync skills/<name>/agents/openai.yaml (`allow_implicit_invocation: false`) "
+            "from `disable-model-invocation: true` in SKILL.md frontmatter so heavy explicit-only skills stay out of Codex startup prompts."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "skills_dir": {
+                    "type": "string",
+                    "description": "Optional path to skills directory.",
+                },
+                "workspace": {
+                    "type": "string",
+                    "description": "Optional workspace root directory to discover .agents/skills or skills/.",
+                },
+                "apply": {
+                    "type": "boolean",
+                    "description": "Write missing/stale agents/openai.yaml files (default false, check-only).",
+                },
+            },
+        },
+    },
 ]
 
 
@@ -294,10 +346,9 @@ def handle_rpc(msg: dict) -> dict | None:
 
     if method == "tools/call":
         name = params.get("name")
-        raw_args = params.get("arguments")
-        if raw_args is not None and not isinstance(raw_args, dict):
+        if "arguments" in params and not isinstance(params["arguments"], dict):
             return _err(req_id, -32602, "Argument 'arguments' must be a JSON object.")
-        args = raw_args if isinstance(raw_args, dict) else {}
+        args = params.get("arguments") or {}
         try:
             if name == "ryle_audit_system":
                 if "deep" in args and not isinstance(args["deep"], bool):
@@ -391,6 +442,55 @@ def handle_rpc(msg: dict) -> dict | None:
                         "structuredContent": rep,
                     },
                 )
+            if name == "ryle_gate_diff":
+                unknown_keys = sorted(set(args.keys()) - {"repo", "base", "staged"})
+                if unknown_keys:
+                    return _err(req_id, -32602, f"Unknown argument(s) for ryle_gate_diff: {', '.join(unknown_keys)}")
+                for skey in ("repo", "base"):
+                    if skey in args:
+                        if not isinstance(args[skey], str) or not args[skey].strip():
+                            return _err(req_id, -32602, f"Argument '{skey}' must be a non-empty string.")
+                if "staged" in args and not isinstance(args["staged"], bool):
+                    return _err(req_id, -32602, "Argument 'staged' must be a boolean.")
+                if args.get("staged") is True and "base" in args:
+                    return _err(req_id, -32602, "Arguments 'staged' and 'base' are mutually exclusive.")
+                r_path = Path(args["repo"]) if "repo" in args else None
+                rep = gate_diff.scan_git_diff(
+                    repo=r_path,
+                    base=args.get("base"),
+                    staged=args.get("staged") is True,
+                )
+                payload_out: dict = {
+                    "content": [{"type": "text", "text": gate_diff.format_gate_diff_report(rep)}],
+                    "structuredContent": rep,
+                }
+                if rep.get("status") in ("error", "incomplete"):
+                    payload_out["isError"] = True
+                return _ok(req_id, payload_out)
+            if name == "ryle_codex_policy":
+                unknown_keys = sorted(set(args.keys()) - {"skills_dir", "workspace", "apply"})
+                if unknown_keys:
+                    return _err(req_id, -32602, f"Unknown argument(s) for ryle_codex_policy: {', '.join(unknown_keys)}")
+                for skey in ("skills_dir", "workspace"):
+                    if skey in args:
+                        if not isinstance(args[skey], str) or not args[skey].strip():
+                            return _err(req_id, -32602, f"Argument '{skey}' must be a non-empty string.")
+                if "apply" in args and not isinstance(args["apply"], bool):
+                    return _err(req_id, -32602, "Argument 'apply' must be a boolean.")
+                sd = Path(args["skills_dir"]) if "skills_dir" in args else None
+                ws = Path(args["workspace"]) if "workspace" in args else None
+                rep = codex_policy.sync_codex_policy(
+                    skills_dir=sd,
+                    workspace=ws,
+                    apply=args.get("apply") is True,
+                )
+                payload_out = {
+                    "content": [{"type": "text", "text": codex_policy.format_codex_policy_report(rep)}],
+                    "structuredContent": rep,
+                }
+                if rep.get("status") in ("not_found", "error"):
+                    payload_out["isError"] = True
+                return _ok(req_id, payload_out)
         except Exception as exc:
             return _ok(
                 req_id,
