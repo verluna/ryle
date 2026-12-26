@@ -22,7 +22,7 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import trace
+from . import gate_diff, trace
 
 HARD_STOP_REASONS = {
     "USER_CANCELED",
@@ -188,14 +188,26 @@ def evaluate_stop_gate(
             "reason": f"Autonomous gate binary unavailable ({exc}); allowing stop.",
         }
 
+    combined = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()
     if proc.returncode == 0:
+        zr = gate_diff.detect_zero_run_green(combined)
+        if zr["zeroRun"]:
+            if persistent_tracking:
+                _save_retry_count(retry_key, exec_num + 1)
+            bounded = combined[-max_output_chars:] if len(combined) > max_output_chars else combined
+            return {
+                "decision": "continue",
+                "reason": (
+                    f"Autonomous gate failed (PL-2 zero-run green: {zr['runner']} exited 0 with 0 tests ran) "
+                    f"for `{cmd}` (attempt {exec_num + 1}/{max_retries + 1}). Ensure tests actually executed:\n{bounded}"
+                ),
+            }
         if persistent_tracking:
             _save_retry_count(retry_key, 0)
         return {"decision": "allow"}
 
     if persistent_tracking:
         _save_retry_count(retry_key, exec_num + 1)
-    combined = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()
     bounded = combined[-max_output_chars:] if len(combined) > max_output_chars else combined
     return {
         "decision": "continue",
