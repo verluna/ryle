@@ -1,0 +1,230 @@
+/* ==========================================================================
+   Ryle Design Tokens v1.0 (Generated from configs/design-tokens.json)
+   6 Bundled Atmosphere + Typography + Geometry Packs, 97/3 Accent Restraint
+   ========================================================================== */
+
+:root {
+  --ryle-scale: 1;
+  --rail-collapsed: 56px;
+  --rail-expanded: 216px;
+  --content-max: 840px;
+
+  /* Default Pack: Oxblood Nocturne (Flagship) */
+  --bg-canvas: #0E0809;
+  --bg-rail: #140B0D;
+  --bg-surface: #1B1012;
+  --bg-recessed: #0A0506;
+  --border-hairline: #2E1B1F;
+  --border-strong: #42272D;
+  --ink-primary: #F5E9EA;
+  --ink-body: #C9B2B5;
+  --ink-muted: #7E6065;
+  --accent: #C83E4D;
+  --accent-soft: rgba(200, 62, 77, 0.14);
+  --accent-ink: #F5E9EA;
+  --pass: #6A9A7B;
+  --warn: #C2955A;
+  --block: #D1495B;
+
+  --font-display: "Instrument Serif", Georgia, serif;
+  --font-body: "Familjen Grotesk", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "Fragment Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-quote: "Newsreader", "Instrument Serif", Georgia, serif;
+
+  --radius-window: 10px;
+  --radius-card: 6px;
+  --radius-control: 5px;
+  --crt-scanline: 0;
+  --frost-blur: 18px;
+  --frost-alpha: 0.78;
+}
+
+/* Pack 1: Oxblood Nocturne */
+:root[data-pack="oxblood-nocturne"] {
+  --bg-canvas: #0E0809;
+  --bg-rail: #140B0D;
+  --bg-surface: #1B1012;
+  --bg-recessed: #0A0506;
+  --border-hairline: #2E1B1F;
+  --border-strong: #462A30;
+  --ink-primary: #F5E9EA;
+  --ink-body: #C9B2B5;
+  --ink-muted: #84666B;
+  --accent: #C83E4D;
+  --accent-soft: rgba(200, 62, 77, 0.14);
+  --accent-ink: #F5E9EA;
+  --pass: #6A9A7B;
+  --warn: #C2955A;
+  --block: #D1495B;
+  --font-display: "Instrument Serif", Georgia, serif;
+  --font-body: "Familjen Grotesk", -apple-system, sans-serif;
+  --font-mono: "Fragment Mono", ui-monospace, monospace;
+  --font-quote: "Newsreader", "Instrument Serif", serif;
+  --radius-window: 10px;
+  --radius-card: 6px;
+  --radius-control: 5px;
+  --crt-scanline: 0;
+}
+
+/* Pack 2: Phosphor 99 (90s Matrix CRT Noir) */
+:root[data-pack="phosphor-99"] {
+  --bg-canvas: #060A07;
+  --bg-rail: #09100B;
+  --bg-surface: #0D1710;
+  --bg-recessed: #040705;
+  --border-hairline: #1B3022;
+  --border-strong: #2A4B35;
+  --ink-primary: #E4F7E8;
+  --ink-body: #A5C8AE;
+  --ink-muted: #588264;
+  --accent: #2CE66B;
+  --accent-soft: rgba(44, 230, 107, 0.13);
+  --accent-ink: #050A06;
+  --pass: #2CE66B;
+  --warn: #B9D45C;
+  --block: #E05A5A;
+  --font-display: "Chakra Petch", sans-serif;
+  --font-body: "IBM Plex Sans", -apple-system, sans-serif;
+  --font-mono: "Space Mono", ui-monospace, monospace;
+  --font-quote: "Space Mono", ui-monospace, monospace;
+  --radius-window: 6px;
+  --radius-card: 2px;
+  --radius-control: 2px;
+  --crt-scanline: 0.025;
+}
+
+/* Pack 3: Kuro Titanium */
+:root[data-pack="kuro-titanium"] {
+  --bg-canvas: #0B0B0C;
+  --bg-rail: #101012;
+  --bg-surface: #161619;
+  --bg-recessed: #080809;
+  --border-hairline: #242429;
+  --border-strong: #37373F;
+  --ink-primary: #F3F3F1;
+  --ink-body: #C4C4BF;
+  --ink-muted: #78787F;
+  --accent: #C4533B;
+  --accent-soft: rgba(196, 83, 59, 0.14);
+  --accent-ink: #F3F3F1;
+  --pass: #5F8F72;
+  --warn: #B89352;
+  --block: #B84A4A;
+  --font-display: "Antonio", sans-serif;
+  --font-body: "Geologica", -apple-system, sans-serif;
+  --font-mono: "Spline Sans Mono", ui-monospace, monospace;
+  --font-quote: "Newsreader", Georgia, serif;
+  --radius-window: 12px;
+  --radius-card: 10px;
+  --radius-control: 7px;
+  --crt-scanline: 0;
+}
+
+/* Pack 4: Cobalt Void */
+:root[data-pack="cobalt-void"] {
+  --bg-canvas: #070B12;
+  --bg-rail: #0B111C;
+  --bg-surface: #111A2B;
+  --bg-recessed: #05080D;
+  --border-hairline: #1F2D45;
+  --border-strong: #304568;
+  --ink-primary: #EAF1FA;
+  --ink-body: #AEC0D9;
+  --ink-muted: #647B9E;
+  --accent: #4D8BFF;
+  --accent-soft: rgba(77, 139, 255, 0.14);
+  --accent-ink: #070B12;
+  --pass: #4FB38A;
+  --warn: #C2A152;
+  --block: #D65C6E;
+  --font-display: "Syne", sans-serif;
+  --font-body: "Host Grotesk", -apple-system, sans-serif;
+  --font-mono: "Azeret Mono", ui-monospace, monospace;
+  --font-quote: "Azeret Mono", ui-monospace, monospace;
+  --radius-window: 6px;
+  --radius-card: 4px;
+  --radius-control: 3px;
+  --crt-scanline: 0;
+}
+
+/* Pack 5: Aubergine Studio */
+:root[data-pack="aubergine-studio"] {
+  --bg-canvas: #100B12;
+  --bg-rail: #161019;
+  --bg-surface: #1F1724;
+  --bg-recessed: #0B070D;
+  --border-hairline: #32263A;
+  --border-strong: #4A3856;
+  --ink-primary: #F2ECF5;
+  --ink-body: #C4B6CC;
+  --ink-muted: #82738C;
+  --accent: #C99A6B;
+  --accent-soft: rgba(201, 154, 107, 0.14);
+  --accent-ink: #100B12;
+  --pass: #6E9E84;
+  --warn: #C99A6B;
+  --block: #CF5C70;
+  --font-display: "Bricolage Grotesque", sans-serif;
+  --font-body: "Sora", -apple-system, sans-serif;
+  --font-mono: "Spline Sans Mono", ui-monospace, monospace;
+  --font-quote: "Newsreader", Georgia, serif;
+  --radius-window: 16px;
+  --radius-card: 13px;
+  --radius-control: 10px;
+  --crt-scanline: 0;
+}
+
+/* Pack 6: Sumi Bone (Daylight Archival Light) */
+:root[data-pack="sumi-bone"] {
+  --bg-canvas: #F4F1EA;
+  --bg-rail: #ECE7DD;
+  --bg-surface: #FAF8F4;
+  --bg-recessed: #E8E2D6;
+  --border-hairline: #DCD5C8;
+  --border-strong: #C5BCB0;
+  --ink-primary: #161513;
+  --ink-body: #3B3833;
+  --ink-muted: #767066;
+  --accent: #9E3223;
+  --accent-soft: rgba(158, 50, 35, 0.1);
+  --accent-ink: #FAF8F4;
+  --pass: #2F6B4F;
+  --warn: #946B22;
+  --block: #9E2F2F;
+  --font-display: "Cormorant Garamond", Georgia, serif;
+  --font-body: "Onest", -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  --font-quote: "Cormorant Garamond", Georgia, serif;
+  --radius-window: 10px;
+  --radius-card: 8px;
+  --radius-control: 6px;
+  --crt-scanline: 0;
+}
+
+/* Optional Independent Font Override (Lock #1) */
+:root[data-font-override="editorial"] {
+  --font-display: "Instrument Serif", Georgia, serif;
+  --font-body: "Familjen Grotesk", sans-serif;
+  --font-mono: "Fragment Mono", monospace;
+}
+
+:root[data-font-override="swiss"] {
+  --font-display: "Antonio", sans-serif;
+  --font-body: "Geologica", sans-serif;
+  --font-mono: "Spline Sans Mono", monospace;
+}
+
+:root[data-font-override="terminal"] {
+  --font-display: "Chakra Petch", sans-serif;
+  --font-body: "IBM Plex Sans", sans-serif;
+  --font-mono: "Space Mono", monospace;
+}
+
+/* Optional Work Realm subtle glacial hairline indicator */
+:root[data-realm="work"] {
+  --realm-tint: #4D8BFF;
+}
+
+:root[data-realm="personal"] {
+  --realm-tint: var(--accent);
+}

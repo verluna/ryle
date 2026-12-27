@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Ryle Desktop <-> Daemon JSON-RPC Contract",
+  "version": "1.1.0",
+  "transport_modes": ["mock", "local-uds", "remote-tailscale"],
+  "methods": {
+    "session.bootstrap": {
+      "description": "Load active realm, Ollama detection, installed CLIs, trace status, and persisted realm UI state.",
+      "params": { "realm": "personal | work" }
+    },
+    "proof.check": {
+      "description": "Parse up to 64 KiB of pasted test runner output using ryle.gate_diff.detect_zero_run_green without executing commands.",
+      "params": { "text": "string (<= 65536 UTF-8 bytes)" },
+      "result": { "runner": "string | null", "testsRan": "number | null", "zeroRun": "boolean", "source": "daemon" }
+    },
+    "chat.send": {
+      "description": "Dispatch a prompt with optional fastLane Tier-1 hint and attachment, passing through hygiene.scan_text and trace logging.",
+      "params": {
+        "realm": "personal | work",
+        "workspaceId": "string",
+        "prompt": "string",
+        "modelMode": "auto | manual",
+        "modelId": "string",
+        "effort": "low | med | high",
+        "fastLane": "boolean",
+        "attachment": "{ name: string, topicName: string } | null"
+      }
+    },
+    "evals.runSuite": {
+      "description": "Score recorded paired verifier runs via ryle.eval_engine.run_versioned_suite with exact Decimal USD costs, 95% bootstrap CI, p183 cross-family check, and p316 stop-rule audit.",
+      "params": { "realm": "personal | work", "workspaceId": "string", "suiteVersion": "string" }
+    },
+    "research.ingestDocument": {
+      "description": "Sanitize and index an approved document into a realm- and workspace-scoped SQLite FTS5 TopicCorpusIndex.",
+      "params": { "realm": "personal | work", "workspaceId": "string", "topicId": "string", "docId": "string", "title": "string", "stratum": "string", "text": "string" }
+    },
+    "research.queryTopic": {
+      "description": "Query a topic-scoped SQLite FTS5 index via ryle.rag_index.TopicCorpusIndex and verify exact half-open Unicode spans against stored sources.",
+      "params": { "realm": "personal | work", "workspaceId": "string", "topicId": "string", "query": "string", "retrievalMode": "hybrid | intent | keyword", "topK": "number" }
+    },
+    "fs.list": {
+      "description": "List non-secret workspace files for the right-panel Files action surface.",
+      "params": { "workspacePath": "string" }
+    },
+    "fs.read": {
+      "description": "Read a single workspace file with strict containment and secret-path blocking.",
+      "params": { "workspacePath": "string", "relPath": "string" }
+    },
+    "cli.probe": {
+      "description": "Check installed first-party CLI binaries (claude, agy, codex, ollama) and local Ollama models.",
+      "params": {}
+    },
+    "secrets.set": {
+      "description": "Seal a workspace secret in macOS Keychain without returning plaintext.",
+      "params": { "realm": "personal | work", "workspaceId": "string", "key": "string", "value": "string" }
+    },
+    "state.save": {
+      "description": "Persist realm-isolated UI state keys (favicons, activeHarnesses, customRoutines, customConnectors).",
+      "params": { "realm": "personal | work", "key": "string", "value": "any" }
+    },
+    "connectors.setCapability": {
+      "description": "Update per-workspace capability level for a connector.",
+      "params": { "realm": "personal | work", "connectorId": "string", "capability": "disabled | read_only | write_gated | autonomous_verified" }
+    },
+    "market.installPack": {
+      "description": "Verify pack manifest via hygiene.scan_text and record installation in realm state.",
+      "params": { "realm": "personal | work", "packId": "string" }
+    },
+    "routines.toggle": {
+      "description": "Enable or disable a routine in realm state.",
+      "params": { "realm": "personal | work", "routineId": "string", "enabled": "boolean" }
+    }
+  }
+}
