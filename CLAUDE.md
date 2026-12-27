@@ -7,4 +7,3 @@ Quick routing for Claude Code inside this repository:
 2. **Install / wire Ryle hooks safely:** Run `./ryle init --host claude-code --scope project --dry-run` (or `--scope user --dry-run`) to show the non-destructive diff with absolute paths first; pass `--apply` only after the user approves.
 3. **Verify Ryle health & live test suites:** Run `./ryle doctor --run-tests`. Report `"unconfigured"` items honestly rather than claiming `"0 problems"`.
 4. **Respect user locks & secrets:** Never probe locked files/plists if blocked by a user hook, and never print secret values.
-5. **Ponytail `full` coding discipline:** Always ship the smallest complete diff with zero unasked abstractions or extra dependencies, include one small deterministic test for non-trivial logic, and end replies with what was skipped and any risk.

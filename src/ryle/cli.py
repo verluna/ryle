@@ -6,7 +6,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import __version__, audit, cache, codex_policy, daemon, gate, gate_diff, hygiene, icm, mcp_server, onboarding, papers, persistence, radar, refine, routing, trace
+from . import __version__, audit, cache, codex_policy, gate, gate_diff, hygiene, icm, mcp_server, onboarding, papers, persistence, radar, refine, routing, trace
 
 DOC_EXTENSIONS = {".md", ".mdx", ".rst"}
 
@@ -159,10 +159,6 @@ def main(argv: list[str] | None = None) -> int:
     cp_mode.add_argument("--check", action="store_true", help="Check sync status without modifying files (default)")
     cp_mode.add_argument("--apply", action="store_true", help="Write missing/stale agents/openai.yaml files and prune orphaned generated ones")
     cp.add_argument("--json", action="store_true", help="Emit structured JSON output")
-
-    dm = sp.add_parser("daemon", help="Start local loopback JSON-RPC daemon for Ryle Desktop")
-    dm.add_argument("--host", default=daemon.DEFAULT_HOST, help="Loopback bind address (default 127.0.0.1)")
-    dm.add_argument("--port", type=int, default=daemon.DEFAULT_PORT, help="Loopback port (default 17420)")
 
     a = ap.parse_args(argv)
 
@@ -469,9 +465,6 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(papers.format_terminal_scorecard(classified))
         return 0
-
-    if a.cmd == "daemon":
-        return daemon.serve_daemon(host=a.host, port=a.port)
 
     if a.cmd == "mcp":
         return mcp_server.serve_stdio()
