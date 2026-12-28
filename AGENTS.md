@@ -35,3 +35,11 @@ Never cite static test counts without running them. Execute both Python unit tes
 ```bash
 ./ryle doctor --run-tests
 ```
+
+## 4. Coding Discipline (Ponytail Full Mode)
+
+Apply Ponytail (`full` mode) on every code change in this repository (Python, TypeScript, React, CSS, Rust):
+- Ship the smallest complete diff that solves the exact task; skip unasked options, wrappers, and "for later" abstractions.
+- Reuse existing codebase modules and platform/standard library features first; never add a third-party dependency for a few lines.
+- Every non-trivial change must leave at least one small deterministic test or self-check, and mark known shortcuts with `shortcut: <limit>, <when to upgrade>`.
+- Keep security, trust-boundary validation, and error handling intact; end replies with 1 to 2 lines noting what was skipped and any risk.

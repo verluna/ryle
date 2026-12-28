@@ -1,0 +1,432 @@
+import type { BrandId } from '../components/icons/BrandLogos';
+
+export type PackId =
+  | 'quarn-obsidian'
+  | 'vexto-slate'
+  | 'alabaster-bloom'
+  | 'studio-glass'
+  | 'oxblood-nocturne'
+  | 'phosphor-99'
+  | 'kuro-titanium'
+  | 'cobalt-void'
+  | 'sumi-bone';
+
+export type DepthMode = 'simple' | 'studio' | 'forensic';
+export type RealmId = 'personal' | 'work';
+export type EffortLevel = 'low' | 'med' | 'high';
+export type CapabilityLevel = 'disabled' | 'read_only' | 'write_gated' | 'autonomous_verified';
+
+export type NavTab =
+  | 'workspaces'
+  | 'agents'
+  | 'evals'
+  | 'connections'
+  | 'market'
+  | 'research'
+  | 'memory'
+  | 'routines'
+  | 'appearance';
+
+export interface PackMeta {
+  id: PackId;
+  name: string;
+  posture: string;
+  mode: 'dark' | 'light';
+  canvas: string;
+  surface: string;
+  accent: string;
+  ink: string;
+  displayFont: string;
+  bodyFont: string;
+  monoFont: string;
+  radiusLabel: string;
+}
+
+export interface Workspace {
+  id: string;
+  name: string;
+  favicon?: string;
+  realm: RealmId;
+  repoLabel: string;
+  repoType: 'github' | 'local';
+  depth: DepthMode;
+  kvHitRate: number;
+  connectedBrands: BrandId[];
+  unreadAlerts: number;
+}
+
+export function formatTurnCost(costUsd?: number | null): string {
+  if (costUsd === null || costUsd === undefined || !Number.isFinite(costUsd)) {
+    return 'Cost unavailable';
+  }
+  if (costUsd === 0) {
+    return '$0.00';
+  }
+  return costUsd < 0.01 ? `$${costUsd.toFixed(4)}` : `$${costUsd.toFixed(3)}`;
+}
+
+export function summarizeTurnCosts(
+  turns: ReadonlyArray<Pick<ChatTurn, 'role' | 'costUsd'>>
+): { totalUsd: number; hasUnknown: boolean; label: string } {
+  let totalUsd = 0;
+  let hasUnknown = false;
+  for (const t of turns) {
+    if (t.role !== 'assistant') continue;
+    if (typeof t.costUsd === 'number' && Number.isFinite(t.costUsd)) {
+      totalUsd += t.costUsd;
+    } else {
+      hasUnknown = true;
+    }
+  }
+  const formatted = `$${totalUsd.toFixed(3)}`;
+  const label = hasUnknown
+    ? totalUsd > 0
+      ? `${formatted}+ (incomplete)`
+      : 'Cost incomplete'
+    : formatted;
+  return { totalUsd, hasUnknown, label };
+}
+
+export function isPassingTurnStatus(status?: ChatTurn['executionStatus']): boolean {
+  return status === 'completed' || status === 'responded';
+}
+
+export interface StagedCitation {
+  docId: string;
+  topicId: string;
+  title: string;
+  docRevision: string;
+  page: number;
+  startChar: number;
+  endChar: number;
+  quote: string;
+  verified: boolean;
+  partial?: boolean;
+  ocrEngine?: string | null;
+}
+
+export interface ChatTurn {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  timestamp: string;
+  attachment?: { name: string; topicName: string };
+  includedCitations?: Array<{
+    docId: string;
+    topicId: string;
+    title: string;
+    docRevision: string;
+    page: number;
+    startChar: number;
+    endChar: number;
+    verified: boolean;
+  }>;
+  modelId?: string;
+  modelName?: string;
+  brand?: BrandId;
+  latencyMs?: number;
+  costUsd?: number | null;
+  requestId?: string;
+  executionStatus?: 'completed' | 'responded' | 'failed' | 'blocked' | 'simulated' | 'interrupted' | 'pending';
+  dispatched?: boolean;
+  handover?: {
+    fromName: string;
+    fromBrand: BrandId;
+    toName: string;
+    toBrand: BrandId;
+    reason: string;
+    verifierCmd: string;
+    reverted: boolean;
+  };
+}
+
+export interface SwarmLane {
+  id: string;
+  role: string;
+  modelName: string;
+  brand: BrandId;
+  status: 'running' | 'paused' | 'verified';
+  progressPct: number;
+  currentNote: string;
+  tokensUsed: number;
+}
+
+export interface ShieldCheck {
+  id: string;
+  title: string;
+  plainSummary: string;
+  status: 'pass' | 'caught' | 'warn';
+  verifier: string;
+  durationMs: number;
+}
+
+export interface EvalSuiteVersion {
+  version: string;
+  date: string;
+  source?: 'daemon' | 'demo' | 'unavailable';
+  provenance?: 'recorded-fixture' | 'workspace-replay' | 'caller-replay';
+  casesSource?: string;
+  passRate: number;
+  localRatio: number;
+  monthlySavedUsd?: number;
+  baselinePassRate?: number;
+  candidatePassRate?: number;
+  passRateDelta?: number;
+  bootstrap95?: { baseline: [number, number]; candidate: [number, number]; delta: [number, number] };
+  bootstrapMethod?: string;
+  discordantPairs?: { improved: number; regressed: number };
+  baselineCostUsd?: string;
+  candidateCostUsd?: string;
+  costDeltaUsd?: string;
+  escalationRate?: number;
+  recommendDropTier1?: boolean;
+  judgeModel: string;
+  judgeBrand: BrandId;
+  shootoutWinner: string;
+  shieldChecks: ShieldCheck[];
+}
+
+export interface ResearchQueryResult {
+  status: 'ok' | 'unconfigured' | 'unavailable' | 'demo' | 'embedding_mismatch';
+  source: 'daemon' | 'demo';
+  reason?: string;
+  modeUsed?: string;
+  embeddingsConfigured?: boolean;
+  embeddingModel?: string | null;
+  pinnedEmbeddingModel?: string | null;
+  embeddingMismatch?: boolean;
+  realm?: RealmId;
+  hits: ResearchDoc[];
+}
+
+export interface ConnectorItem {
+  id: string;
+  section: 'models' | 'apps' | 'skills' | 'guardrails';
+  name: string;
+  subtitle: string;
+  brand: BrandId;
+  capability: CapabilityLevel;
+  scope: 'local' | 'cloud' | 'cli-sub';
+  endpoint?: string;
+  triggerEvent?: string;
+}
+
+export interface EnvSecret {
+  id: string;
+  key: string;
+  maskedValue: string;
+  storage: 'macOS Keychain';
+  revealed: boolean;
+}
+
+export interface MarketPack {
+  id: string;
+  kind: 'skills' | 'plugins' | 'evals';
+  title: string;
+  author: string;
+  license?: string;
+  repoUrl?: string;
+  version: string;
+  summary: string;
+  details?: string;
+  permissions?: string;
+  commands?: string[];
+  smokeEval?: string;
+  sha256Short: string;
+  hygieneStatus: 'verified' | 'scanning';
+  installed: boolean;
+  heroImage?: string;
+  brand: BrandId;
+}
+
+export interface ResearchTopic {
+  id: string;
+  name: string;
+  docCount: number;
+  clusterColor: string;
+  coords: string;
+}
+
+export interface ResearchDoc {
+  id: string;
+  docId?: string;
+  title: string;
+  stratum: 'your-docs' | 'notebooklm' | 'papers';
+  topicId: string;
+  yearOrDate: string;
+  verifiedQuote: string;
+  citationRef: string;
+  relevanceScore: number;
+  verified?: boolean;
+  docRevision?: string;
+  page?: number;
+  startChar?: number;
+  endChar?: number;
+  partial?: boolean;
+  ocrEngine?: string | null;
+  compiledRule?: string;
+}
+
+export interface MemoryLesson {
+  id: string;
+  zone: 'shadow-z1' | 'hot-z0';
+  title: string;
+  evidence: string;
+  sizeBytes: number;
+  status: 'pending' | 'approved' | 'rejected';
+}
+
+export interface MemoryEpoch {
+  id: string;
+  label: string;
+  date: string;
+  sizeKb: number;
+  summary: string;
+  diffAdd: string;
+  diffDel: string;
+}
+
+export interface RoutineItem {
+  id: string;
+  kind?: 'memory' | 'eval' | 'research' | 'cli';
+  title: string;
+  schedule: string;
+  host: 'Local M2 Pro' | 'Tailscale Node (Optional)';
+  modelName: string;
+  brand: BrandId;
+  enabled: boolean;
+  lastRunSummary: string;
+}
+
+export interface SavedHarnessConfig {
+  id: string;
+  primaryId: string;
+  backupId: string;
+  executionMode: 'cli-sub' | 'api-key' | 'local';
+}
+
+export interface LiveRefinementEntry {
+  id: string;
+  kind: 'prompt' | 'memory' | 'skill' | 'subagent' | 'workflow';
+  scope: 'local' | 'global';
+  status: 'proposed' | 'promoted' | 'verification_failed' | 'rolled_back';
+  title: string;
+  rationale: string;
+  expectedOutcome: string;
+  content: string;
+  verifierCmd: string;
+  createdAt: string;
+  verifiedAt?: string | null;
+  promotedAt?: string | null;
+  rolledBackAt?: string | null;
+  lastVerifierExit?: number;
+  lastVerifierTail?: string;
+}
+
+export interface LiveMemoryFact {
+  id: string;
+  category: 'preference' | 'workspace-rule' | 'domain-fact';
+  statement: string;
+  provenance: string;
+  lastUsed: string;
+  usesCount: number;
+  sizeBytes: number;
+  state: 'active' | 'superseded';
+  supersededNote?: string | null;
+}
+
+export interface LiveMemorySnapshot {
+  source: 'daemon' | 'demo';
+  realm: RealmId;
+  refinements: LiveRefinementEntry[];
+  facts: LiveMemoryFact[];
+  memoryMdBytes: number;
+  memoryMdCapBytes: number;
+  memoryMdPreview: string;
+}
+
+export interface QuietInboxEntry {
+  id: string;
+  routineId: string;
+  title: string;
+  timestamp: string;
+  summary: string;
+  badge: string;
+}
+
+export interface PersistedChatThread {
+  id: string;
+  workspaceId: string;
+  title: string;
+  time: string;
+  turns: ChatTurn[];
+}
+
+export interface TraceWaterfallEntry {
+  ts: string;
+  event: string;
+  tool: string;
+  decision: string;
+  model: string;
+  dispatch: string;
+  hash: string;
+}
+
+export interface RealmSettings {
+  executeLiveCli: boolean;
+  dailySpendCapUsd: number;
+  escalationStopRulePct: number;
+  swarmMaxConcurrency: number;
+  swarmWritePosture: 'ask_every_edit' | 'write_gated' | 'autonomous_verified';
+  swarmCrossFamilyReview: boolean;
+  swarmAutoPauseOnFailure: boolean;
+  hygieneMode: 'strict' | 'warn';
+  mcpDefaultCapability: 'disabled' | 'read_only';
+  shadowRequireWorkspaceReplay: boolean;
+  autoIngestAttachments: boolean;
+  ocrPreference: 'auto' | 'ollama' | 'apple-vision';
+  voiceEngine: 'macos-dictation' | 'parakeet-mlx' | 'whisper-cpp';
+}
+
+export interface BootstrapPayload {
+  realm: RealmId;
+  ollamaDetected: boolean;
+  ollamaModels: string[];
+  traceChainVerified: boolean;
+  traceEntries: number;
+  workspaces: Workspace[];
+  turnsByWorkspace: Record<string, ChatTurn[]>;
+  swarmLanes: SwarmLane[];
+  evalSuites: EvalSuiteVersion[];
+  connectors: ConnectorItem[];
+  envSecrets: EnvSecret[];
+  marketPacks: MarketPack[];
+  researchTopics: ResearchTopic[];
+  researchDocs: ResearchDoc[];
+  memoryLessons: MemoryLesson[];
+  memoryEpochs: MemoryEpoch[];
+  routines: RoutineItem[];
+  savedHarnesses?: SavedHarnessConfig[];
+  quietInbox?: QuietInboxEntry[];
+}
+
+export interface RyleTransport {
+  readonly mode: 'mock' | 'local-uds' | 'remote-tailscale';
+  bootstrap(realm: RealmId): Promise<BootstrapPayload>;
+  sendChat(params: {
+    workspaceId: string;
+    prompt: string;
+    modelMode: 'auto' | 'manual';
+    modelId: string;
+    effort: EffortLevel;
+    attachment: { name: string; topicName: string } | null;
+  }): Promise<ChatTurn>;
+  undoHandover(turnId: string): Promise<void>;
+  steerSwarm(laneId: string, action: 'steer' | 'pause' | 'resume' | 'swap_model', payload: string): Promise<{ ok: boolean; supported?: boolean; reason?: string } | void>;
+  runEvalSuite(workspaceId: string, suiteVersion: string): Promise<EvalSuiteVersion>;
+  setConnectorCapability(connectorId: string, capability: CapabilityLevel): Promise<void>;
+  installMarketPack(packId: string): Promise<{ sha256Verified: boolean; hygienePassed: boolean }>;
+  queryResearchTopic(topicId: string, query: string, mode: 'hybrid' | 'intent' | 'keyword'): Promise<ResearchDoc[]>;
+  promoteOrRollbackMemory(action: 'approve' | 'reject' | 'rollback', targetId: string): Promise<{ ok: boolean; supported?: boolean; reason?: string } | void>;
+  toggleRoutine(routineId: string, enabled: boolean): Promise<void>;
+}

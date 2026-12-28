@@ -1,0 +1,725 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { MODEL_OPTIONS, MockRyleClient } from './mockClient.ts';
+import { LiveRyleClient } from './liveClient.ts';
+import { formatTurnCost, isPassingTurnStatus, summarizeTurnCosts } from './types.ts';
+import { isEpistemicBlock, parseMarkdownBlocks, selectBlocksForDensity, tokenizeInline } from '../utils/chatMarkdown.ts';
+
+test('bootstrap returns locked frontier models and realm workspaces', async () => {
+  const client = new MockRyleClient();
+  const data = await client.bootstrap('personal');
+
+  assert.equal(data.realm, 'personal');
+  assert.ok(data.workspaces.some((w) => w.realm === 'personal'));
+  assert.ok(data.workspaces.some((w) => w.realm === 'work'));
+
+  const ids = new Set(MODEL_OPTIONS.map((m) => m.id));
+  assert.ok(ids.has('claude-opus-5-6'));
+  assert.ok(ids.has('gemini-4-neon'));
+  assert.ok(ids.has('gpt-6.3-astra'));
+  assert.ok(ids.has('local-ollama'));
+});
+
+test('sendChat escalates strictly on high-risk or quant tasks in auto mode', async () => {
+  const client = new MockRyleClient();
+
+  const localTurn = await client.sendChat({
+    workspaceId: 'ws-acme',
+    prompt: 'format readme list',
+    modelMode: 'auto',
+    modelId: 'auto',
+    effort: 'med',
+    attachment: null,
+  });
+  assert.equal(localTurn.brand, 'ollama');
+  assert.equal(localTurn.costUsd, 0);
+  assert.equal(localTurn.handover, undefined);
+
+  const opusTurn = await client.sendChat({
+    workspaceId: 'ws-acme',
+    prompt: 'audit checkout race condition',
+    modelMode: 'auto',
+    modelId: 'auto',
+    effort: 'med',
+    attachment: null,
+  });
+  assert.equal(opusTurn.modelId, 'claude-opus-5-6');
+  assert.ok(opusTurn.handover);
+  assert.equal(opusTurn.handover?.toName, 'Claude Opus 5.6');
+
+  const astraTurn = await client.sendChat({
+    workspaceId: 'ws-acme',
+    prompt: 'run scientific benchmark on lock throughput',
+    modelMode: 'auto',
+    modelId: 'auto',
+    effort: 'high',
+    attachment: null,
+  });
+  assert.equal(astraTurn.modelId, 'gpt-6.3-astra');
+  assert.ok(astraTurn.handover);
+});
+
+test('connector capability, market install, research query, and routine toggles work', async () => {
+  const client = new MockRyleClient();
+
+  await client.setConnectorCapability('a-slack', 'read_only');
+  const receipt = await client.installMarketPack('mk-2');
+  assert.deepEqual(receipt, { sha256Verified: true, hygienePassed: true });
+
+  const docs = await client.queryResearchTopic('top-1', 'contribution', 'hybrid');
+  assert.ok(docs.length >= 1);
+
+  await client.toggleRoutine('rt-2', true);
+  const refreshed = await client.bootstrap('personal');
+  assert.equal(refreshed.connectors.find((c) => c.id === 'a-slack')?.capability, 'read_only');
+  assert.equal(refreshed.marketPacks.find((p) => p.id === 'mk-2')?.installed, true);
+  assert.equal(refreshed.routines.find((r) => r.id === 'rt-2')?.enabled, true);
+});
+
+test('LiveRyleClient falls back cleanly to mock when daemon is unreachable', async () => {
+  const client = new LiveRyleClient('http://127.0.0.1:1');
+  const data = await client.bootstrap('personal');
+  assert.equal(client.isLive, false);
+  assert.equal(client.mode, 'mock');
+  assert.ok(data.workspaces.length >= 1);
+
+  const suite = await client.runEvalSuite('ws-acme', 'v1.2');
+  assert.equal(suite.source, 'demo');
+
+  const queryRes = await client.queryTopicLive('ws-acme', 'top-1', 'contribution', 'hybrid');
+  assert.equal(queryRes.source, 'demo');
+  assert.ok(queryRes.hits.length >= 1);
+
+  const memSnap = await client.listMemory();
+  assert.equal(memSnap.source, 'demo');
+  assert.equal(memSnap.memoryMdCapBytes, 8192);
+
+  const runRes = await client.runRoutineNow('rt-3', 'Weekly Memory Compaction');
+  assert.equal(runRes.ok, true);
+  assert.equal(runRes.entry.badge, 'Demo');
+
+  const chats = await client.listChats('ws-acme');
+  assert.deepEqual(chats, []);
+
+  const traces = await client.recentTraces(10);
+  assert.equal(traces.source, 'demo');
+
+  // CAX-008: sealSecret fails closed when daemon is offline
+  const sec = await client.sealSecret('ws-acme', 'API_KEY', 'secret-val');
+  assert.equal(sec.ok, false);
+  assert.equal(sec.stored, false);
+  assert.equal(sec.status, 'unavailable');
+});
+
+test('LiveRyleClient never silently falls back to mock on failed live chat.send (CAX-001)', async () => {
+  const client = new LiveRyleClient('http://127.0.0.1:1');
+  // Simulate an active live session whose GET /health fails before any POST dispatch
+  (client as unknown as { _live: boolean })._live = true;
+  const reply = await client.sendChat({
+    workspaceId: 'ws-acme',
+    userTurnId: 'u-drop-1',
+    prompt: 'hello live',
+    modelMode: 'auto',
+    modelId: 'auto',
+    effort: 'med',
+    attachment: null,
+  });
+  assert.equal(reply.executionStatus, 'failed');
+  assert.equal(reply.dispatched, false);
+  assert.equal(reply.costUsd, 0);
+
+  const streamReply = await client.sendChatStream(
+    {
+      workspaceId: 'ws-acme',
+      userTurnId: 'u-drop-2',
+      prompt: 'hello stream',
+      modelMode: 'auto',
+      modelId: 'auto',
+      effort: 'med',
+      attachment: null,
+    },
+    () => {}
+  );
+  assert.equal(streamReply.executionStatus, 'failed');
+  assert.equal(streamReply.dispatched, false);
+  assert.equal(streamReply.costUsd, 0);
+});
+
+test('LiveRyleClient never silently transitions a failed live session into demo mode (CAX-033)', async () => {
+  const origFetch = globalThis.fetch;
+  let mode: 'live' | 'unauthorized' | 'recovered' = 'live';
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith('/health')) {
+      return new Response(
+        JSON.stringify({ ok: true, app: 'ryle-daemon', daemonId: 'd-test-1', authRequired: true }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (mode === 'unauthorized') {
+      return new Response(JSON.stringify({ error: { message: 'unauthorized' } }), { status: 401 });
+    }
+    if (url.endsWith('/stream')) {
+      const turn = {
+        id: 't-live-stream',
+        role: 'assistant',
+        content: 'Recovered live stream',
+        timestamp: '12:00',
+        modelId: 'local-ollama',
+        modelName: 'local-ollama',
+        costUsd: 0,
+        executionStatus: 'responded',
+        dispatched: true,
+      };
+      const body = `data: ${JSON.stringify({ type: 'delta', text: 'Recovered live stream' })}\n\ndata: ${JSON.stringify({ type: 'done', turn })}\n\n`;
+      return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+    }
+    const parsed = JSON.parse(String(init?.body || '{}')) as { method?: string };
+    if (parsed.method === 'session.bootstrap') {
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          result: {
+            ollamaDetected: true,
+            ollamaModels: ['qwen2.5-coder:14b'],
+            traceChainVerified: true,
+            traceEntries: 1,
+            capabilities: {},
+            installedPacks: [],
+            routines: {},
+            secretKeys: [],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        result: {
+          id: 't-live-1',
+          role: 'assistant',
+          content: 'Live reply',
+          timestamp: '12:00',
+          modelId: 'local-ollama',
+          modelName: 'local-ollama',
+          costUsd: null,
+          executionStatus: 'responded',
+          dispatched: true,
+        },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const client = new LiveRyleClient('http://127.0.0.1:17420');
+    let mockCalls = 0;
+    const fb = (client as unknown as { fallback: MockRyleClient }).fallback;
+    const origSend = fb.sendChat.bind(fb);
+    fb.sendChat = async (p) => {
+      mockCalls += 1;
+      return origSend(p);
+    };
+
+    // 1. Live connect succeeds
+    await client.bootstrap('personal');
+    assert.equal(client.isLive, true);
+
+    // 2. 401 disconnects live session
+    mode = 'unauthorized';
+    const failedFirst = await client.sendChat({
+      workspaceId: 'ws-acme',
+      prompt: 'trigger 401',
+      modelMode: 'auto',
+      modelId: 'auto',
+      effort: 'med',
+      attachment: null,
+    });
+    assert.equal(failedFirst.executionStatus, 'failed');
+    assert.equal(client.isLive, false);
+
+    // 3. Subsequent sendChat and sendChatStream while offline MUST NOT invoke mock fallback
+    const offlineChat = await client.sendChat({
+      workspaceId: 'ws-acme',
+      prompt: 'still offline',
+      modelMode: 'auto',
+      modelId: 'auto',
+      effort: 'med',
+      attachment: null,
+    });
+    assert.equal(offlineChat.executionStatus, 'failed');
+    assert.equal(offlineChat.dispatched, false);
+    assert.equal(offlineChat.costUsd, null);
+
+    const offlineStream = await client.sendChatStream(
+      {
+        workspaceId: 'ws-acme',
+        prompt: 'still offline stream',
+        modelMode: 'auto',
+        modelId: 'auto',
+        effort: 'med',
+        attachment: null,
+      },
+      () => {}
+    );
+    assert.equal(offlineStream.executionStatus, 'failed');
+    assert.equal(offlineStream.dispatched, false);
+    assert.equal(offlineStream.costUsd, null);
+    assert.equal(mockCalls, 0);
+
+    // 4. Recovery after reconnect restores live chat & stream
+    mode = 'recovered';
+    await client.bootstrap('personal');
+    assert.equal(client.isLive, true);
+    const recoveredStream = await client.sendChatStream(
+      {
+        workspaceId: 'ws-acme',
+        prompt: 'back online',
+        modelMode: 'auto',
+        modelId: 'auto',
+        effort: 'med',
+        attachment: null,
+      },
+      () => {}
+    );
+    assert.equal(recoveredStream.executionStatus, 'responded');
+    assert.equal(mockCalls, 0);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('LiveRyleClient rejects missing or mismatched daemonId and authRequired=false (CAX-025)', async () => {
+  const origFetch = globalThis.fetch;
+  let healthPayload: Record<string, unknown> = { ok: true, app: 'ryle-daemon', authRequired: true };
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify(healthPayload), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })) as typeof fetch;
+
+  try {
+    const clientMissingId = new LiveRyleClient('http://127.0.0.1:17420');
+    (clientMissingId as unknown as { _expectedDaemonId: string })._expectedDaemonId = 'expected-id';
+    (clientMissingId as unknown as { _wasEverLive: boolean })._wasEverLive = true;
+    await assert.rejects(() => clientMissingId.bootstrap('personal'), /missing or mismatch/i);
+
+    healthPayload = { ok: true, app: 'ryle-daemon', daemonId: 'wrong-id', authRequired: true };
+    const clientWrongId = new LiveRyleClient('http://127.0.0.1:17420');
+    (clientWrongId as unknown as { _expectedDaemonId: string })._expectedDaemonId = 'expected-id';
+    (clientWrongId as unknown as { _wasEverLive: boolean })._wasEverLive = true;
+    await assert.rejects(() => clientWrongId.bootstrap('personal'), /missing or mismatch/i);
+
+    healthPayload = { ok: true, app: 'ryle-daemon', daemonId: 'expected-id', authRequired: false };
+    const clientNoAuth = new LiveRyleClient('http://127.0.0.1:17420');
+    (clientNoAuth as unknown as { _expectedDaemonId: string })._expectedDaemonId = 'expected-id';
+    (clientNoAuth as unknown as { _wasEverLive: boolean })._wasEverLive = true;
+    await assert.rejects(() => clientNoAuth.bootstrap('personal'), /authentication is not enabled/i);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('formatTurnCost and summarizeTurnCosts handle null, undefined, zero, positive, and mixed totals (CAX-050)', () => {
+  assert.equal(formatTurnCost(null), 'Cost unavailable');
+  assert.equal(formatTurnCost(undefined), 'Cost unavailable');
+  assert.equal(formatTurnCost(0), '$0.00');
+  assert.equal(formatTurnCost(0.0042), '$0.0042');
+  assert.equal(formatTurnCost(0.018), '$0.018');
+
+  const mixed = summarizeTurnCosts([
+    { role: 'user', costUsd: undefined },
+    { role: 'assistant', costUsd: 0.018 },
+    { role: 'assistant', costUsd: null },
+  ]);
+  assert.equal(mixed.totalUsd, 0.018);
+  assert.equal(mixed.hasUnknown, true);
+  assert.equal(mixed.label, '$0.018+ (incomplete)');
+
+  const allUnknown = summarizeTurnCosts([{ role: 'assistant', costUsd: null }]);
+  assert.equal(allUnknown.hasUnknown, true);
+  assert.equal(allUnknown.label, 'Cost incomplete');
+});
+
+test('sendChatStream preserves partial delta and marks unknown cost when SSE ends without receipt (CAX-001/CAX-027)', async () => {
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith('/health')) {
+      return new Response(
+        JSON.stringify({ ok: true, app: 'ryle-daemon', daemonId: 'd-sse', authRequired: true }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.endsWith('/stream')) {
+      const partialBody = `data: ${JSON.stringify({ type: 'delta', text: 'Hello' })}\n\n`;
+      return new Response(partialBody, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+    }
+    throw new Error('simulated disconnect after dispatch');
+  }) as typeof fetch;
+
+  try {
+    const client = new LiveRyleClient('http://127.0.0.1:17420');
+    (client as unknown as { _live: boolean })._live = true;
+    (client as unknown as { _wasEverLive: boolean })._wasEverLive = true;
+
+    const deltas: string[] = [];
+    const res = await client.sendChatStream(
+      {
+        workspaceId: 'ws-acme',
+        userTurnId: 'u-sse-1',
+        prompt: 'say hello',
+        modelMode: 'auto',
+        modelId: 'auto',
+        effort: 'med',
+        attachment: null,
+      },
+      (c) => deltas.push(c)
+    );
+    assert.deepEqual(deltas, ['Hello']);
+    assert.equal(res.content, 'Hello');
+    assert.equal(res.executionStatus, 'interrupted');
+    assert.equal(res.dispatched, true);
+    assert.equal(res.costUsd, null);
+    assert.match(res.id, /u-sse-1/);
+
+    // Ambiguous RPC disconnect after dispatch also marks interrupted + null cost
+    const rpcDrop = await client.sendChat({
+      workspaceId: 'ws-acme',
+      userTurnId: 'u-rpc-1',
+      prompt: 'dropped rpc',
+      modelMode: 'auto',
+      modelId: 'auto',
+      effort: 'med',
+      attachment: null,
+    });
+    assert.equal(rpcDrop.executionStatus, 'interrupted');
+    assert.equal(rpcDrop.dispatched, true);
+    assert.equal(rpcDrop.costUsd, null);
+    assert.match(rpcDrop.id, /u-rpc-1/);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('LiveRyleClient exposes embeddingMismatch reason, preserves docRevision, and flags offline saveSettings ok=false (CAX-037/039/051)', async () => {
+  const offline = new LiveRyleClient('http://127.0.0.1:1');
+  const saveOffline = await offline.saveSettings({ escalationStopRulePct: 25 });
+  assert.equal(saveOffline.ok, false);
+
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith('/health')) {
+      return new Response(
+        JSON.stringify({ ok: true, app: 'ryle-daemon', daemonId: 'd-rag', authRequired: true }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        result: {
+          status: 'ok',
+          modeUsed: 'keyword',
+          embeddingsConfigured: true,
+          embeddingModel: 'nomic-embed-text:latest@sha256:bbbb',
+          pinnedEmbeddingModel: 'nomic-embed-text:latest@sha256:aaaa',
+          embeddingMismatch: true,
+          realm: 'personal',
+          hits: [
+            {
+              topicId: 't1',
+              docId: 'd1',
+              title: 'Spec',
+              stratum: 'your-docs',
+              page: 1,
+              start_char: 0,
+              end_char: 10,
+              text: 'Exact span',
+              relevanceScore: 0.9,
+              verified: true,
+              docRevision: 'abc123def456',
+              partial: true,
+              ocrEngine: 'apple-vision',
+            },
+          ],
+        },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const live = new LiveRyleClient('http://127.0.0.1:17420');
+    (live as unknown as { _live: boolean })._live = true;
+    const qr = await live.queryTopicLive('ws-acme', 't1', 'Exact', 'hybrid');
+    assert.equal(qr.embeddingMismatch, true);
+    assert.match(qr.reason ?? '', /mismatch/i);
+    assert.equal(qr.hits[0]?.docRevision, 'abc123def456');
+    assert.equal(qr.hits[0]?.partial, true);
+    assert.equal(qr.hits[0]?.ocrEngine, 'apple-vision');
+    assert.match(qr.hits[0]?.citationRef ?? '', /rev abc123def456/);
+    assert.match(qr.hits[0]?.citationRef ?? '', /Matches extracted text/);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('Failed GET /health issues zero POSTs with dispatched=false, and interrupted turns cannot pass (CAX-001/CAX-027)', async () => {
+  const origFetch = globalThis.fetch;
+  let postCount = 0;
+  globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+    if ((init?.method || 'GET').toUpperCase() === 'POST') {
+      postCount += 1;
+    }
+    return new Response('down', { status: 503 });
+  }) as typeof fetch;
+
+  try {
+    const client = new LiveRyleClient('http://127.0.0.1:17420');
+    (client as unknown as { _live: boolean })._live = true;
+    (client as unknown as { _wasEverLive: boolean })._wasEverLive = true;
+
+    const r1 = await client.sendChat({
+      workspaceId: 'ws-acme',
+      userTurnId: 'u-h1',
+      prompt: 'test health fail',
+      modelMode: 'auto',
+      modelId: 'auto',
+      effort: 'med',
+      attachment: null,
+    });
+    assert.equal(postCount, 0);
+    assert.equal(r1.dispatched, false);
+    assert.equal(r1.executionStatus, 'failed');
+    assert.equal(r1.costUsd, 0);
+
+    const r2 = await client.sendChatStream(
+      {
+        workspaceId: 'ws-acme',
+        userTurnId: 'u-h2',
+        prompt: 'test health fail stream',
+        modelMode: 'auto',
+        modelId: 'auto',
+        effort: 'med',
+        attachment: null,
+      },
+      () => {}
+    );
+    assert.equal(postCount, 0);
+    assert.equal(r2.dispatched, false);
+    assert.equal(r2.executionStatus, 'failed');
+    assert.equal(r2.costUsd, 0);
+
+    assert.equal(isPassingTurnStatus('interrupted'), false);
+    assert.equal(isPassingTurnStatus('failed'), false);
+    assert.equal(isPassingTurnStatus('pending'), false);
+    assert.equal(isPassingTurnStatus('responded'), true);
+    assert.equal(isPassingTurnStatus('completed'), true);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('Malformed HTTP 200 health bodies (empty, invalid JSON, null) issue zero POSTs with dispatched=false (CAX-001/CAX-027)', async () => {
+  const origFetch = globalThis.fetch;
+  for (const body of ['', '{bad-json', 'null']) {
+    let postCount = 0;
+    globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+      if ((init?.method || 'GET').toUpperCase() === 'POST') {
+        postCount += 1;
+      }
+      return new Response(body, { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch;
+
+    try {
+      const client = new LiveRyleClient('http://127.0.0.1:17420');
+      (client as unknown as { _live: boolean })._live = true;
+      (client as unknown as { _wasEverLive: boolean })._wasEverLive = true;
+
+      const r1 = await client.sendChat({
+        workspaceId: 'ws-acme',
+        userTurnId: 'u-mal-1',
+        prompt: 'test malformed health',
+        modelMode: 'auto',
+        modelId: 'auto',
+        effort: 'med',
+        attachment: null,
+      });
+      assert.equal(postCount, 0);
+      assert.equal(r1.dispatched, false);
+      assert.equal(r1.executionStatus, 'failed');
+      assert.equal(r1.costUsd, 0);
+
+      const r2 = await client.sendChatStream(
+        {
+          workspaceId: 'ws-acme',
+          userTurnId: 'u-mal-2',
+          prompt: 'test malformed health stream',
+          modelMode: 'auto',
+          modelId: 'auto',
+          effort: 'med',
+          attachment: null,
+        },
+        () => {}
+      );
+      assert.equal(postCount, 0);
+      assert.equal(r2.dispatched, false);
+      assert.equal(r2.executionStatus, 'failed');
+      assert.equal(r2.costUsd, 0);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  }
+});
+
+test('parseMarkdownBlocks renders F-shaped structure safely and keeps streaming tail plain (Phase 1A)', () => {
+  const sample = [
+    '## Refund Summary',
+    '',
+    'Annual plans now have 14 days to request a refund.',
+    '',
+    '- **Window:** 14 calendar days from charge',
+    '- **Scope:** Applies to `annual-pro` plans',
+    '',
+    '```python',
+    'def eligible(days: int) -> bool:',
+    '    return days <= 14',
+    '```',
+    '',
+    '| Plan | Days |',
+    '| --- | --- |',
+    '| Annual | 14 |',
+  ].join('\n');
+
+  const blocks = parseMarkdownBlocks(sample, false);
+  assert.equal(blocks[0]?.type, 'heading');
+  assert.equal(blocks[1]?.type, 'paragraph');
+  assert.equal(blocks[2]?.type, 'list');
+  assert.equal(blocks[3]?.type, 'code');
+  assert.equal(blocks[4]?.type, 'table');
+
+  const inline = tokenizeInline('**Window:** 14 days (`annual-pro`) <script>alert(1)</script>');
+  assert.equal(inline[0]?.type, 'bold');
+  assert.equal(inline[2]?.type, 'code');
+  assert.equal(inline[3]?.type, 'text');
+  assert.match(inline[3]?.text ?? '', /<script>/);
+
+  // Streaming keeps completed blocks frozen and leaves unfinished tail plain
+  const streaming = parseMarkdownBlocks('First completed paragraph.\n\n**Unfinished', true);
+  assert.equal(streaming.length, 2);
+  assert.equal(streaming[0]?.type, 'paragraph');
+  assert.equal(streaming[1]?.type, 'plain');
+
+  // Overview-Detail Brief mode preserves lead signal + epistemic assumptions block
+  const withAssumptions = parseMarkdownBlocks(
+    'Direct answer up front.\n\n- **Detail:** long supporting bullet\n\nAssumptions: Verified only against local mock.',
+    false
+  );
+  assert.equal(isEpistemicBlock(withAssumptions[2]!), true);
+  const brief = selectBlocksForDensity(withAssumptions, 'brief');
+  assert.equal(brief.length, 2);
+  assert.equal(brief[0]?.type, 'paragraph');
+  assert.equal(isEpistemicBlock(brief[1]!), true);
+});
+
+test('LiveRyleClient renameChat and getRequestStatus call scoped RPCs (Phase 1)', async () => {
+  const origFetch = globalThis.fetch;
+  const seenMethods: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith('/health')) {
+      return new Response(
+        JSON.stringify({ ok: true, app: 'ryle-daemon', daemonId: 'd-p1', authRequired: true }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    const body = JSON.parse(String(init?.body || '{}')) as { method?: string };
+    if (body.method) seenMethods.push(body.method);
+    if (body.method === 'chats.rename') {
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { ok: true, title: 'Renamed' } }), { status: 200 });
+    }
+    return new Response(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        result: { ok: true, found: true, status: 'responded', inFlight: false, assistantTurn: { id: 'a1', role: 'assistant', content: 'Recovered', timestamp: '12:00' } },
+      }),
+      { status: 200 }
+    );
+  }) as typeof fetch;
+
+  try {
+    const client = new LiveRyleClient('http://127.0.0.1:17420');
+    (client as unknown as { _live: boolean })._live = true;
+    const ren = await client.renameChat('ws-1', 'th-1', 'Renamed');
+    assert.equal(ren.ok, true);
+    const req = await client.getRequestStatus('ws-1', 'th-1', 'u-1');
+    assert.equal(req.found, true);
+    assert.equal(req.assistantTurn?.content, 'Recovered');
+    assert.deepEqual(seenMethods, ['chats.rename', 'chats.getRequest']);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('LiveRyleClient telemetrySummary returns structured daemon metrics (Phase 3)', async () => {
+  const offline = new LiveRyleClient('http://127.0.0.1:1');
+  const demoSumm = await offline.telemetrySummary();
+  assert.equal(demoSumm.source, 'demo');
+  assert.equal(demoSumm.totalRuns, 0);
+
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith('/health')) {
+      return new Response(
+        JSON.stringify({ ok: true, app: 'ryle-daemon', daemonId: 'd-p3', authRequired: true }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        result: {
+          ok: true,
+          realm: 'work',
+          windowDays: 30,
+          totalRuns: 3,
+          completedRuns: 3,
+          failedRuns: 0,
+          interruptedRuns: 0,
+          escalationNumerator: 1,
+          escalationDenominator: 2,
+          escalationRate: 0.5,
+          stopRulePct: 40,
+          advisoryTriggered: false,
+          medianLatencyMs: 420,
+          knownSpendUsd: '0.0180',
+          unknownCostCount: 1,
+          lastRoute: { modelId: 'claude-opus-5-6', harnessId: 'har-coder:backup', selectionReason: 'cli:claude', status: 'responded', costUsd: 0.018, tsMs: 1234 },
+          byHarness: {},
+        },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const live = new LiveRyleClient('http://127.0.0.1:17420');
+    (live as unknown as { _live: boolean })._live = true;
+    const summ = await live.telemetrySummary('ws-tel', 30);
+    assert.equal(summ.source, 'daemon');
+    assert.equal(summ.totalRuns, 3);
+    assert.equal(summ.unknownCostCount, 1);
+    assert.equal(summ.lastRoute?.modelId, 'claude-opus-5-6');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

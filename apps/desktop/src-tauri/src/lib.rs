@@ -1,0 +1,198 @@
+use serde::Serialize;
+use std::fs::File;
+use std::io::Read;
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
+use tauri::{LogicalSize, Manager, RunEvent, Size};
+
+const PREFERRED_PORT: u16 = 17420;
+
+struct ManagedDaemon {
+    child: Mutex<Option<Child>>,
+    url: String,
+    token: String,
+    daemon_id: String,
+    spawned: bool,
+    saved_bounds: Mutex<Option<(u32, u32)>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HostRuntimeInfo {
+    platform: &'static str,
+    arch: &'static str,
+    transport_mode: &'static str,
+    shell_version: &'static str,
+    daemon_url: String,
+    daemon_token: String,
+    daemon_id: String,
+    daemon_managed: bool,
+}
+
+/// Fail-closed cryptographic session token generator (CAX-025).
+fn generate_session_token() -> Result<String, String> {
+    let mut bytes = [0u8; 32];
+    let mut f = File::open("/dev/urandom").map_err(|e| format!("Failed to open /dev/urandom: {e}"))?;
+    f.read_exact(&mut bytes).map_err(|e| format!("Failed to read entropy: {e}"))?;
+    if bytes.iter().all(|&b| b == 0) {
+        return Err("Entropy source returned all-zero bytes".to_string());
+    }
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Pick a free loopback port, failing closed if loopback bind fails (CAX-007, CAX-025).
+fn pick_free_loopback_port() -> Result<u16, String> {
+    if let Ok(l) = TcpListener::bind(("127.0.0.1", PREFERRED_PORT)) {
+        drop(l);
+        return Ok(PREFERRED_PORT);
+    }
+    let l = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| format!("Failed to bind ephemeral loopback port: {e}"))?;
+    let port = l.local_addr().map_err(|e| format!("Failed to read bound port: {e}"))?.port();
+    drop(l);
+    Ok(port)
+}
+
+fn find_ryle_src_dir() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(macos_dir) = exe.parent() {
+            let bundled = macos_dir.join("../Resources/ryle-bundle/src");
+            if bundled.join("ryle/daemon.py").is_file() {
+                return Some(bundled);
+            }
+        }
+    }
+    let dev_src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../src");
+    if dev_src.join("ryle/daemon.py").is_file() {
+        return Some(dev_src);
+    }
+    None
+}
+
+fn spawn_local_daemon(port: u16, token: &str, daemon_id: &str) -> Option<Child> {
+    let src_dir = find_ryle_src_dir()?;
+    let mut cmd = Command::new("python3");
+    cmd.arg("-m")
+        .arg("ryle.cli")
+        .arg("daemon")
+        .arg("--port")
+        .arg(port.to_string())
+        .env("PYTHONPATH", src_dir)
+        .env("RYLE_DAEMON_TOKEN", token)
+        .env("RYLE_DAEMON_ID", daemon_id)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    cmd.spawn().ok()
+}
+
+#[tauri::command]
+fn get_host_runtime_info(state: tauri::State<'_, ManagedDaemon>) -> HostRuntimeInfo {
+    HostRuntimeInfo {
+        platform: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+        transport_mode: "local-loopback-bearer",
+        shell_version: env!("CARGO_PKG_VERSION"),
+        daemon_url: state.url.clone(),
+        daemon_token: state.token.clone(),
+        daemon_id: state.daemon_id.clone(),
+        daemon_managed: state.spawned,
+    }
+}
+
+#[tauri::command]
+fn window_close(window: tauri::Window) {
+    let _ = window.close();
+}
+
+#[tauri::command]
+fn window_minimize(window: tauri::Window) {
+    let _ = window.minimize();
+}
+
+#[tauri::command]
+fn window_toggle_maximize(window: tauri::Window) {
+    if window.is_maximized().unwrap_or(false) {
+        let _ = window.unmaximize();
+    } else {
+        let _ = window.maximize();
+    }
+}
+
+#[tauri::command]
+fn window_start_drag(window: tauri::Window) {
+    let _ = window.start_dragging();
+}
+
+#[tauri::command]
+fn window_set_widget_mode(window: tauri::Window, state: tauri::State<'_, ManagedDaemon>, enabled: bool) {
+    if enabled {
+        if let (Ok(sz), Ok(scale)) = (window.inner_size(), window.scale_factor()) {
+            let lw = ((sz.width as f64) / scale).round().max(620.0) as u32;
+            let lh = ((sz.height as f64) / scale).round().max(560.0) as u32;
+            if let Ok(mut guard) = state.saved_bounds.lock() {
+                *guard = Some((lw, lh));
+            }
+        }
+        let _ = window.unmaximize();
+        let _ = window.set_min_size(Some(Size::Logical(LogicalSize::new(320.0, 420.0))));
+        let _ = window.set_size(Size::Logical(LogicalSize::new(360.0, 500.0)));
+        let _ = window.set_always_on_top(true);
+    } else {
+        let _ = window.set_always_on_top(false);
+        let _ = window.set_min_size(Some(Size::Logical(LogicalSize::new(620.0, 560.0))));
+        let (rw, rh) = state
+            .saved_bounds
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .unwrap_or((1360, 860));
+        let _ = window.set_size(Size::Logical(LogicalSize::new(rw as f64, rh as f64)));
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let token = generate_session_token().expect("fail-closed: unable to generate cryptographic daemon token");
+    let daemon_id = generate_session_token()
+        .map(|s| s[..16].to_string())
+        .expect("fail-closed: unable to generate daemon identity");
+    let port = pick_free_loopback_port().expect("fail-closed: unable to bind loopback port");
+    let url = format!("http://127.0.0.1:{port}");
+    let child = spawn_local_daemon(port, &token, &daemon_id);
+    let spawned = child.is_some();
+
+    let app = tauri::Builder::default()
+        .manage(ManagedDaemon {
+            child: Mutex::new(child),
+            url,
+            token,
+            daemon_id,
+            spawned,
+            saved_bounds: Mutex::new(None),
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_host_runtime_info,
+            window_close,
+            window_minimize,
+            window_toggle_maximize,
+            window_start_drag,
+            window_set_widget_mode
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building Ryle desktop application");
+
+    app.run(|app_handle, event| {
+        if let RunEvent::Exit = event {
+            if let Some(state) = app_handle.try_state::<ManagedDaemon>() {
+                if let Ok(mut guard) = state.child.lock() {
+                    if let Some(mut proc_child) = guard.take() {
+                        let _ = proc_child.kill();
+                        let _ = proc_child.wait();
+                    }
+                }
+            }
+        }
+    });
+}

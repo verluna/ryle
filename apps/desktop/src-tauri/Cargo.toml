@@ -1,0 +1,25 @@
+[package]
+name = "ryle-desktop"
+version = "0.9.0"
+description = "Ryle Desktop Shell (macOS-first Tauri v2 host for Ryle Kernel)"
+authors = ["Verluna"]
+edition = "2021"
+
+[lib]
+name = "ryle_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["macos-private-api"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

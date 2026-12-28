@@ -7,6 +7,8 @@ dist/
 build/
 .pytest_cache/
 node_modules/
+apps/desktop/src-tauri/target/
+apps/desktop/dist-macos/
 .wrangler/
 .DS_Store
 *.log

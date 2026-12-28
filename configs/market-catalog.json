@@ -1,0 +1,114 @@
+{
+  "schemaVersion": "1.0.0",
+  "packs": [
+    {
+      "id": "oss-voice-mlx",
+      "kind": "plugins",
+      "title": "Local Voice Dictation (Parakeet MLX / whisper.cpp)",
+      "author": "Open Source · MIT",
+      "license": "MIT",
+      "repoUrl": "https://github.com/ggml-org/whisper.cpp",
+      "version": "1.0.0",
+      "summary": "100% offline push-to-talk dictation on Apple Silicon MLX and Metal for Chat and Floating Widget with zero cloud audio upload.",
+      "details": "Integrates parakeet-mlx (mlx-community/parakeet-tdt-0.6b-v3) or whisper.cpp locally on Apple Silicon so voice notes transcribe in milliseconds into your active chat or Floating Glass Widget without sending audio to any remote server.",
+      "permissions": "Local microphone buffer only (read-only); zero outbound network sockets; disabled until enabled per workspace.",
+      "commands": [
+        "pip install parakeet-mlx",
+        "parakeet-mlx audio.wav --model mlx-community/parakeet-tdt-0.6b-v3 --output-format txt",
+        "brew install whisper-cpp"
+      ],
+      "smokeEval": "Verify local CLI exits 0 on a 1-second silent WAV fixture with zero network access.",
+      "brand": "ollama"
+    },
+    {
+      "id": "oss-mcp-oauth-pkce",
+      "kind": "plugins",
+      "title": "OAuth 2.1 PKCE Remote MCP Bridge",
+      "author": "Open Source · MIT",
+      "license": "MIT",
+      "repoUrl": "https://github.com/modelcontextprotocol/servers",
+      "version": "1.0.0",
+      "summary": "Connect remote HTTP/SSE MCP servers (Notion, Linear, GitHub, Slack) via loopback 127.0.0.1 OAuth 2.1 PKCE.",
+      "details": "Pairs mcp-remote with official modelcontextprotocol/servers so Ryle can authenticate against remote Streamable HTTP MCP endpoints using audience-bound OAuth 2.1 PKCE tokens sealed in macOS Keychain.",
+      "permissions": "Loopback 127.0.0.1 OAuth callback only; Keychain-sealed bearer tokens; every tool schema scanned by hygiene.py.",
+      "commands": [
+        "npx -y mcp-remote https://mcp.notion.com/mcp",
+        "npx -y @modelcontextprotocol/server-github"
+      ],
+      "smokeEval": "Confirm 401 discovery header parsing and zero plaintext token writes on disk.",
+      "brand": "mcp"
+    },
+    {
+      "id": "oss-docling-pdf",
+      "kind": "skills",
+      "title": "IBM Research Docling (Scientific PDF & TableFormer)",
+      "author": "IBM Research · MIT",
+      "license": "MIT",
+      "repoUrl": "https://github.com/DS4SD/docling",
+      "version": "2.0.0",
+      "summary": "Structured scientific PDF parsing with TableFormer layout recovery (arXiv:2408.09869) wired directly into Ryle Research.",
+      "details": "Automatically picked up by Ryle's local 3-tier scientific OCR cascade whenever installed on PATH, converting dense multi-column academic PDFs and complex merged tables into clean Markdown verified by icm.py.",
+      "permissions": "Local read-only PDF input; zero telemetry; executed with shell=False inside temp sandbox.",
+      "commands": [
+        "uv tool install docling",
+        "docling paper.pdf --to md --output ./out"
+      ],
+      "smokeEval": "Verify docling --version exits 0 and parses a 1-page synthetic table fixture.",
+      "brand": "notebooklm"
+    },
+    {
+      "id": "oss-inspect-promptfoo",
+      "kind": "evals",
+      "title": "UK AISI Inspect AI + Promptfoo Red-Team Suite",
+      "author": "UK AISI & Promptfoo · MIT",
+      "license": "MIT",
+      "repoUrl": "https://github.com/UKGovernmentBEIS/inspect_ai",
+      "version": "1.0.0",
+      "summary": "Scientific agent safety evals, shadow A/B replay, and prompt-injection red-teaming for Evals Studio.",
+      "details": "Combines UK AISI's Inspect AI (with native MCP tool-use evaluation) and Promptfoo local red-teaming so you can stress-test skills, MCP servers, and memory proposals before promotion with cross-family judging (p183).",
+      "permissions": "Sandboxed eval runner only; write-gated to ~/.ryle/profiles/<realm>/evals/.",
+      "commands": [
+        "uv tool install inspect-ai",
+        "npx -y promptfoo@latest eval --no-cache"
+      ],
+      "smokeEval": "Run deterministic 3-case prompt-injection fixture and confirm 0 leaks.",
+      "brand": "openai"
+    },
+    {
+      "id": "oss-cli-anything",
+      "kind": "plugins",
+      "title": "CLI-Anything App Automation Bridges",
+      "author": "HKUDS · MIT",
+      "license": "MIT",
+      "repoUrl": "https://github.com/HKUDS/CLI-Anything",
+      "version": "1.0.0",
+      "summary": "Deterministic --json CLI harnesses for Blender, LibreOffice, and GIMP composable inside Ryle Routines.",
+      "details": "Replaces brittle GUI clicking with structured --json command-line harnesses for desktop creative and office apps, letting Ryle Routines run repeatable pipelines that report verified receipts to your Quiet Inbox.",
+      "permissions": "Allowlisted binaries only (shell=False); workspace-scoped read/write boundary.",
+      "commands": [
+        "cli-anything-blender --json render scene.blend",
+        "cli-anything-libreoffice --json export deck.odp --format pdf"
+      ],
+      "smokeEval": "Confirm structured --json schema output and non-zero exit handling.",
+      "brand": "ryle"
+    },
+    {
+      "id": "oss-tailscale-mesh",
+      "kind": "plugins",
+      "title": "Tailscale Private Mesh Worker",
+      "author": "Tailscale · BSD-3",
+      "license": "BSD-3-Clause",
+      "repoUrl": "https://github.com/tailscale/tailscale",
+      "version": "1.0.0",
+      "summary": "Connect an always-on home desktop or Linux GPU node over WireGuard for nightly evals and heavy local models.",
+      "details": "Uses official Tailscale CLI and WireGuard ACLs to reach a private remote Ryle daemon without exposing any public ports, paired with Ryle's per-session bearer token authentication.",
+      "permissions": "Read-only tailscale status check; explicit user-configured remote peer allowlist.",
+      "commands": [
+        "brew install tailscale",
+        "tailscale status --json"
+      ],
+      "smokeEval": "Verify tailscale status --json reports active tailnet with zero public binds.",
+      "brand": "cloudflare"
+    }
+  ]
+}

@@ -1,0 +1,230 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Ryle Desktop <-> Kernel JSON-RPC Contract",
+  "version": "1.0.0",
+  "transport_modes": ["mock", "local-uds", "remote-tailscale"],
+  "methods": {
+    "session.bootstrap": {
+      "description": "Load active realm, workspaces, locked design tokens, onboarding state, and Ollama auto-detection status.",
+      "params": { "realm": "string" },
+      "result": {
+        "realm": "string",
+        "ollamaDetected": "boolean",
+        "ollamaModels": "string[]",
+        "workspaces": "Workspace[]",
+        "activePack": "string",
+        "traceChainVerified": "boolean",
+        "traceEntries": "number"
+      }
+    },
+    "chat.send": {
+      "description": "Dispatch a user prompt with optional attached doc + Topic Cluster and receive routed turn with explicit executionStatus (responded | failed | blocked | simulated), dispatched flag, optional hairline handover, and persisted pending/completed SQLite turn records.",
+      "params": {
+        "realm": "personal | work",
+        "workspaceId": "string",
+        "threadId": "string",
+        "userTurnId": "string",
+        "prompt": "string",
+        "modelMode": "auto | manual",
+        "modelId": "string",
+        "effort": "low | med | high",
+        "attachment": "{ name: string, topicName: string } | null",
+        "citations": "Array<{ docId: string, topicId: string, title: string, docRevision: string, page: number, startChar: number, endChar: number }>",
+        "fastLane": "boolean",
+        "executeLiveCli": "boolean"
+      }
+    },
+    "chat.undoHandover": {
+      "description": "Record an immutable handover reversal receipt preserving historical model and spend, and route the next turn in this workspace local-only.",
+      "params": { "realm": "personal | work", "workspaceId": "string", "turnId": "string" }
+    },
+    "state.save": {
+      "description": "Atomically persist a realm-scoped UI state slice (favicons, activeHarnesses, customRoutines, customConnectors, workspaces) under an exclusive realm file lock.",
+      "params": { "realm": "personal | work", "key": "favicons | activeHarnesses | customRoutines | customConnectors | workspaces", "value": "any" }
+    },
+    "fs.list": {
+      "description": "List workspace files within a contained local directory while filtering out secret files (.env, keys, certificates).",
+      "params": { "realm": "personal | work", "workspacePath": "string" }
+    },
+    "fs.read": {
+      "description": "Read a contained workspace file with symlink containment and secret-file blocking.",
+      "params": { "realm": "personal | work", "workspacePath": "string", "relPath": "string" }
+    },
+    "cli.probe": {
+      "description": "Probe locally installed CLI harnesses (claude, agy, codex) and local Ollama availability.",
+      "params": { "realm": "personal | work" }
+    },
+    "secrets.set": {
+      "description": "Store a workspace secret in OS Keychain (fail-closed on non-macOS or write failure) and record key metadata only on confirmed storage.",
+      "params": { "realm": "personal | work", "workspaceId": "string", "key": "string", "value": "string" }
+    },
+    "swarm.steer": {
+      "description": "Send mid-flight steering note, pause, resume, or swap model on a running parallel sub-agent lane.",
+      "params": { "laneId": "string", "action": "steer | pause | resume | swap_model", "payload": "string" }
+    },
+    "evals.runSuite": {
+      "description": "Score recorded paired verifier runs via ryle.eval_engine.run_versioned_suite with exact Decimal USD costs, 95% bootstrap CI, p183 cross-family check, and p316 stop-rule audit.",
+      "params": { "realm": "personal | work", "workspaceId": "string", "suiteVersion": "string" }
+    },
+    "connectors.setCapability": {
+      "description": "Update per-workspace capability level (disabled | read_only | write_gated | autonomous_verified) for a model, app, MCP, skill, or guardrail.",
+      "params": { "realm": "personal | work", "connectorId": "string", "capability": "string" }
+    },
+    "market.installPack": {
+      "description": "Compute real SHA-256 over the pack manifest, verify hygiene.scan_text, write a realm-scoped receipt, and record installation.",
+      "params": { "realm": "personal | work", "packId": "string", "manifestText": "string", "expectedSha256Prefix": "string" }
+    },
+    "research.ingestDocument": {
+      "description": "Sanitize and index an approved document into a realm- and workspace-scoped SQLite FTS5 TopicCorpusIndex.",
+      "params": { "realm": "personal | work", "workspaceId": "string", "topicId": "string", "docId": "string", "title": "string", "stratum": "string", "text": "string" }
+    },
+    "research.queryTopic": {
+      "description": "Run Hybrid RAG (SQLite FTS5 BM25 + optional local Ollama embeddings) scoped to a Topic Cluster and verify every citation span.",
+      "params": { "realm": "personal | work", "workspaceId": "string", "topicId": "string", "query": "string", "retrievalMode": "hybrid | intent | keyword" }
+    },
+    "memory.list": {
+      "description": "List realm-isolated refine.py refinements, temporal Memory Vault facts, and exact MEMORY.md byte budget (8,192 B cap).",
+      "params": { "realm": "personal | work" }
+    },
+    "memory.proposeRefinement": {
+      "description": "Propose a local refinement with hygiene scan, p456 authority wall check, and safe_gate external verifier validation.",
+      "params": { "realm": "personal | work", "kind": "prompt | memory | skill | subagent | workflow", "title": "string", "rationale": "string", "content": "string", "verifierCmd": "string" }
+    },
+    "memory.promoteRefinement": {
+      "description": "Disabled in v0.9 (returns status: disabled_in_v09, promoted: false) until paired live evaluation measures each proposed lesson on identical held-out inputs with independent safety verification (CAX-022/CAX-038).",
+      "params": { "realm": "personal | work", "refId": "string", "workspaceId": "string" }
+    },
+    "memory.shadowReplay": {
+      "description": "Compute a recorded-outcome preview over saved workspace cases (or recorded fixture). Does not run paired live evaluation of the proposed lesson and cannot authorize promotion in v0.9 (CAX-022/CAX-038).",
+      "params": { "realm": "personal | work", "workspaceId": "string", "refId": "string" }
+    },
+    "memory.rollbackRefinement": {
+      "description": "Atomically roll back a refinement, rebuild MEMORY.md, and preserve append-only audit history.",
+      "params": { "realm": "personal | work", "refId": "string", "reason": "string" }
+    },
+    "memory.saveFact": {
+      "description": "Persist a temporal Memory Vault fact after hygiene + p456 checks and enforce the 8 KB MEMORY.md cap.",
+      "params": { "realm": "personal | work", "category": "preference | workspace-rule | domain-fact", "statement": "string" }
+    },
+    "memory.setFactState": {
+      "description": "Toggle a stored Memory Vault fact between active and superseded and rebuild MEMORY.md.",
+      "params": { "realm": "personal | work", "factId": "string", "state": "active | superseded" }
+    },
+    "memory.promoteOrRollback": {
+      "description": "Legacy compatibility hook for Z1 Shadow Gate audit logging.",
+      "params": { "workspaceId": "string", "action": "approve | reject | rollback", "targetId": "string" }
+    },
+    "routines.toggle": {
+      "description": "Enable or disable a scheduled local/remote routine.",
+      "params": { "routineId": "string", "enabled": "boolean" }
+    },
+    "routines.runNow": {
+      "description": "Execute a deterministic local verification check for a routine and append a receipt to the realm Quiet Verified Inbox.",
+      "params": { "realm": "personal | work", "routineId": "string", "title": "string", "kind": "string" }
+    },
+    "fs.pickDirectory": {
+      "description": "Open the native macOS Finder folder picker dialog and return the chosen local workspace path.",
+      "params": {}
+    },
+    "ollama.pullModel": {
+      "description": "Pull an Ollama model tag locally via loopback /api/pull without opening a terminal.",
+      "params": { "model": "string" }
+    },
+    "mcp.probe": {
+      "description": "Perform a connectivity-only probe on a local stdio or remote HTTP/SSE MCP server (hygiene + link-local SSRF guard) and optionally save a disabled workspace-scoped grant under realm mcp.json.",
+      "params": { "realm": "personal | work", "workspaceId": "string", "transport": "stdio | http", "name": "string", "endpoint": "string", "save": "boolean" }
+    },
+    "chats.list": {
+      "description": "List persisted SQLite chat threads and turns for a realm and workspace (~/.ryle/profiles/<realm>/chats.sqlite).",
+      "params": { "realm": "personal | work", "workspaceId": "string" }
+    },
+    "chats.create": {
+      "description": "Create a new persisted SQLite chat thread inside the active realm and workspace.",
+      "params": { "realm": "personal | work", "workspaceId": "string", "threadId": "string", "title": "string" }
+    },
+    "chats.delete": {
+      "description": "Delete a persisted chat thread and its turns from the active realm SQLite store, enforcing workspace ownership (CAX-034).",
+      "params": { "realm": "personal | work", "workspaceId": "string", "threadId": "string" }
+    },
+    "chats.rename": {
+      "description": "Rename a persisted chat thread inside the active realm SQLite store, enforcing workspace ownership (CAX-034).",
+      "params": { "realm": "personal | work", "workspaceId": "string", "threadId": "string", "title": "string" }
+    },
+    "chats.getRequest": {
+      "description": "Look up a scoped user request by requestId (userTurnId) in SQLite to recover its execution status or assistant receipt before retrying.",
+      "params": { "realm": "personal | work", "workspaceId": "string", "threadId": "string", "requestId": "string" }
+    },
+    "trace.recent": {
+      "description": "Return recent verified hash-chained trace entries from the active realm trace-audit.jsonl for the Evals Trace Waterfall.",
+      "params": { "realm": "personal | work", "limit": "number" }
+    },
+    "telemetry.summary": {
+      "description": "Return structured SQLite request telemetry summaries (counts, median latency, escalation numerator/denominator, known spend, unknown cost count, and last route) for the active realm.",
+      "params": { "realm": "personal | work", "workspaceId": "string", "windowDays": "number" }
+    },
+    "research.ingestFile": {
+      "description": "Locally extract UTF-8 text and page boundaries from a PDF, DOCX, or text/markdown upload (base64, max 10 MB), scan with hygiene.py, and index into the realm/workspace/topic SQLite FTS5 + embedding corpus.",
+      "params": { "realm": "personal | work", "workspaceId": "string", "topicId": "string", "fileName": "string", "fileBase64": "string", "title": "string", "stratum": "string" }
+    },
+    "mcp.listTools": {
+      "description": "Run a bounded JSON-RPC initialize + tools/list handshake against an allowlisted stdio MCP server and scan returned tool metadata with hygiene.py.",
+      "params": { "realm": "personal | work", "workspaceId": "string", "transport": "stdio | http", "endpoint": "string" }
+    },
+    "mcp.saveGrant": {
+      "description": "Persist workspace-scoped MCP allowedTools and capability under realm mcp.json.",
+      "params": { "realm": "personal | work", "workspaceId": "string", "name": "string", "transport": "stdio | http", "endpoint": "string", "capability": "string", "allowedTools": "string[]" }
+    },
+    "wallpapers.list": {
+      "description": "List custom uploaded environment wallpapers persisted in ~/.ryle/profiles/<realm>/wallpapers/.",
+      "params": { "realm": "personal | work" }
+    },
+    "wallpapers.save": {
+      "description": "Validate image magic bytes (PNG/JPEG/WebP, max 8 MB) and store a custom wallpaper on disk in ~/.ryle/profiles/<realm>/wallpapers/.",
+      "params": { "realm": "personal | work", "name": "string", "dataUrl": "string" }
+    },
+    "wallpapers.delete": {
+      "description": "Delete a persisted custom wallpaper from ~/.ryle/profiles/<realm>/wallpapers/.",
+      "params": { "realm": "personal | work", "id": "string" }
+    },
+    "evals.saveCase": {
+      "description": "Append a real workspace turn into ~/.ryle/profiles/<realm>/evals/<ws_id>.json so evals.runSuite scores workspace-replay suites.",
+      "params": { "realm": "personal | work", "workspaceId": "string", "caseId": "string", "promptSummary": "string", "baselinePassed": "boolean", "candidatePassed": "boolean", "escalated": "boolean" }
+    },
+    "memory.detectFriction": {
+      "description": "Scan realm trace-audit.jsonl for >40% escalation rates (p316) or repeated denials and optionally auto-draft Stage 1 refinement proposals.",
+      "params": { "realm": "personal | work", "autoDraft": "boolean" }
+    },
+    "routines.schedulerStatus": {
+      "description": "Inspect the in-daemon routine scheduler state and last-run dates for the active realm.",
+      "params": { "realm": "personal | work" }
+    },
+    "market.catalog": {
+      "description": "Return curated open-source Ryle Market packs from configs/market-catalog.json with real SHA-256 prefixes and hygiene status.",
+      "params": { "realm": "personal | work" }
+    },
+    "oauth.startPkce": {
+      "description": "Start an ephemeral 127.0.0.1 loopback OAuth 2.1 PKCE (S256) handshake bound to workspaceId and same-host tokenEndpoint without writing verifiers to disk.",
+      "params": { "realm": "personal | work", "workspaceId": "string", "provider": "string", "clientId": "string", "authEndpoint": "string", "tokenEndpoint": "string", "scope": "string" }
+    },
+    "oauth.pollPkce": {
+      "description": "Poll an active OAuth 2.1 PKCE loopback session and seal any exchanged access token strictly in OS Keychain.",
+      "params": { "realm": "personal | work", "workspaceId": "string", "sessionId": "string", "tokenEndpoint": "string" }
+    },
+    "mesh.status": {
+      "description": "Inspect local Tailscale tailnet status (tailscale status --json) and configured remote Ryle worker peer.",
+      "params": { "realm": "personal | work" }
+    },
+    "mesh.setRemotePeer": {
+      "description": "Configure an optional remote Ryle worker URL strictly restricted to Tailscale CGNAT (100.64.0.0/10) or loopback.",
+      "params": { "realm": "personal | work", "peerUrl": "string", "enabled": "boolean" }
+    },
+    "settings.get": {
+      "description": "Return Ring-0 kernel-enforced realm settings (routing, spend cap, swarm concurrency/posture, hygiene, OCR, voice).",
+      "params": { "realm": "personal | work" }
+    },
+    "settings.save": {
+      "description": "Validate and atomically persist realm settings under exclusive flock and record a trace audit receipt.",
+      "params": { "realm": "personal | work", "settings": "RealmSettings" }
+    }
+  }
+}
