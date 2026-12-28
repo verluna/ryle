@@ -63,6 +63,63 @@ export interface PairedEvalCase {
   };
 }
 
+export interface EvalJudgeReport {
+  ok: boolean;
+  workspaceId?: string;
+  status?: string;
+  note?: string;
+  judgeModel?: string;
+  judgeFamily?: string;
+  rubricId?: string;
+  scoredCount?: number;
+  blockedSameFamilyCount?: number;
+  passRate?: number | null;
+  cohensKappa?: { n: number; agreement: number | null; kappa: number | null; note: string };
+  items?: Array<{
+    traceId: string;
+    traceName: string;
+    authorModel: string;
+    authorFamily: string;
+    status: string;
+    passed: boolean | null;
+    score: number | null;
+    reason: string;
+  }>;
+}
+
+export interface ChatReplayReport {
+  ok: boolean;
+  workspaceId: string;
+  status?: string;
+  note?: string;
+  turnCount?: number;
+  baselineModel?: string;
+  candidateModel?: string;
+  judgeModel?: string | null;
+  judgeBlockedSameFamily?: boolean;
+  positionBiasCount?: number;
+  baselineCostUsd?: string;
+  candidateCostUsd?: string;
+  costDeltaUsd?: string;
+  baselineMedianMs?: number;
+  candidateMedianMs?: number;
+  escalationsNeeded?: number;
+  p316Audit?: { escalation_rate: number; threshold: number; decision: string };
+  turns?: Array<{
+    turnId: string;
+    threadTitle: string;
+    prompt: string;
+    baselineOk: boolean;
+    candidateOk: boolean;
+    baselinePreview: string;
+    candidatePreview: string;
+    baselineMs: number;
+    candidateMs: number;
+    judgeVerdict: string | null;
+    swapConsistent: boolean | null;
+  }>;
+}
+
 export interface ShootoutReport {
   ok: boolean;
   workspaceId: string;
@@ -1491,6 +1548,29 @@ export class LiveRyleClient implements RyleTransport {
   }): Promise<{ ok: boolean; settings?: RealmSettings; note?: string }> {
     if (!this._live) return { ok: false, note: 'Start ./ryle daemon to apply recommendations.' };
     return this.rpc('obs.applyRecommendation', params);
+  }
+
+  async runEvalJudge(params: {
+    workspaceId: string;
+    judgeModel: string;
+    rubricId?: string;
+    rubric?: string;
+    limit?: number;
+    traceIds?: string[];
+  }): Promise<EvalJudgeReport> {
+    if (!this._live) return { ok: false, status: 'offline', note: 'Start ./ryle daemon to run Cross-Family AI Judge.' };
+    return this.rpc('evals.runJudge', params);
+  }
+
+  async replayWorkspaceChats(params: {
+    workspaceId: string;
+    baselineModel: string;
+    candidateModel: string;
+    judgeModel?: string;
+    maxTurns?: number;
+  }): Promise<ChatReplayReport> {
+    if (!this._live) return { ok: false, workspaceId: params.workspaceId, status: 'offline', note: 'Start ./ryle daemon to replay workspace chats.' };
+    return this.rpc('evals.replayChats', params);
   }
 
   async promoteRefinement(

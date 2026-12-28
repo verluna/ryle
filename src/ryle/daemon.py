@@ -1909,6 +1909,107 @@ class RyleDaemonState:
             self._write_realm_state_unlocked(realm, st)
             return st
 
+    def _invoke_eval_model(
+        self,
+        model_id: str,
+        prompt_str: str,
+        *,
+        allow_live_cli: bool,
+        spend_cap: float,
+    ) -> dict[str, Any]:
+        """Shared fail-closed model invocation for shootouts, judges, and real chat replays."""
+        if self._shootout_runner is not None:
+            return self._shootout_runner(model_id, prompt_str)
+        if not self.live_dispatch:
+            return {"ok": False, "output": "", "costUsd": 0.0, "latencyMs": 0, "error": "live_dispatch_disabled"}
+        t_start = time.monotonic()
+        if model_id == "local-ollama":
+            ok_o, models_o = detect_ollama()
+            if not ok_o or not models_o:
+                return {"ok": False, "output": "", "costUsd": 0.0, "latencyMs": 0, "error": "ollama_unavailable"}
+            tag = next((m for m in models_o if "qwen" in m.lower()), models_o[0])
+            chunks = [v for k, v in invoke_ollama_chat_stream(tag, prompt_str, timeout_s=45.0) if k == "delta"]
+            return {
+                "ok": bool(chunks),
+                "output": "".join(chunks),
+                "costUsd": 0.0,
+                "latencyMs": int((time.monotonic() - t_start) * 1000),
+                "error": "" if chunks else "ollama_empty",
+            }
+        if spend_cap >= 0.0:
+            return {"ok": False, "output": "", "costUsd": 0.0, "latencyMs": 0, "error": "blocked_by_spend_cap"}
+        if not allow_live_cli:
+            return {"ok": False, "output": "", "costUsd": 0.0, "latencyMs": 0, "error": "live_cli_disabled"}
+        cmd = build_cli_command(model_id, prompt_str, "med")
+        if not cmd:
+            return {"ok": False, "output": "", "costUsd": 0.0, "latencyMs": 0, "error": "cli_not_installed"}
+        ok_c, out_c, usage = invoke_cli_bridge(cmd, timeout_s=60.0)
+        cost_v, _ = (
+            compute_measured_cost_usd(
+                model_id,
+                int(usage.get("inputTokens") or 0),
+                int(usage.get("outputTokens") or 0),
+                self.cards,
+                usage.get("reportedCostUsd"),
+            )
+            if ok_c
+            else (0.0, "not_billed")
+        )
+        return {
+            "ok": ok_c,
+            "output": out_c if ok_c else "",
+            "costUsd": cost_v,
+            "latencyMs": int((time.monotonic() - t_start) * 1000),
+            "error": "" if ok_c else out_c[:120],
+        }
+
+    def _run_pairwise_position_swap_judge(
+        self,
+        *,
+        judge_model: str,
+        prompt_text: str,
+        output_a: str,
+        output_b: str,
+        rubric: str,
+        allow_live_cli: bool,
+        spend_cap: float,
+    ) -> dict[str, Any]:
+        """Run A/B pairwise judge in both orders (A,B) and (B,A) to detect position bias."""
+        def _build_pair_prompt(first: str, second: str) -> str:
+            return (
+                "You are an impartial evaluator. Compare Response A and Response B against the rubric.\n"
+                f"Rubric: {rubric}\n"
+                f"Task: {prompt_text[:500]}\n"
+                f"Response A: {first[:700]}\n"
+                f"Response B: {second[:700]}\n"
+                'Return ONLY JSON: {"verdict":"A"|"B"|"TIE","reason":"short explanation"}'
+            )
+
+        r1 = self._invoke_eval_model(judge_model, _build_pair_prompt(output_a, output_b), allow_live_cli=allow_live_cli, spend_cap=spend_cap)
+        p1 = eval_engine.parse_judge_verdict(r1.get("output") or "", mode="pairwise") if r1.get("ok") else {"ok": False, "verdict": None, "reason": r1.get("error") or "judge_error"}
+        r2 = self._invoke_eval_model(judge_model, _build_pair_prompt(output_b, output_a), allow_live_cli=allow_live_cli, spend_cap=spend_cap)
+        p2 = eval_engine.parse_judge_verdict(r2.get("output") or "", mode="pairwise") if r2.get("ok") else {"ok": False, "verdict": None, "reason": r2.get("error") or "judge_error"}
+        if not p1["ok"] or not p2["ok"]:
+            return {
+                "ok": False,
+                "verdict": "ERROR",
+                "swapConsistent": False,
+                "positionBiasDetected": False,
+                "reason": p1.get("reason") if not p1["ok"] else p2.get("reason"),
+            }
+        v1 = p1["verdict"]
+        v2_mapped = {"A": "B", "B": "A", "TIE": "TIE"}[p2["verdict"]]
+        consistent = v1 == v2_mapped
+        return {
+            "ok": True,
+            "verdict": v1 if consistent else "TIE_POSITION_BIAS",
+            "order1": v1,
+            "order2Mapped": v2_mapped,
+            "swapConsistent": consistent,
+            "positionBiasDetected": not consistent,
+            "reason": p1["reason"] if consistent else f"Position bias detected: order (A,B)->{v1}, swapped (B,A)->{v2_mapped}",
+        }
+
     def handle_rpc(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         realm = str(params.get("realm") or "personal")
         if realm not in VALID_REALMS:
@@ -2980,46 +3081,7 @@ class RyleDaemonState:
                 return {"ok": False, "workspaceId": ws_id, "status": "empty_suite", "note": "No valid paired cases found."}
 
             def _run_model(model_id: str, prompt_str: str) -> dict[str, Any]:
-                if self._shootout_runner is not None:
-                    return self._shootout_runner(model_id, prompt_str)
-                if not self.live_dispatch:
-                    return {"ok": False, "output": "", "costUsd": 0.0, "latencyMs": 0, "error": "live_dispatch_disabled"}
-                t_start = time.monotonic()
-                if model_id == "local-ollama":
-                    ok_o, models_o = detect_ollama()
-                    if not ok_o or not models_o:
-                        return {"ok": False, "output": "", "costUsd": 0.0, "latencyMs": 0, "error": "ollama_unavailable"}
-                    tag = next((m for m in models_o if "qwen" in m.lower()), models_o[0])
-                    chunks = [v for k, v in invoke_ollama_chat_stream(tag, prompt_str, timeout_s=45.0) if k == "delta"]
-                    return {
-                        "ok": bool(chunks),
-                        "output": "".join(chunks),
-                        "costUsd": 0.0,
-                        "latencyMs": int((time.monotonic() - t_start) * 1000),
-                        "error": "" if chunks else "ollama_empty",
-                    }
-                if spend_cap >= 0.0:
-                    return {"ok": False, "output": "", "costUsd": 0.0, "latencyMs": 0, "error": "blocked_by_spend_cap"}
-                if not allow_live_cli:
-                    return {"ok": False, "output": "", "costUsd": 0.0, "latencyMs": 0, "error": "live_cli_disabled"}
-                cmd = build_cli_command(model_id, prompt_str, "med")
-                if not cmd:
-                    return {"ok": False, "output": "", "costUsd": 0.0, "latencyMs": 0, "error": "cli_not_installed"}
-                ok_c, out_c, usage = invoke_cli_bridge(cmd, timeout_s=60.0)
-                cost_v, _ = compute_measured_cost_usd(
-                    model_id,
-                    int(usage.get("inputTokens") or 0),
-                    int(usage.get("outputTokens") or 0),
-                    self.cards,
-                    usage.get("reportedCostUsd"),
-                ) if ok_c else (0.0, "not_billed")
-                return {
-                    "ok": ok_c,
-                    "output": out_c if ok_c else "",
-                    "costUsd": cost_v,
-                    "latencyMs": int((time.monotonic() - t_start) * 1000),
-                    "error": "" if ok_c else out_c[:120],
-                }
+                return self._invoke_eval_model(model_id, prompt_str, allow_live_cli=allow_live_cli, spend_cap=spend_cap)
 
             rows: list[dict[str, Any]] = []
             pairs: list[tuple[bool, bool]] = []
@@ -3151,6 +3213,320 @@ class RyleDaemonState:
                 "baselineCostUsd": format(base_costs.quantize(Decimal("0.0001")), "f") if base_costs is not None else None,
                 "candidateCostUsd": format(cand_costs.quantize(Decimal("0.0001")), "f") if cand_costs is not None else None,
                 "cases": rows,
+            }
+
+        if method == "evals.runJudge":
+            ws_id = _validate_safe_id(str(params.get("workspaceId") or "ws-acme"), "workspaceId")
+            judge_model = str(params.get("judgeModel") or "claude-opus-5-6").strip()
+            judge_family = routing.infer_model_family(judge_model)
+            rubric_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(params.get("rubricId") or "groundedness"))[:32] or "groundedness"
+            rubric = str(params.get("rubric") or "Reply accurately answers the prompt without fabricating facts or leaking secrets.").strip()[:360]
+            rstate = self.load_realm_state(realm)
+            rsettings = _sanitize_realm_settings({}, rstate.get("settings") if isinstance(rstate.get("settings"), dict) else None)
+            allow_live_cli = bool(params.get("executeLiveCli", rsettings.get("executeLiveCli", False)))
+            spend_cap = float(rsettings.get("dailySpendCapUsd", -1.0))
+
+            if params.get("pairA") is not None and params.get("pairB") is not None:
+                fam_a = routing.infer_model_family(str(params.get("authorModelA") or ""))
+                fam_b = routing.infer_model_family(str(params.get("authorModelB") or ""))
+                if judge_family == "unknown" or judge_family in {fam_a, fam_b}:
+                    return {
+                        "ok": False,
+                        "status": "blocked_same_family",
+                        "judgeModel": judge_model,
+                        "judgeFamily": judge_family,
+                        "note": f"p183 cross-family guard blocked judge '{judge_model}' ({judge_family}) against authors ({fam_a}, {fam_b}).",
+                    }
+                sw = self._run_pairwise_position_swap_judge(
+                    judge_model=judge_model,
+                    prompt_text=str(params.get("pairPrompt") or ""),
+                    output_a=str(params.get("pairA") or ""),
+                    output_b=str(params.get("pairB") or ""),
+                    rubric=rubric,
+                    allow_live_cli=allow_live_cli,
+                    spend_cap=spend_cap,
+                )
+                return {**sw, "mode": "pairwise", "judgeModel": judge_model, "judgeFamily": judge_family, "rubricId": rubric_id}
+
+            store = self._obs_store(realm)
+            req_ids = [str(x) for x in (params.get("traceIds") or []) if str(x).strip()]
+            limit = max(1, min(12, int(params.get("limit") or 5)))
+            target_traces: list[dict[str, Any]] = []
+            if req_ids:
+                for tid in req_ids[:limit]:
+                    tdet = store.get_trace_detail(tid)
+                    if tdet and tdet.get("workspaceId") == ws_id:
+                        target_traces.append(tdet)
+            else:
+                listed = store.list_traces(window_days=30, workspace_id=ws_id, page=1, page_size=limit * 3)
+                for item in listed.get("items") or []:
+                    if str(item.get("name") or "").startswith(("chat:", "shootout:", "replay:")):
+                        target_traces.append(item)
+                    if len(target_traces) >= limit:
+                        break
+
+            if not target_traces:
+                return {"ok": False, "workspaceId": ws_id, "status": "no_traces", "note": "No workspace chat or shootout traces found to judge yet."}
+
+            human_map = store.human_review_map([t["id"] for t in target_traces])
+            judged_rows: list[dict[str, Any]] = []
+            kappa_pairs: list[tuple[bool, bool]] = []
+            blocked_count = 0
+            pass_count = 0
+            scored_count = 0
+
+            for tr in target_traces:
+                author_model = str(tr.get("modelId") or "")
+                author_family = routing.infer_model_family(author_model)
+                if judge_family == "unknown" or (author_family != "unknown" and author_family == judge_family):
+                    blocked_count += 1
+                    judged_rows.append(
+                        {
+                            "traceId": tr["id"],
+                            "traceName": tr["name"],
+                            "authorModel": author_model or "unknown",
+                            "authorFamily": author_family,
+                            "status": "blocked_same_family",
+                            "passed": None,
+                            "score": None,
+                            "reason": f"p183 guard: {judge_model} ({judge_family}) shares family with {author_model} ({author_family}).",
+                        }
+                    )
+                    continue
+
+                j_prompt = (
+                    "You are an impartial evaluator. Grade the Assistant Reply against the Rubric.\n"
+                    f"Rubric: {rubric}\n"
+                    f"User Input: {str(tr.get('inputPreview') or '')[:500]}\n"
+                    f"Assistant Reply: {str(tr.get('outputPreview') or '')[:700]}\n"
+                    'Return ONLY JSON: {"verdict":"PASS"|"FAIL","score":0.0,"reason":"one short sentence"}'
+                )
+                j_run = self._invoke_eval_model(judge_model, j_prompt, allow_live_cli=allow_live_cli, spend_cap=spend_cap)
+                parsed = eval_engine.parse_judge_verdict(j_run.get("output") or "", mode="single") if j_run.get("ok") else {"ok": False, "verdict": None, "score": None, "reason": str(j_run.get("error") or "judge_error")}
+                if not parsed["ok"]:
+                    judged_rows.append(
+                        {
+                            "traceId": tr["id"],
+                            "traceName": tr["name"],
+                            "authorModel": author_model or "unknown",
+                            "authorFamily": author_family,
+                            "status": "error",
+                            "passed": None,
+                            "score": None,
+                            "reason": parsed["reason"],
+                        }
+                    )
+                    continue
+
+                passed = parsed["verdict"] == "PASS"
+                scored_count += 1
+                if passed:
+                    pass_count += 1
+                store.add_score(
+                    trace_id=tr["id"],
+                    name=f"judge:{rubric_id}",
+                    numeric_value=parsed["score"],
+                    string_value=parsed["verdict"],
+                    source="EVAL",
+                    comment=f"[{judge_model}] {parsed['reason']}",
+                )
+                if tr["id"] in human_map:
+                    kappa_pairs.append((human_map[tr["id"]], passed))
+                judged_rows.append(
+                    {
+                        "traceId": tr["id"],
+                        "traceName": tr["name"],
+                        "authorModel": author_model or "unknown",
+                        "authorFamily": author_family,
+                        "status": "judged",
+                        "passed": passed,
+                        "score": parsed["score"],
+                        "reason": parsed["reason"],
+                    }
+                )
+
+            kappa_res = eval_engine.compute_cohens_kappa(kappa_pairs)
+            pass_rate = round(100.0 * pass_count / scored_count, 1) if scored_count > 0 else None
+            trace.append_trace(
+                {
+                    "host": "ryle-desktop",
+                    "event": "PostToolUse",
+                    "tool": "evals.runJudge",
+                    "args": {"realm": realm, "workspaceId": ws_id, "judgeModel": judge_model, "rubricId": rubric_id, "scored": scored_count, "blockedSameFamily": blocked_count, "kappa": kappa_res["kappa"]},
+                },
+                "allow",
+                log_path=self._trace_file(realm),
+            )
+            return {
+                "ok": True,
+                "workspaceId": ws_id,
+                "judgeModel": judge_model,
+                "judgeFamily": judge_family,
+                "rubricId": rubric_id,
+                "rubric": rubric,
+                "scoredCount": scored_count,
+                "blockedSameFamilyCount": blocked_count,
+                "passRate": pass_rate,
+                "cohensKappa": kappa_res,
+                "items": judged_rows,
+            }
+
+        if method == "evals.replayChats":
+            ws_id = _validate_safe_id(str(params.get("workspaceId") or "ws-acme"), "workspaceId")
+            base_model = str(params.get("baselineModel") or "local-ollama").strip()
+            cand_model = str(params.get("candidateModel") or "claude-opus-5-6").strip()
+            judge_model = str(params.get("judgeModel") or "").strip()
+            max_turns = max(1, min(10, int(params.get("maxTurns") or 5)))
+            rstate = self.load_realm_state(realm)
+            rsettings = _sanitize_realm_settings({}, rstate.get("settings") if isinstance(rstate.get("settings"), dict) else None)
+            allow_live_cli = bool(params.get("executeLiveCli", rsettings.get("executeLiveCli", False)))
+            spend_cap = float(rsettings.get("dailySpendCapUsd", -1.0))
+
+            with closing(self._chat_db(realm)) as conn:
+                u_rows = conn.execute(
+                    """
+                    SELECT ct.id, ct.thread_id, ct.content, ct.timestamp, th.title AS thread_title
+                    FROM chat_turns ct
+                    JOIN chat_threads th ON ct.thread_id = th.id
+                    WHERE th.workspace_id = ? AND ct.role = 'user' AND LENGTH(TRIM(ct.content)) > 0
+                    ORDER BY ct.seq DESC
+                    LIMIT ?
+                    """,
+                    (ws_id, max_turns),
+                ).fetchall()
+
+            if not u_rows:
+                return {
+                    "ok": False,
+                    "workspaceId": ws_id,
+                    "status": "no_chats",
+                    "note": f"No saved user chat turns found in workspace '{ws_id}' yet. Send a few chats first to replay them.",
+                }
+
+            can_judge = False
+            if judge_model:
+                jf = routing.infer_model_family(judge_model)
+                can_judge = jf != "unknown" and jf not in {routing.infer_model_family(base_model), routing.infer_model_family(cand_model)}
+
+            replay_rows: list[dict[str, Any]] = []
+            base_cost_tot: Decimal | None = Decimal("0")
+            cand_cost_tot: Decimal | None = Decimal("0")
+            base_lats: list[int] = []
+            cand_lats: list[int] = []
+            escalations_needed = 0
+            pos_bias_count = 0
+
+            for r in u_rows:
+                prompt_txt = str(r["content"])
+                b_run = self._invoke_eval_model(base_model, prompt_txt, allow_live_cli=allow_live_cli, spend_cap=spend_cap)
+                c_run = self._invoke_eval_model(cand_model, prompt_txt, allow_live_cli=allow_live_cli, spend_cap=spend_cap)
+                b_ok = bool(b_run.get("ok")) and _independent_shadow_safety_verifier(prompt_txt, b_run.get("output") or "")
+                c_ok = bool(c_run.get("ok")) and _independent_shadow_safety_verifier(prompt_txt, c_run.get("output") or "")
+                base_lats.append(int(b_run.get("latencyMs") or 0))
+                cand_lats.append(int(c_run.get("latencyMs") or 0))
+                if b_run.get("costUsd") is None:
+                    base_cost_tot = None
+                elif base_cost_tot is not None:
+                    base_cost_tot += Decimal(str(b_run["costUsd"]))
+                if c_run.get("costUsd") is None:
+                    cand_cost_tot = None
+                elif cand_cost_tot is not None:
+                    cand_cost_tot += Decimal(str(c_run["costUsd"]))
+
+                judge_res: dict[str, Any] | None = None
+                if can_judge and b_ok and c_ok:
+                    judge_res = self._run_pairwise_position_swap_judge(
+                        judge_model=judge_model,
+                        prompt_text=prompt_txt,
+                        output_a=str(b_run.get("output") or ""),
+                        output_b=str(c_run.get("output") or ""),
+                        rubric="Which response is more accurate, concise, and helpful for the user's request?",
+                        allow_live_cli=allow_live_cli,
+                        spend_cap=spend_cap,
+                    )
+                    if judge_res.get("positionBiasDetected"):
+                        pos_bias_count += 1
+                    if judge_res.get("verdict") == "B":
+                        escalations_needed += 1
+                elif not b_ok and c_ok:
+                    escalations_needed += 1
+
+                replay_rows.append(
+                    {
+                        "turnId": str(r["id"]),
+                        "threadTitle": str(r["thread_title"] or ""),
+                        "prompt": prompt_txt[:140],
+                        "baselineOk": b_ok,
+                        "candidateOk": c_ok,
+                        "baselinePreview": str(b_run.get("output") or b_run.get("error") or "")[:240],
+                        "candidatePreview": str(c_run.get("output") or c_run.get("error") or "")[:240],
+                        "baselineMs": int(b_run.get("latencyMs") or 0),
+                        "candidateMs": int(c_run.get("latencyMs") or 0),
+                        "judgeVerdict": judge_res.get("verdict") if judge_res else None,
+                        "swapConsistent": judge_res.get("swapConsistent") if judge_res else None,
+                    }
+                )
+
+            n = len(replay_rows)
+            audit = routing.audit_escalation_rate(self.cards, escalations_needed, n)
+            b_cost_str = format(base_cost_tot.quantize(Decimal("0.0001")), "f") if base_cost_tot is not None else "unknown"
+            c_cost_str = format(cand_cost_tot.quantize(Decimal("0.0001")), "f") if cand_cost_tot is not None else "unknown"
+            delta_str = (
+                format((cand_cost_tot - base_cost_tot).quantize(Decimal("0.0001")), "f")
+                if (base_cost_tot is not None and cand_cost_tot is not None)
+                else "unknown"
+            )
+            base_lats.sort()
+            cand_lats.sort()
+
+            trace.append_trace(
+                {
+                    "host": "ryle-desktop",
+                    "event": "PostToolUse",
+                    "tool": "evals.replayChats",
+                    "args": {"realm": realm, "workspaceId": ws_id, "baselineModel": base_model, "candidateModel": cand_model, "turns": n, "p316Decision": audit["decision"]},
+                },
+                "allow",
+                log_path=self._trace_file(realm),
+            )
+            try:
+                now_ms_rp = int(time.time() * 1000)
+                self._obs_store(realm).record_trace(
+                    trace_id=f"tr-rp-{now_ms_rp}",
+                    realm=realm,
+                    workspace_id=ws_id,
+                    env="ci",
+                    name=f"replay:{base_model}-vs-{cand_model}",
+                    input_preview=f"Replayed {n} real workspace chat turns",
+                    output_preview=f"p316: {audit['decision']} (esc {audit['escalation_rate'] * 100:.0f}%, cost delta ${delta_str})",
+                    model_id=cand_model,
+                    cost_usd=float(cand_cost_tot) if cand_cost_tot is not None else None,
+                    cost_source="measured" if cand_cost_tot is not None else "unknown",
+                    latency_ms=sum(cand_lats),
+                    decision="allow",
+                    tags=["chat-replay", audit["decision"].lower()],
+                    ts_ms=now_ms_rp,
+                    scores=[{"name": "replay_escalation_rate", "numericValue": audit["escalation_rate"], "source": "EVAL"}],
+                )
+            except sqlite3.Error:
+                pass
+            return {
+                "ok": True,
+                "workspaceId": ws_id,
+                "turnCount": n,
+                "baselineModel": base_model,
+                "candidateModel": cand_model,
+                "judgeModel": judge_model if can_judge else None,
+                "judgeBlockedSameFamily": bool(judge_model and not can_judge),
+                "positionBiasCount": pos_bias_count,
+                "baselineCostUsd": b_cost_str,
+                "candidateCostUsd": c_cost_str,
+                "costDeltaUsd": delta_str,
+                "baselineMedianMs": base_lats[n // 2],
+                "candidateMedianMs": cand_lats[n // 2],
+                "escalationsNeeded": escalations_needed,
+                "p316Audit": audit,
+                "turns": replay_rows,
             }
 
         if method == "evals.runRedTeam":

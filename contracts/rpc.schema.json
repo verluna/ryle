@@ -126,6 +126,14 @@
       "description": "Run a live head-to-head paired model shootout on a workspace's held-out verifiable cases with observable verifiers, independent safety checks, exact Decimal USD costs, median latency, and 95% paired bootstrap CI.",
       "params": { "realm": "personal | work", "workspaceId": "string", "baselineModel": "string", "candidateModel": "string", "maxCases": "number?", "executeLiveCli": "boolean?" }
     },
+    "evals.runJudge": {
+      "description": "Run a cross-family (p183) rubric AI judge over workspace traces or a pairwise A/B comparison with position-swap bias detection and Cohen's kappa calibration against human_review scores.",
+      "params": { "realm": "personal | work", "workspaceId": "string", "judgeModel": "string", "rubric": "string?", "rubricId": "string?", "traceIds": "string[]?", "limit": "number?", "pairPrompt": "string?", "pairA": "string?", "pairB": "string?", "authorModelA": "string?", "authorModelB": "string?", "checkPositionBias": "boolean?", "executeLiveCli": "boolean?" }
+    },
+    "evals.replayChats": {
+      "description": "Replay recent real workspace user prompts from chats.sqlite across baselineModel and candidateModel with independent safety checks, exact Decimal cost delta, p316 break-even verdict, and optional cross-family position-swap judge.",
+      "params": { "realm": "personal | work", "workspaceId": "string", "baselineModel": "string", "candidateModel": "string", "judgeModel": "string?", "maxTurns": "number?", "executeLiveCli": "boolean?" }
+    },
     "evals.runRedTeam": {
       "description": "Execute a live in-process Ring-0 adversarial security battery (prompt hijack, secret paths, hook self-protect, shell metachars, metadata/LAN SSRF, forged shadow seal, SHA-256 trace chain) and log a receipt.",
       "params": { "realm": "personal | work", "workspaceId": "string" }

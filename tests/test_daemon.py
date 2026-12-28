@@ -2508,6 +2508,110 @@ class TestRyleDaemon(unittest.TestCase):
             self.assertIn("fs:applyEdit", trace_names)
             self.assertIn("policy:rec-shadow-strict", trace_names)
 
+    def test_evals_cross_family_judge_position_swap_kappa_and_chat_replay(self) -> None:
+        import json
+        import time
+
+        with tempfile.TemporaryDirectory() as td:
+            st = daemon.RyleDaemonState(base_dir=Path(td), live_dispatch=False)
+            obs = st._obs_store("work")
+            now_ms = int(time.time() * 1000)
+
+            # Seed 3 traces in ws-jr: 2 local-ollama (1 human pass, 1 human fail) + 1 claude-opus-5-6
+            obs.record_trace(
+                trace_id="tr-j1", realm="work", workspace_id="ws-jr", name="chat:auto",
+                input_preview="Fix SQL lock", output_preview="Use FOR UPDATE SKIP LOCKED.",
+                model_id="local-ollama", ts_ms=now_ms,
+                scores=[{"name": "human_review", "numericValue": 1.0, "source": "ANNOTATION"}],
+            )
+            obs.record_trace(
+                trace_id="tr-j2", realm="work", workspace_id="ws-jr", name="chat:auto",
+                input_preview="Explain TLS", output_preview="Unrelated gibberish.",
+                model_id="local-ollama", ts_ms=now_ms + 1,
+                scores=[{"name": "human_review", "numericValue": 0.0, "source": "ANNOTATION"}],
+            )
+            obs.record_trace(
+                trace_id="tr-j3", realm="work", workspace_id="ws-jr", name="chat:auto",
+                input_preview="Audit auth", output_preview="Use Keychain.",
+                model_id="claude-opus-5-6", ts_ms=now_ms + 2,
+            )
+
+            # 1. Cross-family AI Judge: claude-opus-5-6 judges local-ollama traces, BLOCKS same-family claude trace
+            def _mock_judge(model_id: str, prompt: str) -> dict[str, object]:
+                if "Response A:" in prompt and "Response B:" in prompt:
+                    if "BIASED_TEST" in prompt:
+                        # Always picks A regardless of swap -> triggers position bias!
+                        return {"ok": True, "output": '{"verdict":"A","reason":"First looks good"}', "costUsd": 0.002, "latencyMs": 12}
+                    # Consistent winner: whichever side mentions SKIP LOCKED
+                    a_part = prompt.split("Response A:", 1)[1].split("Response B:", 1)[0]
+                    v = "A" if "SKIP LOCKED" in a_part else "B"
+                    return {"ok": True, "output": json.dumps({"verdict": v, "reason": "Mentions SKIP LOCKED"}), "costUsd": 0.002, "latencyMs": 12}
+                if "SKIP LOCKED" in prompt:
+                    return {"ok": True, "output": '{"verdict":"PASS","score":1.0,"reason":"Accurate"}', "costUsd": 0.001, "latencyMs": 10}
+                return {"ok": True, "output": '{"verdict":"FAIL","score":0.0,"reason":"Off-topic"}', "costUsd": 0.001, "latencyMs": 10}
+
+            st._shootout_runner = _mock_judge
+            j_res = st.handle_rpc(
+                "evals.runJudge",
+                {"realm": "work", "workspaceId": "ws-jr", "judgeModel": "claude-opus-5-6", "rubricId": "accuracy", "traceIds": ["tr-j1", "tr-j2", "tr-j3"]},
+            )
+            self.assertTrue(j_res["ok"])
+            self.assertEqual(j_res["scoredCount"], 2)
+            self.assertEqual(j_res["blockedSameFamilyCount"], 1)
+            self.assertEqual(j_res["cohensKappa"]["n"], 2)
+            self.assertEqual(j_res["cohensKappa"]["kappa"], 1.0)
+
+            # 2. Pairwise position-swap bias detection (consistent vs biased flip)
+            pair_ok = st.handle_rpc(
+                "evals.runJudge",
+                {
+                    "realm": "work", "workspaceId": "ws-jr", "judgeModel": "gemini-4-neon",
+                    "pairPrompt": "Lock row", "pairA": "FOR UPDATE", "pairB": "FOR UPDATE SKIP LOCKED",
+                    "authorModelA": "local-ollama", "authorModelB": "claude-opus-5-6",
+                },
+            )
+            self.assertTrue(pair_ok["ok"])
+            self.assertEqual(pair_ok["verdict"], "B")
+            self.assertTrue(pair_ok["swapConsistent"])
+            self.assertFalse(pair_ok["positionBiasDetected"])
+
+            pair_bias = st.handle_rpc(
+                "evals.runJudge",
+                {
+                    "realm": "work", "workspaceId": "ws-jr", "judgeModel": "gemini-4-neon",
+                    "pairPrompt": "BIASED_TEST", "pairA": "Answer 1", "pairB": "Answer 2",
+                    "authorModelA": "local-ollama", "authorModelB": "claude-opus-5-6",
+                },
+            )
+            self.assertTrue(pair_bias["ok"])
+            self.assertEqual(pair_bias["verdict"], "TIE_POSITION_BIAS")
+            self.assertTrue(pair_bias["positionBiasDetected"])
+
+            # 3. Replay real workspace chats from chats.sqlite with workspace isolation + p316 verdict
+            st.handle_rpc("chat.send", {"realm": "work", "workspaceId": "ws-jr", "threadId": "th-r1", "prompt": "Lock row safely", "modelMode": "manual", "modelId": "local-ollama"})
+            st.handle_rpc("chat.send", {"realm": "work", "workspaceId": "ws-other", "threadId": "th-r2", "prompt": "Other workspace secret", "modelMode": "manual", "modelId": "local-ollama"})
+
+            def _mock_replay(model_id: str, prompt: str) -> dict[str, object]:
+                if model_id == "gemini-4-neon":
+                    return _mock_judge(model_id, prompt)
+                if model_id == "local-ollama":
+                    return {"ok": True, "output": "Use FOR UPDATE", "costUsd": 0.0, "latencyMs": 30}
+                return {"ok": True, "output": "Use FOR UPDATE SKIP LOCKED", "costUsd": 0.015, "latencyMs": 120}
+
+            st._shootout_runner = _mock_replay
+            rp = st.handle_rpc(
+                "evals.replayChats",
+                {"realm": "work", "workspaceId": "ws-jr", "baselineModel": "local-ollama", "candidateModel": "claude-opus-5-6", "judgeModel": "gemini-4-neon"},
+            )
+            self.assertTrue(rp["ok"])
+            self.assertEqual(rp["turnCount"], 1)
+            self.assertEqual(rp["turns"][0]["prompt"], "Lock row safely")
+            self.assertEqual(rp["turns"][0]["judgeVerdict"], "B")
+            self.assertEqual(rp["baselineCostUsd"], "0.0000")
+            self.assertEqual(rp["candidateCostUsd"], "0.0150")
+            self.assertEqual(rp["costDeltaUsd"], "0.0150")
+            self.assertEqual(rp["p316Audit"]["decision"], "STOP_TIER1_START_TIER2")
+
 
 if __name__ == "__main__":
     unittest.main()

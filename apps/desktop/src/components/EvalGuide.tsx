@@ -89,6 +89,26 @@ export const EVAL_GLOSSARY: Record<string, TermEntry> = {
     plain: 'Measured USD spend calculated from canonical model pricing and token counts. Local models cost $0.00.',
     why: 'When a provider does not report tokens, Ryle labels cost as unknown instead of guessing $0.00.',
   },
+  ai_judge: {
+    label: 'Cross-Family AI Judge (p183)',
+    plain: 'Uses an independent model from a different vendor family to grade replies against a written rubric.',
+    why: 'Ryle automatically blocks a model from judging its own family so self-grading bias cannot inflate scores.',
+  },
+  position_bias: {
+    label: 'A/B Position-Swap Check',
+    plain: 'Asks the pairwise judge twice: first (A then B), then swapped (B then A).',
+    why: 'Many LLM judges favor whichever answer appears first; if the winner flips on swap, Ryle flags it as position bias.',
+  },
+  cohens_kappa: {
+    label: "Cohen's Kappa Calibration",
+    plain: 'Measures how well the AI Judge agrees with your own Human Reviews, adjusted for random chance (-1 to +1).',
+    why: 'Kappa above 0.60 means the automated judge aligns well with your judgment; below 0.40 means refine your rubric.',
+  },
+  chat_replay: {
+    label: 'Real Chat Replay',
+    plain: 'Re-runs your actual recent workspace chat prompts against two models side-by-side.',
+    why: 'Shows whether a cheaper local model handles your real day-to-day prompts cleanly or if p316 recommends starting on Tier 2.',
+  },
 };
 
 export const SECTION_ORIENTATION: Record<EvalSectionId, { summary: string; nextHint: string }> = {
@@ -124,6 +144,8 @@ const TAG_DECODER: Array<{ tag: string; group: string; meaning: string }> = [
   { tag: 'ANNOTATION', group: 'Score Source', meaning: 'Graded manually by you in Review & Scores.' },
   { tag: 'p50 / p95 / p99', group: 'Latency', meaning: 'Median speed vs slowest 5% and slowest 1% of runs.' },
   { tag: '95% CI', group: 'Stats', meaning: 'Bootstrap confidence interval showing if a model win is real or noise.' },
+  { tag: 'Kappa (k)', group: 'Calibration', meaning: 'Chance-adjusted agreement between AI Judge and your own Human Reviews.' },
+  { tag: 'Swap Check', group: 'Bias Guard', meaning: 'Pairwise judge tested in both (A,B) and (B,A) orders to catch first-position bias.' },
   { tag: 'suiteSha256', group: 'Integrity', meaning: 'Locks promotion evidence to the exact version of your Dataset.' },
 ];
 

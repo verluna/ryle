@@ -1048,3 +1048,47 @@ test('LiveRyleClient obsRecommendations and obsApplyRecommendation guard offline
     globalThis.fetch = origFetch;
   }
 });
+
+test('LiveRyleClient runEvalJudge and replayWorkspaceChats guard offline state and call evals RPCs', async () => {
+  const offline = new LiveRyleClient('http://127.0.0.1:1');
+  assert.equal((await offline.runEvalJudge({ workspaceId: 'ws-j', judgeModel: 'claude-opus-5-6' })).ok, false);
+  assert.equal((await offline.replayWorkspaceChats({ workspaceId: 'ws-j', baselineModel: 'local-ollama', candidateModel: 'claude-opus-5-6' })).ok, false);
+
+  const seen: string[] = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith('/health')) {
+      return new Response(
+        JSON.stringify({ ok: true, app: 'ryle-daemon', daemonId: 'd-jr', authRequired: true }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    const body = JSON.parse(String(init?.body || '{}'));
+    seen.push(body.method);
+    if (body.method === 'evals.runJudge') {
+      return new Response(
+        JSON.stringify({ jsonrpc: '2.0', id: 1, result: { ok: true, scoredCount: 2, blockedSameFamilyCount: 1, passRate: 50, cohensKappa: { n: 2, agreement: 1, kappa: 1, note: 'ok' }, items: [] } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(
+      JSON.stringify({ jsonrpc: '2.0', id: 2, result: { ok: true, workspaceId: 'ws-j', turnCount: 2, baselineCostUsd: '0.0000', candidateCostUsd: '0.0200', costDeltaUsd: '0.0200', p316Audit: { escalation_rate: 0.5, threshold: 0.4, decision: 'STOP_TIER1_START_TIER2' }, turns: [] } }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const live = new LiveRyleClient('http://127.0.0.1:17420');
+    (live as unknown as { _live: boolean })._live = true;
+    const j = await live.runEvalJudge({ workspaceId: 'ws-j', judgeModel: 'claude-opus-5-6', rubricId: 'accuracy' });
+    assert.equal(j.ok, true);
+    assert.equal(j.cohensKappa?.kappa, 1);
+    const rp = await live.replayWorkspaceChats({ workspaceId: 'ws-j', baselineModel: 'local-ollama', candidateModel: 'claude-opus-5-6', judgeModel: 'gemini-4-neon' });
+    assert.equal(rp.ok, true);
+    assert.equal(rp.p316Audit?.decision, 'STOP_TIER1_START_TIER2');
+    assert.deepEqual(seen, ['evals.runJudge', 'evals.replayChats']);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

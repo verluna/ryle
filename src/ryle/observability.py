@@ -897,6 +897,52 @@ class ObservabilityStore:
                 conn.execute("UPDATE traces SET starred = ? WHERE id = ?", (nxt, trace_id))
             return bool(nxt)
 
+    def add_score(
+        self,
+        *,
+        trace_id: str,
+        name: str,
+        numeric_value: float | None = None,
+        string_value: str | None = None,
+        source: str = "EVAL",
+        comment: str = "",
+    ) -> str:
+        now_ms = int(time.time() * 1000)
+        score_id = f"sc-{trace_id}-{name[:24]}-{now_ms}"
+        with closing(self._connect()) as conn:
+            with conn:
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO scores (
+                        id, trace_id, observation_id, ts_ms, name, data_type,
+                        numeric_value, string_value, source, comment
+                    ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        score_id,
+                        trace_id,
+                        now_ms,
+                        str(name)[:120],
+                        "NUMERIC" if numeric_value is not None else "CATEGORICAL",
+                        float(numeric_value) if numeric_value is not None else None,
+                        str(string_value)[:120] if string_value is not None else None,
+                        str(source).upper()[:32],
+                        _scrub_preview(comment, 400),
+                    ),
+                )
+        return score_id
+
+    def human_review_map(self, trace_ids: list[str]) -> dict[str, bool]:
+        if not trace_ids:
+            return {}
+        ph = ",".join("?" for _ in trace_ids)
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                f"SELECT trace_id, numeric_value FROM scores WHERE name = 'human_review' AND numeric_value IS NOT NULL AND trace_id IN ({ph}) ORDER BY ts_ms ASC",
+                trace_ids,
+            ).fetchall()
+        return {str(r["trace_id"]): float(r["numeric_value"]) >= 0.5 for r in rows}
+
     def list_scores(self, *, window_days: int = 30, workspace_id: str | None = None, limit: int = 60) -> list[dict[str, Any]]:
         days = max(1, min(365, int(window_days or 30)))
         cutoff_ms = int((time.time() - days * 86400) * 1000)
