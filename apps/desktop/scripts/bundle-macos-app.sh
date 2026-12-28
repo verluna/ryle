@@ -10,9 +10,9 @@ APP_VERSION="$(node -p "require('${DESKTOP_DIR}/package.json').version")"
 echo "[1/4] Building frontend dist (v${APP_VERSION})..."
 (cd "${DESKTOP_DIR}" && npm run build)
 
-echo "[2/4] Compiling stripped release Tauri binary..."
+echo "[2/4] Compiling stripped release Tauri binary (embedded dist)..."
 touch "${DESKTOP_DIR}/src-tauri/src/lib.rs"
-(cd "${DESKTOP_DIR}/src-tauri" && cargo build --release --locked)
+(cd "${DESKTOP_DIR}/src-tauri" && cargo build --release --locked --features custom-protocol)
 
 BIN_PATH="${DESKTOP_DIR}/src-tauri/target/release/ryle-desktop"
 if [[ ! -f "${BIN_PATH}" ]]; then

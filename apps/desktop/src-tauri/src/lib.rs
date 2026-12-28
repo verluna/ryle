@@ -70,15 +70,42 @@ fn find_ryle_src_dir() -> Option<PathBuf> {
     None
 }
 
+fn find_python3() -> PathBuf {
+    if let Ok(home) = std::env::var("HOME") {
+        let asdf = PathBuf::from(&home).join(".asdf/shims/python3");
+        if asdf.is_file() {
+            return asdf;
+        }
+    }
+    for candidate in ["/opt/homebrew/bin/python3", "/usr/local/bin/python3"] {
+        let p = PathBuf::from(candidate);
+        if p.is_file() {
+            return p;
+        }
+    }
+    PathBuf::from("python3")
+}
+
 fn spawn_local_daemon(port: u16, token: &str, daemon_id: &str) -> Option<Child> {
     let src_dir = find_ryle_src_dir()?;
-    let mut cmd = Command::new("python3");
+    let mut cmd = Command::new(find_python3());
+    let mut path_parts: Vec<String> = Vec::new();
+    if let Ok(home) = std::env::var("HOME") {
+        path_parts.push(format!("{home}/.asdf/shims"));
+        path_parts.push(format!("{home}/.local/bin"));
+    }
+    path_parts.push("/opt/homebrew/bin".to_string());
+    path_parts.push("/usr/local/bin".to_string());
+    if let Ok(cur_path) = std::env::var("PATH") {
+        path_parts.push(cur_path);
+    }
     cmd.arg("-m")
         .arg("ryle.cli")
         .arg("daemon")
         .arg("--port")
         .arg(port.to_string())
         .env("PYTHONPATH", src_dir)
+        .env("PATH", path_parts.join(":"))
         .env("RYLE_DAEMON_TOKEN", token)
         .env("RYLE_DAEMON_ID", daemon_id)
         .stdin(Stdio::null())
