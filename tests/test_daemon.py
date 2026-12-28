@@ -1230,15 +1230,19 @@ class TestRyleDaemon(unittest.TestCase):
                 self.assertEqual(called_argv, ["/usr/bin/security", "-i"])
                 self.assertNotIn("top-secret-value", " ".join(called_argv))
 
-            # CAX-047: Runtime and desktop versions reconciled to 0.9.0
+            # CAX-047 / RYL-R1: Runtime, pyproject, and desktop versions reconciled to 1.0.0
             repo_root = Path(__file__).resolve().parents[1]
             pkg_ver = json.loads((repo_root / "apps/desktop/package.json").read_text(encoding="utf-8"))["version"]
             tauri_ver = json.loads((repo_root / "apps/desktop/src-tauri/tauri.conf.json").read_text(encoding="utf-8"))["version"]
             pkg_lock_ver = json.loads((repo_root / "apps/desktop/package-lock.json").read_text(encoding="utf-8"))["version"]
-            self.assertEqual(daemon.__version__, "0.9.0")
-            self.assertEqual(pkg_ver, "0.9.0")
-            self.assertEqual(tauri_ver, "0.9.0")
-            self.assertEqual(pkg_lock_ver, "0.9.0")
+            pyproject_txt = (repo_root / "pyproject.toml").read_text(encoding="utf-8")
+            cargo_txt = (repo_root / "apps/desktop/src-tauri/Cargo.toml").read_text(encoding="utf-8")
+            self.assertEqual(daemon.__version__, "1.0.0")
+            self.assertEqual(pkg_ver, "1.0.0")
+            self.assertEqual(tauri_ver, "1.0.0")
+            self.assertEqual(pkg_lock_ver, "1.0.0")
+            self.assertIn('version = "1.0.0"', pyproject_txt)
+            self.assertIn('version = "1.0.0"', cargo_txt)
 
     def test_r3_release_hardening_regressions(self) -> None:
         import json

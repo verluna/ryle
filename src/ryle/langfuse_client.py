@@ -62,7 +62,7 @@ def _http_json(
     headers = {
         "Authorization": auth,
         "Accept": "application/json",
-        "User-Agent": "Ryle-Evals/0.9.0",
+        "User-Agent": "Ryle-Evals/1.0.0",
     }
     body: bytes | None = None
     if payload is not None:

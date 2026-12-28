@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { CommandPalette } from './components/CommandPalette';
 import { FloatingWidgetView } from './components/FloatingWidgetView';
 import { OnboardingModal } from './components/OnboardingModal';
@@ -30,16 +30,18 @@ import type {
   StagedCitation,
   Workspace,
 } from './transport/types';
-import { AgentsView } from './views/AgentsView';
-import { AppearanceView, type CustomWallpaperItem, type WallpaperId } from './views/AppearanceView';
+import type { CustomWallpaperItem, WallpaperId } from './views/AppearanceView';
 import { analyzeBackdropImage, type BackdropTone } from './utils/backdropAnalyzer';
-import { ConnectionsView } from './views/ConnectionsView';
-import { EvalsView } from './views/EvalsView';
-import { MarketView } from './views/MarketView';
-import { MemoryView } from './views/MemoryView';
-import { ResearchView } from './views/ResearchView';
-import { RoutinesView } from './views/RoutinesView';
 import { WorkspaceView } from './views/WorkspaceView';
+
+const AgentsView = lazy(() => import('./views/AgentsView').then((m) => ({ default: m.AgentsView })));
+const AppearanceView = lazy(() => import('./views/AppearanceView').then((m) => ({ default: m.AppearanceView })));
+const ConnectionsView = lazy(() => import('./views/ConnectionsView').then((m) => ({ default: m.ConnectionsView })));
+const EvalsView = lazy(() => import('./views/EvalsView').then((m) => ({ default: m.EvalsView })));
+const MarketView = lazy(() => import('./views/MarketView').then((m) => ({ default: m.MarketView })));
+const MemoryView = lazy(() => import('./views/MemoryView').then((m) => ({ default: m.MemoryView })));
+const ResearchView = lazy(() => import('./views/ResearchView').then((m) => ({ default: m.ResearchView })));
+const RoutinesView = lazy(() => import('./views/RoutinesView').then((m) => ({ default: m.RoutinesView })));
 
 interface NavSpec {
   id: NavTab;
@@ -1054,6 +1056,7 @@ export const App: React.FC = () => {
             );
           })()}
 
+          <Suspense fallback={null}>
           {activeTab === 'agents' && (
             <AgentsView
               key={realm}
@@ -1417,6 +1420,7 @@ export const App: React.FC = () => {
               onOpenOnboarding={() => setOnboardingOpen(true)}
             />
           )}
+          </Suspense>
         </main>
       </div>
 

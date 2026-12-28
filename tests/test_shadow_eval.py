@@ -106,3 +106,47 @@ class ShadowTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.compare()
         self.assertEqual(self.calls, [])
+
+    def test_keychain_hmac_persists_across_simulated_restart_and_uses_stdin(self):
+        saved_store: dict[str, str] = {}
+
+        def _fake_security(argv, **kwargs):
+            class _Proc:
+                def __init__(self, rc, out=""):
+                    self.returncode = rc
+                    self.stdout = out
+
+            if argv == ["/usr/bin/security", "-i"]:
+                cmd = kwargs.get("input", "")
+                self.assertIn("add-generic-password", cmd)
+                # Extract -w value from shlex-quoted stdin command
+                parts = cmd.strip().split()
+                val = parts[parts.index("-w") + 1].strip("'\"")
+                saved_store["key"] = val
+                return _Proc(0)
+            if "find-generic-password" in argv:
+                if "key" in saved_store:
+                    return _Proc(0, saved_store["key"] + "\n")
+                return _Proc(44, "")
+            return _Proc(1, "")
+
+        shadow._reset_signing_key_cache()
+        try:
+            with (
+                patch.object(shadow.sys, "platform", "darwin"),
+                patch.object(shadow.Path, "exists", return_value=True),
+                patch.object(shadow.subprocess, "run", side_effect=_fake_security) as m_run,
+            ):
+                receipt = self.compare()
+                self.assertEqual(shadow.signing_key_backend(), "macOS Keychain")
+                self.assertIn("key", saved_store)
+                # Ensure key value was never passed in CLI argv
+                for call in m_run.call_args_list:
+                    self.assertNotIn(saved_store["key"], " ".join(call.args[0]))
+
+                # Simulate daemon restart: clear in-memory cache and verify same receipt reloads from Keychain
+                shadow._reset_signing_key_cache()
+                self.assertTrue(self.verify(json.loads(json.dumps(receipt))))
+                self.assertFalse(self.verify({**receipt, "seal": "0" * 64}))
+        finally:
+            shadow._reset_signing_key_cache()

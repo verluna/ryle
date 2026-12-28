@@ -5,15 +5,91 @@ import hashlib
 import hmac
 import json
 import math
+import os
 import secrets
+import shlex
+import subprocess
+import sys
+import threading
 import time
 from collections import Counter
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 
 from . import eval_engine, hygiene
 
-# shortcut: restart invalidates evidence, use a protected persistent key for multi-process promotion.
-_KEY = secrets.token_bytes(32)
+_KEYCHAIN_SERVICE = "de.verluna.ryle.shadow-hmac"
+_KEYCHAIN_ACCOUNT = "SHADOW_HMAC_KEY_V1"
+_KEY_LOCK = threading.Lock()
+_KEY: bytes | None = None
+_KEY_BACKEND = "ephemeral"
+
+
+def _reset_signing_key_cache() -> None:
+    """Clear in-memory HMAC key cache (used by restart-survival tests)."""
+    global _KEY, _KEY_BACKEND
+    with _KEY_LOCK:
+        _KEY = None
+        _KEY_BACKEND = "ephemeral"
+
+
+def _load_or_create_keychain_key() -> bytes | None:
+    """Load or create a 32-byte hex HMAC signing key in macOS Keychain via stdin."""
+    if os.environ.get("RYLE_EPHEMERAL_HMAC") == "1":
+        return None
+    if sys.platform != "darwin" or not Path("/usr/bin/security").exists():
+        return None
+    try:
+        got = subprocess.run(
+            ["/usr/bin/security", "find-generic-password", "-a", _KEYCHAIN_ACCOUNT, "-s", _KEYCHAIN_SERVICE, "-w"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if got.returncode == 0:
+            raw_hex = (got.stdout or "").strip()
+            if len(raw_hex) == 64:
+                return bytes.fromhex(raw_hex)
+        new_key = secrets.token_bytes(32)
+        stdin_cmd = (
+            f"add-generic-password -U -a {shlex.quote(_KEYCHAIN_ACCOUNT)} "
+            f"-s {shlex.quote(_KEYCHAIN_SERVICE)} -w {shlex.quote(new_key.hex())}\n"
+        )
+        saved = subprocess.run(
+            ["/usr/bin/security", "-i"],
+            input=stdin_cmd,
+            capture_output=True,
+            text=True,
+            timeout=8,
+            check=False,
+        )
+        if saved.returncode == 0:
+            return new_key
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    return None
+
+
+def _get_signing_key() -> bytes:
+    global _KEY, _KEY_BACKEND
+    with _KEY_LOCK:
+        if _KEY is not None:
+            return _KEY
+        kc = _load_or_create_keychain_key()
+        if kc is not None:
+            _KEY = kc
+            _KEY_BACKEND = "macOS Keychain"
+        else:
+            _KEY = secrets.token_bytes(32)
+            _KEY_BACKEND = "ephemeral"
+        return _KEY
+
+
+def signing_key_backend() -> str:
+    """Return 'macOS Keychain' when HMAC receipts persist across restarts, else 'ephemeral'."""
+    _get_signing_key()
+    return _KEY_BACKEND
 
 
 class _Receipt(dict):
@@ -30,7 +106,7 @@ def _json(value):
 
 
 def _seal(data):
-    return hmac.new(_KEY, _json(data), hashlib.sha256).hexdigest()
+    return hmac.new(_get_signing_key(), _json(data), hashlib.sha256).hexdigest()
 
 
 def _cost(run):
