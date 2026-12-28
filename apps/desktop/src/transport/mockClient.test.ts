@@ -1403,3 +1403,102 @@ test('LiveRyleClient dispatches v1.1 classifier/routing RPCs and forwards action
     globalThis.fetch = origFetch;
   }
 });
+
+test('LiveRyleClient Studio v2 surfaces saveUiState errors and parses repoGroups, grant postures, and dryRun summary', async () => {
+  const offline = new LiveRyleClient('http://127.0.0.1:1');
+  const offSave = await offline.saveUiState('activeHarnesses', []);
+  assert.equal(offSave.ok, false);
+  assert.match(offSave.error || '', /offline/i);
+
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith('/health')) {
+      return new Response(
+        JSON.stringify({ ok: true, app: 'ryle-daemon', daemonId: 'd-sv2', authRequired: true }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    const body = JSON.parse(String(init?.body || '{}')) as { method?: string; params?: Record<string, unknown> };
+    if (body.method === 'session.bootstrap') {
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          result: {
+            ollamaDetected: true,
+            ollamaModels: ['qwen2.5-coder:14b'],
+            traceChainVerified: true,
+            traceEntries: 5,
+            capabilities: {},
+            installedPacks: [],
+            routines: {},
+            secretKeys: [],
+            uiState: {
+              repoGroups: [{ id: 'grp-1', name: 'Product Web', workspaceIds: ['ws-acme'] }],
+              activeHarnesses: [],
+            },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (body.method === 'state.save' && body.params?.key === 'activeHarnesses') {
+      return new Response(
+        JSON.stringify({ jsonrpc: '2.0', id: 2, error: { code: -32602, message: 'p183 independent family violation' } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (body.method === 'mcp.listGrants') {
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 3,
+          result: {
+            ok: true,
+            grants: [
+              {
+                name: 'github',
+                transport: 'http',
+                endpoint: 'https://api.github.com/mcp',
+                workspaceId: 'ws-acme',
+                capability: 'write_gated',
+                allowedTools: ['get_pr'],
+                safetyPosture: 'ask_before_write',
+                tools: [{ toolName: 'get_pr', safetyPosture: 'ask_before_write' }],
+              },
+            ],
+            stats: {},
+            builtInCapabilities: [
+              { id: 'fs.applyEdit', label: 'File Edits', startedBy: 'chat_proposal', available: true, reason: null, perHarness: false },
+            ],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(JSON.stringify({ jsonrpc: '2.0', id: 9, result: { ok: true } }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    const live = new LiveRyleClient('http://127.0.0.1:17420');
+    const boot = await live.bootstrap('personal');
+    assert.deepEqual(boot.repoGroups, [{ id: 'grp-1', name: 'Product Web', workspaceIds: ['ws-acme'] }]);
+    assert.deepEqual(boot.savedHarnesses, []);
+
+    const rejected = await live.saveUiState('activeHarnesses', [{ id: 'har-research' }]);
+    assert.equal(rejected.ok, false);
+    assert.match(rejected.error || '', /p183/i);
+
+    const grants = await live.listMcpGrants('ws-acme');
+    assert.equal(grants.ok, true);
+    assert.equal(grants.grants[0].safetyPosture, 'ask_before_write');
+    assert.equal(grants.builtInCapabilities.length, 1);
+    assert.equal(grants.builtInCapabilities[0].id, 'fs.applyEdit');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

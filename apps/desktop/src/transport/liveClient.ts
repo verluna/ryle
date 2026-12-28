@@ -18,10 +18,12 @@ import type {
   QuietInboxEntry,
   RealmId,
   RealmSettings,
+  RepoGroup,
   ResearchDoc,
   ResearchQueryResult,
   RoutineItem,
   RyleTransport,
+  SafetyPosture,
   SavedHarnessConfig,
   ShieldCheck,
   StagedCitation,
@@ -47,6 +49,20 @@ export interface CliProbeInfo {
   models?: string[];
 }
 
+export interface McpGrantToolInfo {
+  toolName: string;
+  safetyPosture: SafetyPosture;
+}
+
+export interface BuiltInCapabilityInfo {
+  id: 'fs.applyEdit' | 'browser.action' | 'research.queryTopic' | 'voice.transcribe';
+  label: string;
+  startedBy: 'chat_proposal' | 'user_action';
+  available: boolean;
+  reason: 'agent_browser_not_installed' | 'no_documents_indexed' | 'no_local_speech_engine' | null;
+  perHarness: false;
+}
+
 export interface McpGrantInfo {
   name: string;
   transport: 'stdio' | 'http';
@@ -57,6 +73,8 @@ export interface McpGrantInfo {
   allowedTools: string[];
   tokenSecretKey?: string;
   trust?: string;
+  safetyPosture?: SafetyPosture;
+  tools?: McpGrantToolInfo[];
 }
 
 export interface PairedEvalCase {
@@ -534,6 +552,11 @@ export interface DryRunResult extends ClassifierBaseResponse {
   policyRev: string;
   routeLatencyMs: number;
   classifierLatencyMs: number | null;
+  matchedTrigger?: string | null;
+  familyChecks?: Array<{ fromRole: string; toRole: string; status: 'different' | 'same' | 'unknown' }>;
+  activeBoundTools?: Array<{ serverName: string; toolName: string; safetyPosture: SafetyPosture }>;
+  disabledHarnessesSkipped?: string[];
+  plainSummary?: string;
 }
 
 export interface HarnessTelemetryRow {
@@ -734,6 +757,7 @@ export class LiveRyleClient implements RyleTransport {
           customRoutines?: RoutineItem[];
           customConnectors?: ConnectorItem[];
           activeHarnesses?: SavedHarnessConfig[];
+          repoGroups?: RepoGroup[];
           workspaces?: Workspace[];
         };
       }>('session.bootstrap', { realm });
@@ -746,6 +770,7 @@ export class LiveRyleClient implements RyleTransport {
       const extraRoutines = Array.isArray(live.uiState?.customRoutines) ? live.uiState!.customRoutines! : [];
       const extraConnectors = Array.isArray(live.uiState?.customConnectors) ? live.uiState!.customConnectors! : [];
       const savedHarnesses = Array.isArray(live.uiState?.activeHarnesses) ? live.uiState!.activeHarnesses : undefined;
+      const repoGroups = Array.isArray(live.uiState?.repoGroups) ? live.uiState!.repoGroups : [];
       const savedWorkspaces = Array.isArray(live.uiState?.workspaces) ? live.uiState!.workspaces : [];
       const quietInbox = Array.isArray(live.quietInbox) ? live.quietInbox : undefined;
 
@@ -783,6 +808,7 @@ export class LiveRyleClient implements RyleTransport {
           typeof live.routines?.[r.id] === 'boolean' ? { ...r, enabled: live.routines[r.id] } : r
         ),
         savedHarnesses,
+        repoGroups,
         quietInbox,
       };
     } catch (err) {
@@ -1195,9 +1221,19 @@ export class LiveRyleClient implements RyleTransport {
     }
   }
 
-  async saveUiState(key: 'favicons' | 'activeHarnesses' | 'customRoutines' | 'customConnectors' | 'workspaces', value: unknown): Promise<void> {
-    if (!this._live) return;
-    await this.rpc('state.save', { key, value }).catch(() => {});
+  async saveUiState(
+    key: 'favicons' | 'activeHarnesses' | 'customRoutines' | 'customConnectors' | 'workspaces' | 'repoGroups',
+    value: unknown
+  ): Promise<{ ok: boolean; error?: string }> {
+    if (!this._live) {
+      return { ok: false, error: 'Daemon offline: changes were not saved.' };
+    }
+    try {
+      await this.rpc('state.save', { key, value });
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Save rejected by daemon.' };
+    }
   }
 
   async sealSecret(
@@ -2039,15 +2075,24 @@ export class LiveRyleClient implements RyleTransport {
     ok: boolean;
     grants: McpGrantInfo[];
     stats: Record<string, { allow: number; deny: number }>;
+    builtInCapabilities: BuiltInCapabilityInfo[];
   }> {
-    if (!this._live) return { ok: false, grants: [], stats: {} };
+    if (!this._live) return { ok: false, grants: [], stats: {}, builtInCapabilities: [] };
     try {
-      return await this.rpc<{ ok: boolean; grants: McpGrantInfo[]; stats: Record<string, { allow: number; deny: number }> }>(
-        'mcp.listGrants',
-        { workspaceId }
-      );
+      const res = await this.rpc<{
+        ok: boolean;
+        grants: McpGrantInfo[];
+        stats: Record<string, { allow: number; deny: number }>;
+        builtInCapabilities?: BuiltInCapabilityInfo[];
+      }>('mcp.listGrants', { workspaceId });
+      return {
+        ok: res.ok,
+        grants: res.grants ?? [],
+        stats: res.stats ?? {},
+        builtInCapabilities: res.builtInCapabilities ?? [],
+      };
     } catch {
-      return { ok: false, grants: [], stats: {} };
+      return { ok: false, grants: [], stats: {}, builtInCapabilities: [] };
     }
   }
 
@@ -2427,6 +2472,11 @@ export class LiveRyleClient implements RyleTransport {
       policyRev: 'offline',
       routeLatencyMs: 0,
       classifierLatencyMs: null,
+      matchedTrigger: null,
+      familyChecks: [],
+      activeBoundTools: [],
+      disabledHarnessesSkipped: [],
+      plainSummary: reason,
     });
     if (!this._live) return fallback('Daemon offline: start ./ryle daemon for live route dry-run');
     try {

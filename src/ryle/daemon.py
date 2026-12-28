@@ -66,13 +66,17 @@ CLASSIFIER_ENGINES = ("off", "embed-prototype", "qwen-single-token", "sidecar", 
 BUILTIN_HARNESS_IDS = {"har-coder", "har-fastlane", "har-research", "har-reviewer", "har-writing", "har-ops"}
 HARNESS_KEYS = {
     "id", "primaryId", "backupId", "arbiterId", "executionMode", "name", "category", "intentLabel", "baseId",
-    "workspaceScope", "triggers", "boundTools", "circuitBreaker",
+    "summary", "qualityCheckPreset", "enabled", "workspaceScope", "workspaceScopes", "triggers", "boundTools", "circuitBreaker",
 }
+# Where a prompt goes when the harness that would answer is switched off: this Mac, with no MCP tools
+LOCAL_FALLBACK = {"id": "local-fallback", "primaryId": "local-ollama", "backupId": "local-ollama", "executionMode": "local", "boundTools": []}
+FALLBACK_RULES = {"all_harnesses_disabled_fallback", "no_enabled_match"}
+SAFETY_POSTURES = {"disabled": "disabled", "read_only": "read_only", "write_gated": "ask_before_write", "autonomous_verified": "full"}
 MAX_HARNESSES = 40
 MAX_PAIRED_CASES = 500
 ACTION_TTL_S = 86400
 READINESS_TTL_S = 120
-ALLOWED_UI_STATE_KEYS = {"favicons", "activeHarnesses", "customRoutines", "customConnectors", "workspaces"}
+ALLOWED_UI_STATE_KEYS = {"favicons", "activeHarnesses", "customRoutines", "customConnectors", "workspaces", "repoGroups"}
 
 DEFAULT_REALM_SETTINGS: dict[str, Any] = {
     "executeLiveCli": False,
@@ -190,6 +194,52 @@ def _validate_safe_id(raw: str, label: str) -> str:
     return val
 
 
+def _validate_workspace_ids(raw: Any, cap: int, label: str) -> list[str]:
+    if not isinstance(raw, list) or not all(isinstance(x, str) and x != "all" for x in raw):
+        raise ValueError(f"{label} must be a list of workspace ids.")
+    ids = list(dict.fromkeys(_validate_safe_id(x, "workspace id") for x in raw))
+    if len(ids) > cap:
+        raise ValueError(f"{label} allows at most {cap} workspaces.")
+    return ids
+
+
+def sanitize_repo_groups(raw: Any) -> list[dict[str, Any]]:
+    """Visual grouping only. A group never grants access and never affects routing."""
+    if not isinstance(raw, list) or len(raw) > 40:
+        raise ValueError("repoGroups must be a list of at most 40 groups.")
+    out: dict[str, dict[str, Any]] = {}
+    for row in raw:
+        if not isinstance(row, dict) or set(row) != {"id", "name", "workspaceIds"}:
+            raise ValueError("Each repo group needs exactly id, name and workspaceIds.")
+        gid = _validate_safe_id(str(row["id"]), "repo group id")
+        name = row["name"].strip() if isinstance(row["name"], str) else ""
+        if gid in out or not 0 < len(name) <= 80:
+            raise ValueError(f"Repo group '{gid}' needs a unique id and a name of 1 to 80 characters.")
+        out[gid] = {"id": gid, "name": name, "workspaceIds": _validate_workspace_ids(row["workspaceIds"], 100, f"Repo group '{gid}'")}
+    return list(out.values())
+
+
+def _in_scope(harness: dict[str, Any], ws_id: str) -> bool:
+    scopes = harness.get("workspaceScopes")
+    return ws_id in scopes if isinstance(scopes, list) and scopes else harness.get("workspaceScope") in (None, "all", ws_id)
+
+
+def _scope_size(harness: dict[str, Any]) -> float:
+    """Number of workspaces a harness covers. The narrowest match wins and the id breaks ties, so card order never matters."""
+    if harness.get("workspaceScopes"):
+        return len(harness["workspaceScopes"])
+    return math.inf if harness.get("workspaceScope", "all") == "all" else 1
+
+
+def _has_phrase(phrase: str, prompt: str) -> bool:
+    return re.search(rf"(?i)(?<!\w){re.escape(phrase)}(?!\w)", prompt) is not None
+
+
+def safety_posture(grant: dict[str, Any]) -> str:
+    """The grant's own setting. An unrecognized capability is disabled, here and in mcp.callTool."""
+    return SAFETY_POSTURES.get(str(grant.get("capability")), "disabled")
+
+
 def _validate_harness(raw: Any, cards: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise ValueError("Each harness must be an object.")
@@ -211,13 +261,20 @@ def _validate_harness(raw: Any, cards: dict[str, Any]) -> dict[str, Any]:
     if mode not in ("cli-sub", "api-key", "local"):
         raise ValueError(f"Harness '{hid}' has an invalid executionMode.")
     out["executionMode"] = mode
-    for key, cap in (("name", 80), ("category", 40), ("intentLabel", 80), ("baseId", 64)):
+    for key, cap in (("name", 80), ("category", 40), ("intentLabel", 80), ("baseId", 64), ("summary", 400), ("qualityCheckPreset", 64)):
         if raw.get(key) is not None:
             if not isinstance(raw[key], str) or not raw[key].strip() or len(raw[key]) > cap:
                 raise ValueError(f"Harness '{hid}' has an invalid {key} (1 to {cap} characters).")
             out[key] = raw[key].strip()
+    if raw.get("enabled") is not None:
+        if type(raw["enabled"]) is not bool:
+            raise ValueError(f"Harness '{hid}' enabled must be true or false.")
+        out["enabled"] = raw["enabled"]
     if raw.get("workspaceScope") is not None:
         out["workspaceScope"] = _validate_safe_id(str(raw["workspaceScope"]), "workspaceScope")
+    if raw.get("workspaceScopes"):
+        out["workspaceScopes"] = _validate_workspace_ids(raw["workspaceScopes"], 20, f"Harness '{hid}' workspaceScopes")
+        out.pop("workspaceScope", None)  # the list governs, so only one scope is ever stored
     if raw.get("triggers") is not None:
         trig = raw["triggers"]
         if hid in BUILTIN_HARNESS_IDS and trig:
@@ -2679,6 +2736,8 @@ class RyleDaemonState:
             value = params.get("value")
             if key == "activeHarnesses":
                 value = sanitize_harnesses(value, self.cards)
+            elif key == "repoGroups":
+                value = sanitize_repo_groups(value)
             self.update_realm_state(realm, lambda st: st.setdefault("uiState", {}).__setitem__(key, value))
             return {"ok": True, "key": key}
 
@@ -2881,7 +2940,11 @@ class RyleDaemonState:
                             bucket["deny"] += 1
                 except (OSError, json.JSONDecodeError):
                     pass
-            return {"ok": True, "realm": realm, "workspaceId": ws_id, "grants": grants, "stats": stats}
+            grants = [
+                {**g, "safetyPosture": safety_posture(g), "tools": [{"toolName": str(t), "safetyPosture": safety_posture(g)} for t in g.get("allowedTools") or []]}
+                for g in grants
+            ]
+            return {"ok": True, "realm": realm, "workspaceId": ws_id, "grants": grants, "stats": stats, "builtInCapabilities": self._builtin_capabilities(realm, ws_id)}
 
         if method == "mcp.callTool":
             ws_id = _validate_safe_id(str(params.get("workspaceId") or "ws-acme"), "workspaceId")
@@ -2933,7 +2996,7 @@ class RyleDaemonState:
                     grant = None
             if grant is None:
                 return _deny_call("server_not_registered", f"MCP server '{server_name}' is not registered in workspace '{ws_id}'.")
-            if str(grant.get("capability") or "disabled") == "disabled":
+            if safety_posture(grant) == "disabled":
                 return _deny_call("server_disabled", f"MCP server '{server_name}' is disabled in workspace '{ws_id}'.")
             allowed_tools = [str(t) for t in (grant.get("allowedTools") or []) if isinstance(t, str)]
             if tool_name not in allowed_tools:
@@ -6112,14 +6175,28 @@ class RyleDaemonState:
         except json.JSONDecodeError:
             return []
 
-    def _build_workspace_action_context(self, realm: str, ws_id: str, ws_path: str | None, harness: dict[str, Any] | None = None) -> str:
+    def _builtin_capabilities(self, realm: str, ws_id: str) -> list[dict[str, Any]]:
+        """Ring-0 tools and whether they can run right now. boundTools does not apply to them."""
+        voice = self._voice_runner is not None or shutil.which("parakeet-mlx") or shutil.which("whisper-cli")
+        browser = self._browser_runner is not None or shutil.which("agent-browser")
+        indexed = (resolve_realm_dir(realm, base_dir=self.base_dir) / "rag" / f"{ws_id}.sqlite").is_file()
+        rows = (
+            ("fs.applyEdit", "File Edits", "chat_proposal", None),
+            ("browser.action", "Browser Actions", "user_action", None if browser else "agent_browser_not_installed"),
+            ("research.queryTopic", "Research Citations", "user_action", None if indexed else "no_documents_indexed"),
+            ("voice.transcribe", "Local Voice", "user_action", None if voice else "no_local_speech_engine"),
+        )
+        return [{"id": i, "label": label, "startedBy": by, "available": why is None, "reason": why, "perHarness": False} for i, label, by, why in rows]
+
+    def _offered_grants(self, realm: str, ws_id: str, harness: dict[str, Any] | None) -> list[dict[str, Any]]:
+        """Workspace grants narrowed to what this harness is really offered in a chat turn."""
         grants = [
             g
             for g in (
                 {**row, "allowedTools": [t for t in row.get("allowedTools") or [] if tool_is_bound(harness, str(row.get("name")), t)]}
                 for row in self._workspace_mcp_grants(realm, ws_id)
             )
-            if str(g.get("capability") or "disabled") != "disabled"
+            if safety_posture(g) != "disabled"
             and (
                 str(g.get("transport") or "stdio").lower() == "stdio"
                 or (str(g.get("transport") or "").lower() == "http" and bool(g.get("tokenSecretKey")))
@@ -6127,6 +6204,10 @@ class RyleDaemonState:
             and isinstance(g.get("allowedTools"), list)
             and len(g["allowedTools"]) > 0
         ]
+        return [{**g, "allowedTools": g["allowedTools"][:12]} for g in grants[:8]]
+
+    def _build_workspace_action_context(self, realm: str, ws_id: str, ws_path: str | None, harness: dict[str, Any] | None = None) -> str:
+        grants = self._offered_grants(realm, ws_id, harness)
         if not ws_path and not grants:
             return ""
         parts = [
@@ -6142,8 +6223,8 @@ class RyleDaemonState:
             )
         if grants:
             tool_lines = ", ".join(
-                f"{g['name']}: [{', '.join(str(t) for t in g['allowedTools'][:12])}]"
-                for g in grants[:8]
+                f"{g['name']}: [{', '.join(str(t) for t in g['allowedTools'])}]"
+                for g in grants
             )
             parts.append(
                 f"- Allowlisted workspace MCP tools ({tool_lines}). To propose calling one, emit a fenced `ryle-mcp` JSON block:\n"
@@ -6249,7 +6330,7 @@ class RyleDaemonState:
                 block_reason = ""
                 if grant is None:
                     block_reason = f"MCP server '{server_name}' is not registered in this workspace."
-                elif str(grant.get("capability") or "disabled") == "disabled":
+                elif safety_posture(grant) == "disabled":
                     block_reason = f"MCP server '{server_name}' is disabled in this workspace."
                 elif tool_name not in [str(t) for t in (grant.get("allowedTools") or []) if isinstance(t, str)]:
                     block_reason = f"Tool '{tool_name}' is not allowlisted on '{server_name}'."
@@ -6301,15 +6382,22 @@ class RyleDaemonState:
         return actions
 
     def _harnesses(self, rstate: dict[str, Any], ws_id: str) -> list[dict[str, Any]]:
-        """Valid saved harnesses visible in this workspace. Invalid legacy records are ignored, never dispatched."""
+        """Valid, enabled harnesses visible in this workspace. Invalid legacy records are ignored, never dispatched."""
         ui = rstate.get("uiState") if isinstance(rstate.get("uiState"), dict) else {}
         rows = sanitize_harnesses(ui.get("activeHarnesses"), self.cards, strict=False)
         # executionMode "local" is a promise that this harness never leaves the Mac, whatever models it lists
         return [
             {**{k: v for k, v in h.items() if k != "arbiterId"}, "primaryId": "local-ollama", "backupId": "local-ollama"} if h["executionMode"] == "local" else h
             for h in rows
-            if h.get("workspaceScope", "all") in {"all", ws_id}
+            if h.get("enabled", True) and _in_scope(h, ws_id)
         ]
+
+    @staticmethod
+    def _disabled_harnesses(rstate: dict[str, Any], ws_id: str) -> list[str]:
+        """Ids switched off here. Read from raw rows, so Off still holds if a row later fails validation."""
+        ui = rstate.get("uiState") if isinstance(rstate.get("uiState"), dict) else {}
+        saved = ui.get("activeHarnesses")
+        return [str(h.get("id")) for h in (saved if isinstance(saved, list) else []) if isinstance(h, dict) and h.get("enabled") is False and _in_scope(h, ws_id)]
 
     def _select_route(
         self,
@@ -6324,15 +6412,18 @@ class RyleDaemonState:
         """Pure route selection shared by chat.send and routing.dryRun. Performs no I/O and consumes no state."""
         harnesses = self._harnesses(rstate, ws_id)
         har_by_id = {h["id"]: h for h in harnesses}
+        # Built-in rules apply even without a saved row, so switching one off must switch off its rule too
+        off = self._disabled_harnesses(rstate, ws_id)
+        all_off = bool(off) and not harnesses
         custom = [h for h in harnesses if h["id"] not in BUILTIN_HARNESS_IDS]
-        custom.sort(key=lambda h: h.get("workspaceScope", "all") == "all")  # workspace-specific first, stable
+        custom.sort(key=lambda h: (_scope_size(h), h["id"]))
         fast_lane = bool(params.get("fastLane", False))
         requested_model = str(params.get("modelId") or "auto")
         # Unconfigured installs keep the shipped default. A harness that names local-ollama never leaves this Mac.
         local_default = "local-ollama" if local_ready else "gemini-helium"
         coder = har_by_id.get("har-coder", {})
         matched = next(
-            (h for h in custom for trig in h.get("triggers", []) if re.search(rf"(?i)(?<!\w){re.escape(trig)}(?!\w)", prompt)),
+            (h for h in custom if any(_has_phrase(trig, prompt) for trig in h.get("triggers", []))),
             None,
         )
 
@@ -6349,13 +6440,15 @@ class RyleDaemonState:
 
         handover = None
         decided_by = "rules"
-        if fast_lane:
+        if fast_lane and not all_off and "har-fastlane" not in off:
             model, harness_id, rule = har_by_id.get("har-fastlane", {}).get("primaryId") or local_default, "har-fastlane", "fast_lane"
         elif str(params.get("modelMode") or "auto") == "manual" and requested_model != "auto":
             model, harness_id, rule, decided_by = requested_model, "manual", "manual", "user"
+        elif all_off or fast_lane:
+            model, harness_id, rule = "local-ollama", LOCAL_FALLBACK["id"], "all_harnesses_disabled_fallback" if all_off else "no_enabled_match"
         elif matched:
             model, harness_id, rule = matched["primaryId"], matched["id"], "custom_trigger"
-        elif re.search(r"(?i)\b(quant|scientific|benchmark|math|statistical)\b", prompt):
+        elif "har-reviewer" not in off and re.search(r"(?i)\b(quant|scientific|benchmark|math|statistical)\b", prompt):
             model, harness_id, rule = har_by_id.get("har-reviewer", {}).get("primaryId") or "gpt-6.3-astra", "har-reviewer", "keyword_quant"
             handover = _handover(
                 "local-ollama",
@@ -6364,7 +6457,7 @@ class RyleDaemonState:
                 "Escalated to quantitative/review harness rung (model-cards.json)",
                 "ryle route pick --domain antigravity-harness --task scientific_and_quant",
             )
-        elif re.search(r"(?i)\b(race|security|audit|architecture|refactor|lock)\b", prompt):
+        elif "har-coder" not in off and re.search(r"(?i)\b(race|security|audit|architecture|refactor|lock)\b", prompt):
             model, harness_id, rule = coder.get("backupId") or "claude-opus-5-6", "har-coder:backup", "keyword_frontier"
             from_id = coder.get("primaryId") or "local-ollama"
             handover = _handover(
@@ -6376,6 +6469,8 @@ class RyleDaemonState:
             )
         elif "har-research" in har_by_id and (has_attachment or re.search(r"(?i)\b(paper|citation|pdf|arxiv|research|source)\b", prompt)):
             model, harness_id, rule = har_by_id["har-research"]["primaryId"], "har-research", "keyword_research"
+        elif "har-coder" in off:
+            model, harness_id, rule = "local-ollama", LOCAL_FALLBACK["id"], "no_enabled_match"
         else:
             model, harness_id, rule = coder.get("primaryId") or local_default, "har-coder", "default"
 
@@ -6396,7 +6491,8 @@ class RyleDaemonState:
             "handover": handover,
             "decidedBy": decided_by,
             "rules": rules,
-            "harness": har_by_id.get(rules["harnessId"].split(":", 1)[0]),
+            "matchedTrigger": max((t for t in matched["triggers"] if _has_phrase(t, prompt)), key=len) if matched and rule == "custom_trigger" else None,
+            "harness": LOCAL_FALLBACK if rule in FALLBACK_RULES else har_by_id.get(rules["harnessId"].split(":", 1)[0]),
         }
 
     def _handle_chat_send(
@@ -6453,7 +6549,7 @@ class RyleDaemonState:
         if verdict and rsettings["classifierMode"] == "active":
             # Keep the resolved verdict, so a late answer is recorded as the timeout that routing actually saw
             verdict = self._await_verdict(verdict, realm, ws_id, rsettings["classifierEngine"])
-            route = self._apply_classifier(route, verdict, rstate, ws_id, pick_chat_tag(ollama_models) is not None)
+            route = self._apply_classifier(route, verdict, pick_chat_tag(ollama_models) is not None)
 
         # CAX-004 + CAX-017: save pending user turn BEFORE model dispatch & pin thread memory revision
         user_turn_id = str(params.get("userTurnId") or f"u-{int(time.time() * 1000) - 1}")
@@ -6509,6 +6605,12 @@ class RyleDaemonState:
             return True
         # Leaving this Mac needs its own opt-in on top of the live CLI and spend gates
         return harness["executionMode"] != "local" and breaker["allowCloudFallback"] and live_cli_allowed(params, rsettings) and float(rsettings["dailySpendCapUsd"]) < 0.0
+
+    def _next_rungs(self, harness: dict[str, Any], model_id: str, params: dict[str, Any], rsettings: dict[str, Any]) -> list[str]:
+        """Models the circuit breaker may still try after model_id, in order."""
+        ladder = list(dict.fromkeys(m for m in (harness.get("primaryId"), harness.get("backupId"), harness.get("arbiterId")) if m))
+        after = ladder[ladder.index(model_id) + 1 :] if model_id in ladder else []
+        return [m for m in after if self._fallback_allowed(harness, m, params, rsettings)]
 
     def _run_attempt(
         self,
@@ -6721,11 +6823,13 @@ class RyleDaemonState:
         verdict = None if hyg["quarantined"] else self._start_classifier(realm, ws_id, prompt, route, rsettings)
         judged = self._await_verdict(verdict, realm, ws_id, rsettings["classifierEngine"]) if verdict else None
         if judged and rsettings["classifierMode"] == "active":
-            route = self._apply_classifier(route, judged, rstate, ws_id, local_ready)
+            route = self._apply_classifier(route, judged, local_ready)
         rungs = [self._rung("primary", route["modelId"], rsettings, ollama_ok, local_ready)]
         har = route["harness"] or {}
         if har:
             rungs = [self._rung(role, har[key], rsettings, ollama_ok, local_ready) for role, key in (("primary", "primaryId"), ("backup", "backupId"), ("arbiter", "arbiterId")) if har.get(key)]
+            # The dispatcher never tries one model twice as a new rung, so a repeated model is not a rung
+            rungs = [x for i, x in enumerate(rungs) if x["modelId"] not in [y["modelId"] for y in rungs[:i]]]
         selected_rung = self._rung("primary", route["modelId"], rsettings, ollama_ok, local_ready)
         if selected_rung["readiness"] not in {"ready", "unknown"}:
             blocked.append(selected_rung["readiness"])
@@ -6738,13 +6842,22 @@ class RyleDaemonState:
                 format((Decimal(tokens["inputTokens"]) * Decimal(str(card["input_usd_per_mtok"])) + Decimal(out) * Decimal(str(card["output_usd_per_mtok"]))) / 1_000_000, "f")
                 for out in tokens["outputTokens"]
             ]
+        offered = [] if hyg["quarantined"] else self._offered_grants(realm, ws_id, route["harness"])
+        tools = [{"serverName": str(g["name"]), "toolName": str(t), "safetyPosture": safety_posture(g)} for g in offered for t in g["allowedTools"]]
+        # local-ollama is a transport. The installed model's own lineage decides independence (p183)
+        tag = pick_chat_tag(models)
+        lineage = [(x, routing.infer_model_family(tag if x["modelId"] == "local-ollama" and tag else x["modelId"])) for x in rungs]
+        fallback_rule = route["rules"]["matchedRule"] if route["decidedBy"] == "rules" and route["rules"]["matchedRule"] in FALLBACK_RULES else None
+        nxt = None
+        if har.get("circuitBreaker") and route["decidedBy"] in {"rules", "classifier"}:
+            nxt = self._next_rungs(har, route["modelId"], params, rsettings)
         policy = json.dumps([rstate.get("uiState", {}).get("activeHarnesses"), rsettings], sort_keys=True, default=str)
         return {
             "ok": True,
             "realm": realm,
             "workspaceId": ws_id,
             "status": "blocked" if blocked else "ready",
-            "reason": blocked[0] if blocked else None,
+            "reason": blocked[0] if blocked else fallback_rule,
             "taskId": None,
             "taskRev": None,
             "hygiene": {"status": hyg["status"], "codes": [f["code"] for f in hyg["findings"]]},
@@ -6764,7 +6877,40 @@ class RyleDaemonState:
             "policyRev": hashlib.sha256(policy.encode("utf-8")).hexdigest()[:16],
             "routeLatencyMs": route_ms,
             "classifierLatencyMs": judged["latencyMs"] if judged else None,
+            "matchedTrigger": route["matchedTrigger"],
+            "familyChecks": [
+                {"fromRole": a["role"], "toRole": b["role"], "status": "unknown" if "unknown" in (fa, fb) else ("same" if fa == fb else "different")}
+                for (a, fa), (b, fb) in zip(lineage, lineage[1:])
+            ],
+            "activeBoundTools": tools,
+            "disabledHarnessesSkipped": self._disabled_harnesses(rstate, ws_id),
+            "plainSummary": self._plain_summary(route, blocked, tag, cost_range, nxt, len(tools), fallback_rule),
         }
+
+    @staticmethod
+    def _plain_summary(
+        route: dict[str, Any], blocked: list[str], tag: str | None, cost: list[str] | None, nxt: list[str] | None, tool_count: int, fallback_rule: str | None
+    ) -> str:
+        """One plain sentence for the trace card. Says only what the dispatcher would really do."""
+        model = route["modelId"]
+        local = model == "local-ollama"
+        if blocked:
+            why = {
+                "hygiene": "the prompt looks like an injection attempt",
+                "not_installed": "no local chat model is installed" if local else f"the command line app for {model} is not installed",
+                "offline": "Ollama is not running on this Mac",
+                "needs_sign_in": f"the command line app for {model} needs you to sign in",
+                "live_cli_disabled": f"{model} needs live cloud runs, which are off in Settings",
+                "blocked_by_spend_cap": "your spending limit allows local models only",
+            }
+            return f"Would not run: {why.get(blocked[0], 'a safety check stopped it')}."
+        lead = {
+            "all_harnesses_disabled_fallback": "All harnesses here are off, so this runs",
+            "no_enabled_match": "The harness for this prompt is off, so it runs",
+        }.get(fallback_rule or "", "Runs")
+        where = f"on this Mac with {tag} ($0.00)" if local else f"on {model}" + (f" (about ${float(cost[0]):.4f} to ${float(cost[1]):.4f} at API prices)" if cost else "")
+        backup = f"tries {' then '.join('this Mac' if m == 'local-ollama' else m for m in nxt)} if it cannot be reached" if nxt else ("cloud fallback is off" if local else "no fallback model")
+        return f"{lead} {where}; {backup}; {tool_count or 'no'} connected tool{'' if tool_count == 1 else 's'} ready."
 
     # --- RYL-C1: classifier wiring ---
 
@@ -6805,6 +6951,11 @@ class RyleDaemonState:
             "keyword_quant": har.get("har-reviewer", {}).get("primaryId") or "gpt-6.3-astra",
             **({"keyword_research": har["har-research"]["primaryId"]} if "har-research" in har else {}),
         }
+        # A switched-off rule never fires, so its past evidence must not calibrate today's policy
+        off = self._disabled_harnesses(rstate, ws_id)
+        for hid, dead in (("har-coder", ("default", "keyword_frontier")), ("har-reviewer", ("keyword_quant",))):
+            for rule in dead if hid in off else ():
+                del models[rule]
         return models, backup, _args_sha256({"models": models, "backup": backup})[:16]
 
     def _load_head(self, realm: str, ws_id: str, embed_digest: str) -> tuple[dict[str, Any] | None, str | None]:
@@ -6890,7 +7041,7 @@ class RyleDaemonState:
         engine = rsettings["classifierEngine"]
         if engine == "off":
             return None
-        skip = "forced_local" if route["decidedBy"] in {"undo", "spend_cap"} else (
+        skip = "forced_local" if route["decidedBy"] in {"undo", "spend_cap"} or route["rules"]["matchedRule"] in FALLBACK_RULES else (
             "user_selected" if route["decidedBy"] == "user" or route["rules"]["matchedRule"] in {"fast_lane", "custom_trigger"} else None
         )
         if skip:
@@ -6915,16 +7066,14 @@ class RyleDaemonState:
         self,
         route: dict[str, Any],
         verdict: dict[str, Any],
-        rstate: dict[str, Any],
-        ws_id: str,
         local_ready: bool,
     ) -> dict[str, Any]:
         """Active mode only. A calibrated verdict may keep a built-in cloud pick on this Mac, never the reverse."""
         if route["decidedBy"] != "rules" or not verdict["calibrated"] or verdict["abstained"] or not verdict["headId"]:
             return route
         if local_ready and route["modelId"] != "local-ollama" and classifier.routes_local(route["rules"]["matchedRule"], False, verdict["value"]):
-            coder = next((h for h in self._harnesses(rstate, ws_id) if h["id"] == "har-coder"), None)
-            return {**route, "modelId": "local-ollama", "harnessId": "har-coder", "handover": None, "decidedBy": "classifier", "harness": coder}
+            # Only the model changes. The matched harness keeps its tool bindings, so a swap can never widen access
+            return {**route, "modelId": "local-ollama", "harnessId": route["rules"]["harnessId"].split(":", 1)[0], "handover": None, "decidedBy": "classifier"}
         return route
 
     def _record_verdict(self, realm: str, trace_id: str, verdict: Future | dict[str, Any] | None, route: dict[str, Any], rsettings: dict[str, Any]) -> None:
@@ -7026,9 +7175,10 @@ class RyleDaemonState:
         if params.get("groupBy", "model") != "model":
             return {**self._base(realm, ws_id, "insufficient_data", "no_paired_evidence_by_harness"), **empty}
         points, unmatched, cases = classifier.pareto(self._obs_store(realm).pareto_points(ws_id, days))
-        ready = any(p["status"] in {"frontier", "dominated"} for p in points)
+        comparable = sum(p["status"] in {"frontier", "dominated"} for p in points)
+        ready = comparable > 1
         return {
-            **self._base(realm, ws_id, "ready" if ready else "insufficient_data", None if ready else "needs_5_matched_cases_with_known_cost"),
+            **self._base(realm, ws_id, "ready" if ready else "insufficient_data", None if ready else ("no_comparator" if comparable else "needs_5_matched_cases_with_known_cost")),
             "cohortId": hashlib.sha256(json.dumps(cases).encode("utf-8")).hexdigest()[:16] if cases else None,
             "windowDays": days,
             "points": points,
@@ -7420,8 +7570,7 @@ class RyleDaemonState:
         harness = route["harness"] or {}
         breaker = harness.get("circuitBreaker")
         if breaker and route["decidedBy"] in {"rules", "classifier"}:
-            ladder = list(dict.fromkeys(m for m in (harness.get("primaryId"), harness.get("backupId"), harness.get("arbiterId")) if m))
-            rungs = ladder[ladder.index(target_model) + 1 :] if target_model in ladder else []
+            rungs = self._next_rungs(harness, target_model, params, rsettings)
             retries = 0
             while attempts[-1]["status"] == "failed" and not attempts[-1]["streamed"]:
                 last = attempts[-1]
@@ -7436,10 +7585,9 @@ class RyleDaemonState:
                     continue
                 if failure != "explicit_non_delivery" and not (local_timeout and breaker["fallbackOnTimeout"]):
                     break
-                nxt = next((m for m in rungs if self._fallback_allowed(harness, m, params, rsettings)), None)
-                if nxt is None:
+                if not rungs:
                     break
-                rungs = rungs[rungs.index(nxt) + 1 :]
+                nxt = rungs.pop(0)
                 retries = 0
                 attempts.append(_attempt(nxt, probe=True))
 

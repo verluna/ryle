@@ -1084,12 +1084,25 @@ export const App: React.FC = () => {
               realm={realm}
               workspaceId={activeWorkspace.id}
               workspaceName={activeWorkspace.name}
+              workspaces={realmWorkspaces}
               ollamaModels={data.ollamaModels}
               depth={activeDepth}
               savedHarnesses={data.savedHarnesses}
-              onSaveHarnesses={(next) => {
-                setData((prev) => (prev ? { ...prev, savedHarnesses: next } : prev));
-                void ryleClient.saveUiState('activeHarnesses', next);
+              repoGroups={data.repoGroups ?? []}
+              onSelectWorkspace={setActiveWorkspaceId}
+              onSaveHarnesses={async (next) => {
+                const res = await ryleClient.saveUiState('activeHarnesses', next);
+                if (res.ok) {
+                  setData((prev) => (prev ? { ...prev, savedHarnesses: next } : prev));
+                }
+                return res;
+              }}
+              onSaveRepoGroups={async (next) => {
+                const res = await ryleClient.saveUiState('repoGroups', next);
+                if (res.ok) {
+                  setData((prev) => (prev ? { ...prev, repoGroups: next } : prev));
+                }
+                return res;
               }}
               onNavigateTab={setActiveTab}
             />

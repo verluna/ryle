@@ -324,6 +324,14 @@ export interface RoutineItem {
   lastRunSummary: string;
 }
 
+export type SafetyPosture = 'disabled' | 'read_only' | 'ask_before_write' | 'full';
+
+export interface RepoGroup {
+  id: string;
+  name: string;
+  workspaceIds: string[];
+}
+
 export interface HarnessBoundTool {
   serverName: string;
   toolName: string;
@@ -345,10 +353,12 @@ export interface SavedHarnessConfig {
   category?: 'Build' | 'Research' | 'Speed' | 'Trust' | 'Write';
   summary?: string;
   baseId?: string;
+  enabled?: boolean;
   triggers?: string[];
   intentLabel?: string;
   arbiterId?: string | null;
   workspaceScope?: 'all' | string;
+  workspaceScopes?: string[];
   boundTools?: HarnessBoundTool[];
   qualityCheckPreset?: string;
   circuitBreaker?: HarnessCircuitBreaker;
@@ -492,6 +502,7 @@ export interface BootstrapPayload {
   memoryEpochs: MemoryEpoch[];
   routines: RoutineItem[];
   savedHarnesses?: SavedHarnessConfig[];
+  repoGroups?: RepoGroup[];
   quietInbox?: QuietInboxEntry[];
 }
 
