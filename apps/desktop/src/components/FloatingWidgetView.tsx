@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import { BrandLogo } from './icons/BrandLogos';
 import { WorkspaceFavicon } from './icons/RyleGlyphs';
-import { IconPaperclip } from './icons/UiIcons';
+import { IconMic, IconPaperclip } from './icons/UiIcons';
 import { liveRyleClient } from '../transport/liveClient';
 import { summarizeTurnCosts, type ChatTurn, type QuietInboxEntry, type RealmId, type ResearchTopic, type Workspace } from '../transport/types';
+import { useLocalVoice } from '../utils/useLocalVoice';
 
 interface FloatingWidgetViewProps {
   workspace: Workspace;
@@ -39,6 +40,10 @@ export const FloatingWidgetView: React.FC<FloatingWidgetViewProps> = ({
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [dropNotice, setDropNotice] = useState<string | null>(null);
+  const appendVoice = useCallback((spoken: string) => {
+    setDraft((prev) => (prev ? `${prev} ${spoken}` : spoken));
+  }, []);
+  const voice = useLocalVoice(workspace.id, appendVoice);
 
   const recentTurns = turns.slice(-2);
   const spendSummary = summarizeTurnCosts(turns);
@@ -201,11 +206,11 @@ export const FloatingWidgetView: React.FC<FloatingWidgetViewProps> = ({
         </div>
       </div>
 
-      {/* 3. Instant Ask + Drop-to-Research Bar */}
+      {/* 3. Instant Ask + Local Voice + Drop-to-Research Bar */}
       <form className="widget-composer" onSubmit={(e) => void handleSubmit(e)}>
-        {dropNotice && (
+        {(dropNotice || voice.note) && (
           <div style={{ fontSize: 10.5, fontFamily: 'var(--font-mono)', color: 'var(--pass)', padding: '0 4px 4px' }}>
-            {dropNotice}
+            {voice.note || dropNotice}
           </div>
         )}
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -218,10 +223,19 @@ export const FloatingWidgetView: React.FC<FloatingWidgetViewProps> = ({
               onChange={(ev) => void handleQuickIngest(ev)}
             />
           </label>
+          <button
+            type="button"
+            className={`icon-toggle ${voice.listening ? 'on' : ''}`}
+            title={voice.listening ? 'Stop local voice dictation' : 'Push-to-talk local voice (0 cloud bytes)'}
+            aria-label={voice.listening ? 'Stop voice dictation' : 'Start voice dictation'}
+            onClick={() => void voice.toggle()}
+          >
+            <IconMic size={14} />
+          </button>
           <input
             className="input-field"
             style={{ flex: 1, height: 30, fontSize: 12 }}
-            placeholder={sending ? 'Streaming...' : 'Instant ask (local-first)...'}
+            placeholder={voice.listening ? 'Listening locally...' : voice.transcribing ? 'Transcribing...' : sending ? 'Streaming...' : 'Instant ask (local-first)...'}
             value={draft}
             disabled={sending}
             onChange={(e) => setDraft(e.target.value)}

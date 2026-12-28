@@ -46,6 +46,14 @@
       "description": "List workspace files within a contained local directory while filtering out secret files (.env, keys, certificates).",
       "params": { "realm": "personal | work", "workspacePath": "string" }
     },
+    "browser.action": {
+      "description": "Execute a Ring-0 SSRF-guarded headless browser action (open | snapshot | click | fill | close) via agent-browser with hygiene scanning on snapshots and trace receipts.",
+      "params": { "realm": "personal | work", "workspaceId": "string", "action": "open | snapshot | click | fill | close", "url": "string?", "ref": "string?", "text": "string?", "session": "string?" }
+    },
+    "voice.transcribe": {
+      "description": "Transcribe a push-to-talk audio clip strictly locally via parakeet-mlx or whisper-cli in an auto-wiped temp directory (zero cloud upload).",
+      "params": { "realm": "personal | work", "workspaceId": "string", "audioBase64": "string", "mimeType": "string?", "engine": "string?" }
+    },
     "fs.read": {
       "description": "Read a contained workspace file with symlink containment and secret-file blocking.",
       "params": { "realm": "personal | work", "workspacePath": "string", "relPath": "string" }

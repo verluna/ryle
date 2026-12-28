@@ -1126,6 +1126,48 @@ export class LiveRyleClient implements RyleTransport {
     return this.rpc('research.importPaper', { workspaceId, topicId, identifier });
   }
 
+  async browserAction(params: {
+    workspaceId: string;
+    action: 'open' | 'snapshot' | 'click' | 'fill' | 'close';
+    url?: string;
+    ref?: string;
+    text?: string;
+    session?: string;
+  }): Promise<{
+    ok: boolean;
+    status: string;
+    action: string;
+    session?: string;
+    quarantined?: boolean;
+    latencyMs?: number;
+    output: string;
+    note?: string;
+  }> {
+    if (!this._live) {
+      return { ok: false, status: 'offline', action: params.action, output: '', note: 'Start ./ryle daemon to use headless browser actions.' };
+    }
+    return this.rpc('browser.action', params);
+  }
+
+  async transcribeVoice(params: {
+    workspaceId: string;
+    audioBase64: string;
+    mimeType?: string;
+    engine?: string;
+  }): Promise<{
+    ok: boolean;
+    status: string;
+    engine: string | null;
+    latencyMs?: number;
+    transcript: string;
+    note?: string;
+  }> {
+    if (!this._live) {
+      return { ok: false, status: 'offline', engine: null, transcript: '', note: 'Start ./ryle daemon for local voice transcription.' };
+    }
+    return this.rpc('voice.transcribe', params);
+  }
+
   async ingestResearchDocument(params: {
     workspaceId: string;
     topicId: string;

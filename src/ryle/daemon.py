@@ -1584,6 +1584,8 @@ class RyleDaemonState:
         self._shadow_runner: Callable[[Any, str | None], dict[str, Any]] | None = None
         self._shootout_runner: Callable[[str, str], dict[str, Any]] | None = None
         self._paper_fetcher: Callable[[str, str], dict[str, Any]] | None = None
+        self._browser_runner: Callable[[list[str]], tuple[int, str, str]] | None = None
+        self._voice_runner: Callable[[str, Path], tuple[int, str, str]] | None = None
 
     def _prune_pkce_sessions_unlocked(self) -> None:
         now = time.time()
@@ -2040,6 +2042,194 @@ class RyleDaemonState:
                 "marketCatalog": load_market_catalog(),
                 "memoryMdBytes": self._memory_md_path(realm).stat().st_size if self._memory_md_path(realm).is_file() else 0,
                 "defaultWorkspacePath": str(Path(__file__).resolve().parents[2]),
+            }
+
+        if method == "browser.action":
+            ws_id = _validate_safe_id(str(params.get("workspaceId") or "ws-acme"), "workspaceId")
+            action = str(params.get("action") or "snapshot").strip().lower()
+            if action not in {"open", "snapshot", "click", "fill", "close"}:
+                raise ValueError("action must be one of: open, snapshot, click, fill, close.")
+            session = _validate_safe_id(str(params.get("session") or f"ryle-{realm}-{ws_id}"), "session")
+            args: list[str] = ["--session", session]
+            url_val = ""
+            if action == "open":
+                url_val = str(params.get("url") or "").strip()
+                # Ring-0 SSRF guard: allow public HTTPS + localhost/127.0.0.1 dev servers; block RFC1918 LAN, metadata, file://, javascript:
+                mcp_http.validate_remote_mcp_url(url_val, allow_loopback=True)
+                args.extend(["open", url_val])
+            elif action == "snapshot":
+                args.extend(["snapshot", "-i"])
+            elif action == "click":
+                ref = str(params.get("ref") or "").strip()
+                if not re.fullmatch(r"@?[a-zA-Z0-9_-]{1,32}", ref):
+                    raise ValueError("Invalid DOM ref (expected @e1 style identifier).")
+                args.extend(["click", ref if ref.startswith("@") else f"@{ref}"])
+            elif action == "fill":
+                ref = str(params.get("ref") or "").strip()
+                if not re.fullmatch(r"@?[a-zA-Z0-9_-]{1,32}", ref):
+                    raise ValueError("Invalid DOM ref (expected @e1 style identifier).")
+                fill_txt = str(params.get("text") or "")[:500]
+                args.extend(["fill", ref if ref.startswith("@") else f"@{ref}", fill_txt])
+            else:
+                args.append("close")
+
+            t0 = time.monotonic()
+            if self._browser_runner is not None:
+                rc, stdout_s, stderr_s = self._browser_runner(args)
+            else:
+                bin_path = shutil.which("agent-browser")
+                if not bin_path:
+                    return {
+                        "ok": False,
+                        "status": "unavailable",
+                        "action": action,
+                        "output": "",
+                        "note": "agent-browser CLI not installed. Install it to enable interactive headless browser actions.",
+                    }
+                try:
+                    proc = subprocess.run(
+                        [bin_path, *args],
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                        check=False,
+                    )
+                    rc, stdout_s, stderr_s = proc.returncode, proc.stdout or "", proc.stderr or ""
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    rc, stdout_s, stderr_s = 1, "", str(exc)
+
+            # Auto-snapshot after open/click/fill so the UI stays in sync without a second round-trip
+            if rc == 0 and action in {"open", "click", "fill"} and not stdout_s.strip():
+                snap_args = ["--session", session, "snapshot", "-i"]
+                if self._browser_runner is not None:
+                    _, snap_out, _ = self._browser_runner(snap_args)
+                    stdout_s = snap_out
+                elif shutil.which("agent-browser"):
+                    try:
+                        sp = subprocess.run([shutil.which("agent-browser") or "agent-browser", *snap_args], capture_output=True, text=True, timeout=12, check=False)
+                        if sp.returncode == 0:
+                            stdout_s = sp.stdout or ""
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass
+
+            latency_ms = int((time.monotonic() - t0) * 1000)
+            bounded_out = (stdout_s or "")[:65_536]
+            hyg = hygiene.scan_text(bounded_out, doc_mode=True) if bounded_out else {"quarantined": False, "status": "clean"}
+            quarantined = bool(hyg.get("quarantined"))
+            ok_act = rc == 0 and not quarantined
+            safe_out = "[QUARANTINED: prompt injection pattern detected in webpage snapshot]" if quarantined else bounded_out
+            trace.append_trace(
+                {"host": "ryle-desktop", "event": "PostToolUse", "tool": "browser.action", "args": {"realm": realm, "workspaceId": ws_id, "action": action, "url": url_val[:120], "quarantined": quarantined, "rc": rc}},
+                "allow" if ok_act else "deny",
+                log_path=self._trace_file(realm),
+            )
+            try:
+                now_ms_br = int(time.time() * 1000)
+                self._obs_store(realm).record_trace(
+                    trace_id=f"tr-br-{now_ms_br}",
+                    realm=realm,
+                    workspace_id=ws_id,
+                    env="default",
+                    name=f"browser:{action}",
+                    input_preview=url_val or f"{action} {params.get('ref') or ''}".strip(),
+                    output_preview=safe_out[:240] if ok_act else (stderr_s[:200] or safe_out[:200]),
+                    model_id="ring0-browser",
+                    cost_usd=0.0,
+                    cost_source="local_zero",
+                    latency_ms=latency_ms,
+                    decision="allow" if ok_act else "deny",
+                    tags=["browser", action] + (["quarantined"] if quarantined else []),
+                    ts_ms=now_ms_br,
+                    scores=[{"name": "browser_ok", "numericValue": 1.0 if ok_act else 0.0, "source": "RING0"}],
+                )
+            except sqlite3.Error:
+                pass
+            return {
+                "ok": ok_act,
+                "status": "quarantined" if quarantined else ("ok" if rc == 0 else "error"),
+                "action": action,
+                "session": session,
+                "quarantined": quarantined,
+                "latencyMs": latency_ms,
+                "output": safe_out,
+                "note": "Webpage snapshot quarantined by hygiene guard." if quarantined else (stderr_s[:240] if rc != 0 else "OK"),
+            }
+
+        if method == "voice.transcribe":
+            ws_id = _validate_safe_id(str(params.get("workspaceId") or "ws-acme"), "workspaceId")
+            raw_b64 = str(params.get("audioBase64") or "").strip()
+            if "," in raw_b64:
+                raw_b64 = raw_b64.split(",", 1)[1]
+            if not raw_b64:
+                raise ValueError("audioBase64 is required.")
+            if len(raw_b64) > 14_000_000:
+                raise ValueError("Audio clip exceeds 10 MB local safety limit.")
+            try:
+                audio_bytes = base64.b64decode(raw_b64, validate=True)
+            except Exception as exc:
+                raise ValueError(f"Invalid audioBase64 payload: {exc}") from exc
+            if len(audio_bytes) > 10 * 1024 * 1024:
+                raise ValueError("Audio clip exceeds 10 MB local safety limit.")
+
+            mime = str(params.get("mimeType") or "audio/webm").lower()
+            ext = ".wav" if "wav" in mime else (".m4a" if "mp4" in mime or "m4a" in mime else ".webm")
+            rstate = self.load_realm_state(realm)
+            rsettings = _sanitize_realm_settings({}, rstate.get("settings") if isinstance(rstate.get("settings"), dict) else None)
+            pref = str(params.get("engine") or rsettings.get("voiceEngine") or "parakeet-mlx").strip().lower()
+
+            chosen_engine = None
+            if self._voice_runner is not None:
+                chosen_engine = pref if pref in {"parakeet-mlx", "whisper-cli", "whisper-cpp"} else "parakeet-mlx"
+            else:
+                order = ["parakeet-mlx", "whisper-cli"] if pref != "whisper-cpp" else ["whisper-cli", "parakeet-mlx"]
+                for cand in order:
+                    if shutil.which(cand):
+                        chosen_engine = cand
+                        break
+
+            if not chosen_engine:
+                return {
+                    "ok": False,
+                    "status": "engine_unavailable",
+                    "engine": None,
+                    "transcript": "",
+                    "note": "No local ASR binary found (install parakeet-mlx or whisper-cli via Ryle Market, or use macOS Dictation Fn+Fn).",
+                }
+
+            t0 = time.monotonic()
+            with tempfile.TemporaryDirectory(prefix="ryle-voice-") as vtmp:
+                in_path = Path(vtmp) / f"clip{ext}"
+                in_path.write_bytes(audio_bytes)
+                if self._voice_runner is not None:
+                    rc, out_s, err_s = self._voice_runner(chosen_engine, in_path)
+                elif chosen_engine == "parakeet-mlx":
+                    proc = subprocess.run([shutil.which("parakeet-mlx") or "parakeet-mlx", str(in_path)], capture_output=True, text=True, timeout=30, check=False)
+                    rc, out_s, err_s = proc.returncode, proc.stdout or "", proc.stderr or ""
+                else:
+                    wav_path = in_path
+                    if ext != ".wav" and shutil.which("ffmpeg"):
+                        wav_path = Path(vtmp) / "clip.wav"
+                        subprocess.run([shutil.which("ffmpeg") or "ffmpeg", "-y", "-i", str(in_path), "-ar", "16000", "-ac", "1", str(wav_path)], capture_output=True, timeout=15, check=False)
+                    proc = subprocess.run([shutil.which("whisper-cli") or "whisper-cli", "-f", str(wav_path), "-nt"], capture_output=True, text=True, timeout=30, check=False)
+                    rc, out_s, err_s = proc.returncode, proc.stdout or "", proc.stderr or ""
+
+            latency_ms = int((time.monotonic() - t0) * 1000)
+            transcript = " ".join((out_s or "").split())[:4000]
+            hyg = hygiene.scan_text(transcript, doc_mode=True) if transcript else {"quarantined": False}
+            quarantined = bool(hyg.get("quarantined"))
+            ok_v = rc == 0 and bool(transcript) and not quarantined
+            trace.append_trace(
+                {"host": "ryle-desktop", "event": "PostToolUse", "tool": "voice.transcribe", "args": {"realm": realm, "workspaceId": ws_id, "engine": chosen_engine, "bytes": len(audio_bytes), "latencyMs": latency_ms, "quarantined": quarantined}},
+                "allow" if ok_v else "deny",
+                log_path=self._trace_file(realm),
+            )
+            return {
+                "ok": ok_v,
+                "status": "quarantined" if quarantined else ("ok" if ok_v else "error"),
+                "engine": chosen_engine,
+                "latencyMs": latency_ms,
+                "transcript": "" if quarantined else transcript,
+                "note": "Transcript blocked by hygiene guard." if quarantined else (err_s[:200] if rc != 0 else ("Transcribed locally (0 cloud bytes)." if transcript else "Empty transcript.")),
             }
 
         if method == "fs.list":

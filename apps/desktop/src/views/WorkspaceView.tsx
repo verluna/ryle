@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChatMarkdown } from '../components/ChatMarkdown';
 import { BrandLogo } from '../components/icons/BrandLogos';
 import { RYLE_GLYPHS, RyleGlyphSvg, WorkspaceFavicon, pickDefaultGlyph } from '../components/icons/RyleGlyphs';
 import { liveRyleClient, type WorkspaceFileEntry } from '../transport/liveClient';
+import { useLocalVoice } from '../utils/useLocalVoice';
 import {
   IconArrowUp,
   IconChatPlus,
@@ -161,13 +162,16 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
   const [faviconTargetId, setFaviconTargetId] = useState<string | null>(null);
   const [customEmojiDraft, setCustomEmojiDraft] = useState('');
   const [sending, setSending] = useState(false);
-  const [voiceListening, setVoiceListening] = useState(false);
-  const [voiceNote, setVoiceNote] = useState<string | null>(null);
-  const recognitionRef = useRef<{ stop: () => void } | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const chatStreamRef = useRef<HTMLDivElement | null>(null);
   const [isNearBottom, setIsNearBottom] = useState(true);
-  const [rightTab, setRightTab] = useState<'context' | 'files'>('context');
+  const [rightTab, setRightTab] = useState<'context' | 'files' | 'browser'>('context');
+  const [browserUrl, setBrowserUrl] = useState('http://127.0.0.1:1420');
+  const [browserRef, setBrowserRef] = useState('');
+  const [browserFillText, setBrowserFillText] = useState('');
+  const [browserSnapshot, setBrowserSnapshot] = useState('');
+  const [browserStatus, setBrowserStatus] = useState<string | null>(null);
+  const [browserBusy, setBrowserBusy] = useState(false);
   const [activeFile, setActiveFile] = useState('orders.py');
   const [liveFolderPath, setLiveFolderPath] = useState('');
   const [liveFiles, setLiveFiles] = useState<WorkspaceFileEntry[] | null>(null);
@@ -295,12 +299,24 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
     }));
   };
 
+  const appendVoiceTranscript = useCallback(
+    (spoken: string) => {
+      setDraftsByScope((prev) => {
+        const cur = prev[scopeKey] ?? '';
+        return { ...prev, [scopeKey]: cur ? `${cur} ${spoken}` : spoken };
+      });
+    },
+    [scopeKey]
+  );
+  const voice = useLocalVoice(activeWorkspace.id, appendVoiceTranscript);
+  const voiceListening = voice.listening;
+  const voiceNote = voice.note;
+  const toggleVoiceDictation = () => void voice.toggle();
+
   // Clear transient attachments, voice dictation & line selection on scope switch (Codex Proposal #2)
   useEffect(() => {
-    recognitionRef.current?.stop();
-    recognitionRef.current = null;
-    setVoiceListening(false);
-    setVoiceNote(null);
+    voice.stop();
+    voice.clearNote();
     setPendingAttachment(null);
     setAttachOpen(false);
     setMoreTurnId(null);
@@ -308,80 +324,24 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
     setSelLineEnd(null);
   }, [scopeKey]);
 
-  const toggleVoiceDictation = () => {
-    if (voiceListening) {
-      recognitionRef.current?.stop();
-      recognitionRef.current = null;
-      setVoiceListening(false);
-      return;
-    }
-    const w = window as unknown as {
-      SpeechRecognition?: new () => {
-        continuous: boolean;
-        interimResults: boolean;
-        lang: string;
-        onresult: ((ev: { results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
-        onerror: ((ev: { error?: string }) => void) | null;
-        onend: (() => void) | null;
-        start: () => void;
-        stop: () => void;
-      };
-      webkitSpeechRecognition?: new () => {
-        continuous: boolean;
-        interimResults: boolean;
-        lang: string;
-        onresult: ((ev: { results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
-        onerror: ((ev: { error?: string }) => void) | null;
-        onend: (() => void) | null;
-        start: () => void;
-        stop: () => void;
-      };
-    };
-    const RecCtor = w.SpeechRecognition || w.webkitSpeechRecognition;
-    if (!RecCtor) {
-      setVoiceNote('WebKit speech recognition unavailable here; use macOS Dictation (Fn+Fn) or install Parakeet MLX in Ryle Market.');
-      return;
-    }
+  const runBrowser = async (action: 'open' | 'snapshot' | 'click' | 'fill' | 'close') => {
+    setBrowserBusy(true);
+    setBrowserStatus(null);
     try {
-      const rec = new RecCtor();
-      rec.continuous = false;
-      rec.interimResults = false;
-      rec.lang = navigator.language || 'en-US';
-      const targetScope = scopeKey;
-      rec.onresult = (ev) => {
-        const parts: string[] = [];
-        for (let i = 0; i < ev.results.length; i += 1) {
-          const t = ev.results[i]?.[0]?.transcript?.trim();
-          if (t) parts.push(t);
-        }
-        const spoken = parts.join(' ').trim();
-        if (spoken) {
-          setDraftsByScope((prev) => {
-            const cur = prev[targetScope] ?? '';
-            return { ...prev, [targetScope]: cur ? `${cur} ${spoken}` : spoken };
-          });
-        }
-      };
-      rec.onerror = (ev) => {
-        setVoiceListening(false);
-        recognitionRef.current = null;
-        setVoiceNote(
-          ev.error === 'not-allowed'
-            ? 'Microphone permission denied. Grant mic access in macOS System Settings or use Fn+Fn dictation.'
-            : `Voice dictation stopped (${ev.error || 'unavailable'}).`
-        );
-      };
-      rec.onend = () => {
-        setVoiceListening(false);
-        recognitionRef.current = null;
-      };
-      recognitionRef.current = rec;
-      setVoiceNote(null);
-      setVoiceListening(true);
-      rec.start();
-    } catch {
-      setVoiceListening(false);
-      setVoiceNote('Unable to start speech recognition in this window; use macOS Dictation (Fn+Fn).');
+      const res = await liveRyleClient.browserAction({
+        workspaceId: activeWorkspace.id,
+        action,
+        ...(action === 'open' ? { url: browserUrl.trim() } : {}),
+        ...(action === 'click' || action === 'fill' ? { ref: browserRef.trim() } : {}),
+        ...(action === 'fill' ? { text: browserFillText } : {}),
+      });
+      if (res.output) setBrowserSnapshot(res.output);
+      if (action === 'close') setBrowserSnapshot('');
+      setBrowserStatus(res.ok ? `${action} OK (${res.latencyMs ?? 0}ms)` : (res.note || res.status));
+    } catch (err) {
+      setBrowserStatus(err instanceof Error ? err.message : 'Browser action failed');
+    } finally {
+      setBrowserBusy(false);
     }
   };
 
@@ -1801,6 +1761,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
               [
                 { id: 'context', label: 'Context' },
                 { id: 'files', label: 'Files' },
+                { id: 'browser', label: 'Browser' },
               ] as const
             ).map((t) => (
               <button
@@ -1958,6 +1919,80 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                       </div>
                     );
                   })}
+                </div>
+              </div>
+            </>
+          )}
+
+          {rightTab === 'browser' && (
+            <>
+              <div className="hairline-panel" style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 7 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11.5 }}>
+                  <span style={{ color: 'var(--ink-primary)', fontWeight: 500 }}>Headless Browser</span>
+                  <span className="mono-tag pass">Ring-0 SSRF Guard</span>
+                </div>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void runBrowser('open');
+                  }}
+                  style={{ display: 'flex', gap: 5 }}
+                >
+                  <input
+                    className="input-field"
+                    style={{ flex: 1, minWidth: 0, height: 26, fontFamily: 'var(--font-mono)', fontSize: 11 }}
+                    placeholder="https://... or http://127.0.0.1:..."
+                    value={browserUrl}
+                    onChange={(e) => setBrowserUrl(e.target.value)}
+                  />
+                  <button type="submit" className="mini-btn primary" style={{ height: 26 }} disabled={browserBusy || !browserUrl.trim()}>
+                    {browserBusy ? '...' : 'Open'}
+                  </button>
+                </form>
+                <div style={{ display: 'flex', gap: 5 }}>
+                  <input
+                    className="input-field"
+                    style={{ width: 64, height: 26, fontFamily: 'var(--font-mono)', fontSize: 11 }}
+                    placeholder="@e1"
+                    value={browserRef}
+                    onChange={(e) => setBrowserRef(e.target.value)}
+                  />
+                  <input
+                    className="input-field"
+                    style={{ flex: 1, minWidth: 0, height: 26, fontSize: 11 }}
+                    placeholder="Fill text (optional)"
+                    value={browserFillText}
+                    onChange={(e) => setBrowserFillText(e.target.value)}
+                  />
+                </div>
+                <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                  <button type="button" className="mini-btn" style={{ height: 24 }} disabled={browserBusy || !browserRef.trim()} onClick={() => void runBrowser('click')}>Click</button>
+                  <button type="button" className="mini-btn" style={{ height: 24 }} disabled={browserBusy || !browserRef.trim()} onClick={() => void runBrowser('fill')}>Fill</button>
+                  <button type="button" className="mini-btn" style={{ height: 24 }} disabled={browserBusy} onClick={() => void runBrowser('snapshot')}>Snapshot</button>
+                  <button type="button" className="mini-btn" style={{ height: 24 }} disabled={browserBusy} onClick={() => void runBrowser('close')}>Close</button>
+                </div>
+                {browserStatus && (
+                  <div style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5, color: browserStatus.includes('OK') ? 'var(--pass)' : 'var(--warn)' }}>
+                    {browserStatus}
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <div className="section-heading">
+                  <span>Interactive DOM Snapshot</span>
+                  {browserSnapshot && (
+                    <button
+                      type="button"
+                      className="text-link-btn accent"
+                      onClick={() => setPrompt(prompt ? `${prompt}\n\nBrowser (${browserUrl}):\n${browserSnapshot.slice(0, 800)}` : `Inspect this page (${browserUrl}):\n${browserSnapshot.slice(0, 800)}`)}
+                    >
+                      Cite in Chat
+                    </button>
+                  )}
+                </div>
+                <div className="diff-block" style={{ fontSize: 10.5, lineHeight: 1.48, maxHeight: 300, overflowY: 'auto', whiteSpace: 'pre-wrap' }}>
+                  {browserSnapshot || 'Open a public HTTPS page or localhost dev server to inspect interactive @eN elements (hygiene-scanned).'}
                 </div>
               </div>
             </>

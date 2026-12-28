@@ -1128,3 +1128,40 @@ test('LiveRyleClient uninstallMarketPack and importResearchPaper enforce offline
     globalThis.fetch = origFetch;
   }
 });
+
+test('LiveRyleClient browserAction and transcribeVoice guard offline state and call daemon RPCs', async () => {
+  const offline = new LiveRyleClient('http://127.0.0.1:1');
+  assert.equal((await offline.browserAction({ workspaceId: 'ws-b', action: 'open', url: 'http://127.0.0.1:1420' })).status, 'offline');
+  assert.equal((await offline.transcribeVoice({ workspaceId: 'ws-b', audioBase64: 'AA==' })).status, 'offline');
+
+  const seen: string[] = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith('/health')) {
+      return new Response(
+        JSON.stringify({ ok: true, app: 'ryle-daemon', daemonId: 'd-bv', authRequired: true }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    const body = JSON.parse(String(init?.body || '{}'));
+    seen.push(body.method);
+    if (body.method === 'browser.action') {
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { ok: true, status: 'ok', action: 'open', output: '@e1 button "Go"' } }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ jsonrpc: '2.0', id: 2, result: { ok: true, status: 'ok', engine: 'parakeet-mlx', transcript: 'Hello local' } }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+
+  try {
+    const live = new LiveRyleClient('http://127.0.0.1:17420');
+    (live as unknown as { _live: boolean })._live = true;
+    const br = await live.browserAction({ workspaceId: 'ws-b', action: 'open', url: 'http://127.0.0.1:1420' });
+    assert.equal(br.ok, true);
+    const vc = await live.transcribeVoice({ workspaceId: 'ws-b', audioBase64: 'AA==' });
+    assert.equal(vc.ok, true);
+    assert.equal(vc.transcript, 'Hello local');
+    assert.deepEqual(seen, ['browser.action', 'voice.transcribe']);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
