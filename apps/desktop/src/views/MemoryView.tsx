@@ -151,6 +151,7 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
   const [activeInstrument, setActiveInstrument] = useState<'memory' | 'learning'>('learning');
   const [liveSource, setLiveSource] = useState<'daemon' | 'demo'>('demo');
   const [liveRefs, setLiveRefs] = useState<LiveRefinementEntry[]>([]);
+  const [pairedDatasetCount, setPairedDatasetCount] = useState<number | null>(null);
   const [memoryMdBytes, setMemoryMdBytes] = useState<number>(0);
   const [memoryMdCapBytes, setMemoryMdCapBytes] = useState<number>(8192);
   const [memoryMdPreview, setMemoryMdPreview] = useState<string>('');
@@ -184,6 +185,9 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
         setMemoryMdBytes(snap.memoryMdBytes);
         setMemoryMdCapBytes(snap.memoryMdCapBytes || 8192);
         setMemoryMdPreview(snap.memoryMdPreview);
+        void liveRyleClient.listPairedEvalCases(workspaceId).then((r) => {
+          if (r.ok) setPairedDatasetCount(r.cases.length);
+        }).catch(() => {});
         if (snap.facts.length > 0) {
           setFacts(
             snap.facts.map((f: LiveMemoryFact) => ({
@@ -471,8 +475,17 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
                 Scan Trace Friction
               </button>
             )}
+            {pairedDatasetCount !== null && (
+              <span
+                className={`mono-tag ${pairedDatasetCount >= 5 ? 'pass' : 'warn'}`}
+                style={{ fontSize: 10.5 }}
+                title="Shadow promotion requires at least 5 held-out test cases in Evals -> Datasets"
+              >
+                Evals Dataset: {pairedDatasetCount}/5
+              </span>
+            )}
             <span className={`mono-tag ${liveSource === 'daemon' ? 'pass' : ''}`} style={{ fontSize: 10.5 }}>
-              {liveSource === 'daemon' ? `Live refine.py · ${realm}` : 'Demo fixture'}
+              {liveSource === 'daemon' ? `Live Engine · ${realm}` : 'Demo fixture'}
             </span>
             <div className="seg-group" style={{ padding: 3 }}>
               <button
@@ -523,8 +536,11 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
               <div className="section-heading" style={{ padding: 0 }}>
                 <span>How Ryle Teaches Itself (Click any stage to filter)</span>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <span className="mono-tag pass">
-                    <IconShield size={11} /> p456 Authority Wall: methods only
+                  <span
+                    className="mono-tag pass"
+                    title="Authority wall: learned lessons may only adjust methods and checklists, never override your core safety or permission rules"
+                  >
+                    <IconShield size={11} /> Authority Wall: methods only
                   </span>
                   <button
                     type="button"
@@ -564,7 +580,7 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
                     </div>
                   </div>
                   <div className="guide-field">
-                    <label>Rule Content (enforces p456 authority wall + hygiene scan)</label>
+                    <label>Rule Content (scanned for safety + methods-only check)</label>
                     <input
                       className="input-field"
                       placeholder="Exact behavior rule to write into MEMORY.md once external verifier exits 0"
@@ -573,7 +589,7 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
                     />
                   </div>
                   <div className="guide-field">
-                    <label>External Verifier Command (p156, shell=False)</label>
+                    <label>External Verifier Command (safe argv, no shell)</label>
                     <input
                       className="input-field"
                       style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}

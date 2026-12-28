@@ -317,14 +317,16 @@ export const ResearchView: React.FC<ResearchViewProps> = ({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <div className="seg-group">
-              <button type="button" className={`seg-btn ${is3D ? 'active' : ''}`} onClick={() => setIs3D(true)}>
-                3D Nebula
-              </button>
-              <button type="button" className={`seg-btn ${!is3D ? 'active' : ''}`} onClick={() => setIs3D(false)}>
-                2D Table
-              </button>
-            </div>
+            {!liveRyleClient.isLive && (
+              <div className="seg-group">
+                <button type="button" className={`seg-btn ${is3D ? 'active' : ''}`} onClick={() => setIs3D(true)}>
+                  3D Nebula
+                </button>
+                <button type="button" className={`seg-btn ${!is3D ? 'active' : ''}`} onClick={() => setIs3D(false)}>
+                  2D Table
+                </button>
+              </div>
+            )}
             <button type="button" className={`icon-toggle ${rightOpen ? 'on' : ''}`} onClick={() => setRightOpen((v) => !v)} title="Toggle Verbatim Examiner">
               <IconSidebarRight size={15} />
             </button>
@@ -352,18 +354,25 @@ export const ResearchView: React.FC<ResearchViewProps> = ({
             </span>
           </div>
           <div className="seg-group">
-            {(['hybrid', 'intent', 'keyword'] as const).map((m) => (
+            {(
+              [
+                { id: 'hybrid', tip: 'Best default: combines exact words + semantic meaning' },
+                { id: 'intent', tip: 'Semantic meaning search via local embeddings' },
+                { id: 'keyword', tip: 'Exact text match via local SQLite FTS5' },
+              ] as const
+            ).map((m) => (
               <button
-                key={m}
+                key={m.id}
                 type="button"
-                className={`seg-btn ${retrievalMode === m ? 'active' : ''}`}
+                title={m.tip}
+                className={`seg-btn ${retrievalMode === m.id ? 'active' : ''}`}
                 onClick={() => {
-                  setRetrievalMode(m);
-                  void runLiveSearch(query, m);
+                  setRetrievalMode(m.id);
+                  void runLiveSearch(query, m.id);
                 }}
                 style={{ textTransform: 'capitalize' }}
               >
-                {m}
+                {m.id}
               </button>
             ))}
           </div>
@@ -382,7 +391,7 @@ export const ResearchView: React.FC<ResearchViewProps> = ({
                 : `${liveQueryRes.status.toUpperCase()} · ${liveQueryRes.reason ?? 'No live hits'}`}
             </span>
             <button type="button" className="text-link-btn" onClick={() => setLiveQueryRes(null)}>
-              Show demo list
+              Clear live search
             </button>
           </div>
         )}

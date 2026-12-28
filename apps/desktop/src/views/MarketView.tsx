@@ -19,12 +19,19 @@ interface MarketViewProps {
 
 export const MarketView: React.FC<MarketViewProps> = ({ packs, onInstallPack }) => {
   const [filter, setFilter] = useState<'all' | 'plugins' | 'skills' | 'evals'>('all');
+  const [search, setSearch] = useState('');
   const [selectedPackId, setSelectedPackId] = useState<string | null>(packs[1]?.id ?? packs[0]?.id ?? null);
   const [installingId, setInstallingId] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<string | null>(null);
 
-  const visible = filter === 'all' ? packs : packs.filter((p) => p.kind === filter);
-  const heroPack = packs[0];
+  const q = search.trim().toLowerCase();
+  const visible = packs.filter((p) => {
+    if (filter !== 'all' && p.kind !== filter) return false;
+    if (!q) return true;
+    return `${p.title} ${p.summary} ${p.author} ${p.kind}`.toLowerCase().includes(q);
+  });
+  const heroPack = filter === 'all' && !q ? visible[0] ?? null : null;
+  const gridPacks = heroPack ? visible.filter((p) => p.id !== heroPack.id) : visible;
   const selectedPack = packs.find((p) => p.id === selectedPackId) ?? null;
 
   const handleInstall = async (pack: MarketPack) => {
@@ -60,18 +67,27 @@ export const MarketView: React.FC<MarketViewProps> = ({ packs, onInstallPack }) 
                 Click any plugin, skill, eval suite, or CLI-Anything pack to inspect permissions, commands, and SHA-256 verification on the right.
               </p>
             </div>
-            <div className="seg-group">
-              {(['all', 'plugins', 'skills', 'evals'] as const).map((k) => (
-                <button
-                  key={k}
-                  type="button"
-                  className={`seg-btn ${filter === k ? 'active' : ''}`}
-                  onClick={() => setFilter(k)}
-                  style={{ textTransform: 'capitalize' }}
-                >
-                  {k}
-                </button>
-              ))}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <input
+                className="input-field"
+                style={{ height: 30, width: 190, fontSize: 12 }}
+                placeholder="Filter packs..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+              <div className="seg-group">
+                {(['all', 'plugins', 'skills', 'evals'] as const).map((k) => (
+                  <button
+                    key={k}
+                    type="button"
+                    className={`seg-btn ${filter === k ? 'active' : ''}`}
+                    onClick={() => setFilter(k)}
+                    style={{ textTransform: 'capitalize' }}
+                  >
+                    {k}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 
@@ -137,8 +153,13 @@ export const MarketView: React.FC<MarketViewProps> = ({ packs, onInstallPack }) 
           )}
 
           {/* Pack Grid (Every card clickable to inspect in the right panel) */}
-          <div className="two-col-grid">
-            {visible.filter((p) => p.id !== heroPack?.id).map((pack) => {
+          {gridPacks.length === 0 && !heroPack ? (
+            <div className="hairline-panel" style={{ padding: 22, textAlign: 'center', color: 'var(--ink-muted)', fontSize: 12.5 }}>
+              No packs match "{search || filter}".
+            </div>
+          ) : (
+            <div className="two-col-grid">
+              {gridPacks.map((pack) => {
               const selected = selectedPackId === pack.id;
               return (
                 <div
@@ -194,7 +215,8 @@ export const MarketView: React.FC<MarketViewProps> = ({ packs, onInstallPack }) 
                 </div>
               );
             })}
-          </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -277,9 +299,9 @@ export const MarketView: React.FC<MarketViewProps> = ({ packs, onInstallPack }) 
             onClick={() => void handleInstall(selectedPack)}
           >
             {selectedPack.installed
-              ? 'Installed & Verified in Workspace'
+              ? 'Installed in Workspace'
               : installingId === selectedPack.id
-                ? 'Verifying SHA-256 & hygiene.py...'
+                ? 'Verifying SHA-256 & hygiene...'
                 : 'Verify & Install Pack'}
           </button>
         </aside>

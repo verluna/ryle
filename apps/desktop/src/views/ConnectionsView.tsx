@@ -554,10 +554,10 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                 <IconShield size={16} />
                 <div>
                   <div style={{ color: 'var(--ink-primary)', fontSize: 13, fontWeight: 500 }}>
-                    Zero-Trust Policy &amp; Cache Bus · {workspaceName}
+                    Zero-Trust Policy Bus · {workspaceName}
                   </div>
                   <div style={{ color: 'var(--ink-muted)', fontSize: 11.5 }}>
-                    CLI subscription bridges (claude, agy, codex), API keys, and MCPs all pass through hygiene.py and OS Seatbelt.
+                    {bySection('models').length} model routes · {envSecrets.length} Keychain secrets · {bySection('apps').filter((a) => a.capability !== 'disabled').length} active apps (hygiene-gated)
                   </div>
                 </div>
               </div>
@@ -581,36 +581,42 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
           true
         )}
 
-        {/* 2. Workspace .env */}
+        {/* 2. Workspace Secrets (Keychain) */}
         <div>
           <div className="section-heading" style={{ padding: 0 }}>
             <span className="section-heading-left">
-              <IconShield size={12} /> Workspace .env · {workspaceName}
+              <IconShield size={12} /> Workspace Secrets (Keychain) · {workspaceName}
             </span>
             <button type="button" className="conn-add-btn" onClick={() => setModalKind('env')}>
-              <IconPlus size={11} /> Add Variable
+              <IconPlus size={11} /> Add Secret
             </button>
           </div>
 
           <div className="hairline-panel">
-            {envSecrets.map((sec) => (
-              <div key={sec.id} className="hairline-row" style={{ padding: '10px 16px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
-                  <span style={{ fontFamily: 'var(--font-mono)', fontSize: 12.5, color: 'var(--ink-primary)' }}>
-                    {sec.key}
-                  </span>
-                  <span style={{ fontFamily: 'var(--font-mono)', fontSize: 12, color: 'var(--ink-muted)' }}>
-                    {sec.revealed ? `${sec.maskedValue} (local handle only)` : '••••••••••••••••••••'}
-                  </span>
-                </div>
-                <div className="conn-actions">
-                  <span className="mono-tag pass">{sec.storage}</span>
-                  <button type="button" className="conn-guide-btn" onClick={() => onToggleRevealSecret(sec.id)}>
-                    {sec.revealed ? 'Mask' : 'Peek'}
-                  </button>
-                </div>
+            {envSecrets.length === 0 ? (
+              <div className="hairline-row" style={{ padding: '12px 16px', color: 'var(--ink-muted)', fontSize: 12 }}>
+                No workspace secrets sealed yet. Click + Add Secret to store an API key in macOS Keychain (never written to disk).
               </div>
-            ))}
+            ) : (
+              envSecrets.map((sec) => (
+                <div key={sec.id} className="hairline-row" style={{ padding: '10px 16px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
+                    <span style={{ fontFamily: 'var(--font-mono)', fontSize: 12.5, color: 'var(--ink-primary)' }}>
+                      {sec.key}
+                    </span>
+                    <span style={{ fontFamily: 'var(--font-mono)', fontSize: 12, color: 'var(--ink-muted)' }}>
+                      {sec.revealed ? `${sec.maskedValue} (local handle only)` : '••••••••••••••••••••'}
+                    </span>
+                  </div>
+                  <div className="conn-actions">
+                    <span className="mono-tag pass">{sec.storage}</span>
+                    <button type="button" className="conn-guide-btn" onClick={() => onToggleRevealSecret(sec.id)}>
+                      {sec.revealed ? 'Mask' : 'Peek'}
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
           </div>
         </div>
 

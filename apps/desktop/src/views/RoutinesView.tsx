@@ -46,7 +46,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
   const [modelIdx, setModelIdx] = useState(0);
   const [delivery, setDelivery] = useState(DELIVERIES[0]);
   const [host, setHost] = useState<RoutineItem['host']>('Local M2 Pro');
-  const [meshLabel, setMeshLabel] = useState<string>('Local M2 Pro · Optional Tailscale');
+  const [meshLabel, setMeshLabel] = useState<string>('Local Machine · Optional Tailscale');
 
   useEffect(() => {
     if (!liveRyleClient.isLive) return;
@@ -54,7 +54,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
       if (m.running && m.selfIp) {
         setMeshLabel(`Tailnet ${m.selfIp} · ${m.onlinePeers.length} peer(s)`);
       } else if (m.installed) {
-        setMeshLabel('Local M2 Pro · Tailscale idle');
+        setMeshLabel('Local Machine · Tailscale idle');
       }
     }).catch(() => {});
   }, []);
@@ -159,7 +159,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
               <div className="guide-field">
                 <label>Run Host</label>
                 <select className="select-field" style={{ height: 32 }} value={host} onChange={(e) => setHost(e.target.value as RoutineItem['host'])}>
-                  <option value="Local M2 Pro">Local M2 Pro</option>
+                  <option value="Local M2 Pro">Local Machine</option>
                   <option value="Tailscale Node (Optional)">Tailscale Node (Optional)</option>
                 </select>
               </div>
@@ -189,7 +189,9 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                     <strong style={{ color: 'var(--ink-primary)', fontSize: 13.5, fontWeight: 500 }}>{rt.title}</strong>
                     <span className="mono-tag" style={{ fontSize: 10 }}>{rt.schedule}</span>
-                    <span className={`mono-tag ${rt.host === 'Local M2 Pro' ? 'pass' : 'warn'}`} style={{ fontSize: 10 }}>{rt.host}</span>
+                    <span className={`mono-tag ${rt.host === 'Local M2 Pro' ? 'pass' : 'warn'}`} style={{ fontSize: 10 }}>
+                      {rt.host === 'Local M2 Pro' ? 'Local Machine' : rt.host}
+                    </span>
                   </div>
                   <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>{rt.lastRunSummary}</div>
                 </div>
@@ -230,41 +232,33 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
             </span>
           </div>
           <div className="apple-inset-group">
-            {quietInbox.map((item) => (
-              <div key={item.id} className="apple-inset-row">
+            {quietInbox.length === 0 ? (
+              <div className="apple-inset-row">
                 <div>
-                  <div style={{ color: 'var(--ink-primary)', fontSize: 13.5, fontWeight: 500 }}>
-                    {item.title}
+                  <div style={{ color: 'var(--ink-primary)', fontSize: 13, fontWeight: 500 }}>
+                    No verified receipts yet
                   </div>
                   <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-                    {item.timestamp} · {item.summary}
+                    Click Run now on any routine above (or enable its schedule) to log real verification receipts here.
                   </div>
                 </div>
-                <span className={`mono-tag ${item.badge === 'Verified' ? 'pass' : ''}`}>{item.badge}</span>
+                <span className="mono-tag">Idle</span>
               </div>
-            ))}
-            <div className="apple-inset-row">
-              <div>
-                <div style={{ color: 'var(--ink-primary)', fontSize: 13.5, fontWeight: 500 }}>
-                  2 new papers indexed into Agent Routing &amp; Evals
+            ) : (
+              quietInbox.map((item) => (
+                <div key={item.id} className="apple-inset-row">
+                  <div>
+                    <div style={{ color: 'var(--ink-primary)', fontSize: 13.5, fontWeight: 500 }}>
+                      {item.title}
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+                      {item.timestamp} · {item.summary}
+                    </div>
+                  </div>
+                  <span className={`mono-tag ${item.badge === 'Verified' ? 'pass' : ''}`}>{item.badge}</span>
                 </div>
-                <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-                  Today 08:02 · Verbatim spans verified via icm.py, 0 hallucinated citations.
-                </div>
-              </div>
-              <span className="mono-tag pass">Verified</span>
-            </div>
-            <div className="apple-inset-row">
-              <div>
-                <div style={{ color: 'var(--ink-primary)', fontSize: 13.5, fontWeight: 500 }}>
-                  Weekly MEMORY.md compaction kept prefix cache at 95%
-                </div>
-                <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-                  Sun 19:01 · Compacted 1.2 KB stale notes, 5.4 KB / 8 KB active.
-                </div>
-              </div>
-              <span className="mono-tag">Logged</span>
-            </div>
+              ))
+            )}
           </div>
         </div>
       </div>

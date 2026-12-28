@@ -986,7 +986,7 @@ test('LiveRyleClient observability dashboard and tracing RPCs guard offline stat
 
 test('LiveRyleClient obsRecommendations and obsApplyRecommendation guard offline state and call policy RPCs', async () => {
   const offline = new LiveRyleClient('http://127.0.0.1:1');
-  assert.equal((await offline.obsRecommendations('ws-p')).ok, false);
+  assert.equal((await offline.obsRecommendations({ workspaceId: 'ws-p' })).ok, false);
   assert.equal((await offline.obsApplyRecommendation({ workspaceId: 'ws-p', recommendationId: 'rec-1', settingsPatch: { escalationStopRulePct: 30 } })).ok, false);
 
   const seen: string[] = [];
@@ -1034,7 +1034,7 @@ test('LiveRyleClient obsRecommendations and obsApplyRecommendation guard offline
   try {
     const live = new LiveRyleClient('http://127.0.0.1:17420');
     (live as unknown as { _live: boolean })._live = true;
-    const recs = await live.obsRecommendations('ws-p', 30);
+    const recs = await live.obsRecommendations({ workspaceId: 'ws-p', windowDays: 30 });
     assert.equal(recs.ok, true);
     assert.equal(recs.recommendations.length, 1);
     const applied = await live.obsApplyRecommendation({

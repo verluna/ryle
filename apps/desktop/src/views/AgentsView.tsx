@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { TermTip } from '../components/EvalGuide';
 import { BrandLogo, type BrandId } from '../components/icons/BrandLogos';
 import { IconPlus, IconShield } from '../components/icons/UiIcons';
 import { liveRyleClient } from '../transport/liveClient';
@@ -162,6 +163,12 @@ export const AgentsView: React.FC<{
   onSaveHarnesses?: (next: SavedHarnessConfig[]) => void;
 }> = ({ ollamaModels, depth, savedHarnesses, onSaveHarnesses }) => {
   const [activeHarnesses, setActiveHarnesses] = useState<ActiveHarness[]>(() => hydrateHarnesses(savedHarnesses));
+
+  useEffect(() => {
+    if (savedHarnesses && savedHarnesses.length > 0) {
+      setActiveHarnesses(hydrateHarnesses(savedHarnesses));
+    }
+  }, [savedHarnesses]);
   const [preset, setPreset] = useState<RoutingPreset>('balanced');
   const [categoryFilter, setCategoryFilter] = useState<'All' | HarnessBlueprint['category']>('All');
   const [setupBlueprint, setSetupBlueprint] = useState<HarnessBlueprint | null>(null);
@@ -290,7 +297,9 @@ export const AgentsView: React.FC<{
                   </>
                 )}
                 {telemetry.advisoryTriggered && (
-                  <span className="mono-tag warn">p316 advisory: &gt;{telemetry.stopRulePct}% escalation</span>
+                  <span className="mono-tag warn">
+                    <TermTip term="p316" compact>p316 advisory</TermTip>: &gt;{telemetry.stopRulePct}% escalation
+                  </span>
                 )}
               </div>
             )}
@@ -316,8 +325,8 @@ export const AgentsView: React.FC<{
                 </button>
               ))}
             </div>
-            <span className="mono-tag pass">
-              Est. ${costSim.cascade.toFixed(2)} / 100 tasks (-{costSim.savedPct}%)
+            <span className="mono-tag pass" title="Illustrative routing-mix estimate assuming 22% escalation; real measured spend is tracked in Evals -> Dashboard">
+              Model est. ${costSim.cascade.toFixed(2)} / 100 tasks (-{costSim.savedPct}%)
             </span>
           </div>
         </div>

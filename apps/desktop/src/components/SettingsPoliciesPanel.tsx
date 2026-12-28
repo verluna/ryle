@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { liveRyleClient } from '../transport/liveClient';
+import { liveRyleClient, type ObsRecommendation } from '../transport/liveClient';
 import type { DepthMode, RealmId, RealmSettings } from '../transport/types';
 
 export type SettingsSection = 'appearance' | 'routing' | 'swarm' | 'trust' | 'research' | 'system';
@@ -44,7 +44,9 @@ export const SettingsPoliciesPanel: React.FC<SettingsPoliciesPanelProps> = ({
   const [settings, setSettings] = useState<RealmSettings>(DEFAULT_SETTINGS);
   const [spendCapNeedsSelection, setSpendCapNeedsSelection] = useState(false);
   const [profileDir, setProfileDir] = useState(`~/.ryle/profiles/${realm}`);
-  const [meshNote, setMeshNote] = useState('Local M2 Pro · Tailscale optional');
+  const [meshNote, setMeshNote] = useState('Local Machine · Tailscale optional');
+  const [evalRecs, setEvalRecs] = useState<ObsRecommendation[]>([]);
+  const [applyingRecId, setApplyingRecId] = useState<string | null>(null);
   const [voiceBins, setVoiceBins] = useState<{ parakeet: boolean; whisper: boolean }>({ parakeet: false, whisper: false });
   const [peerUrl, setPeerUrl] = useState('');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -79,6 +81,12 @@ export const SettingsPoliciesPanel: React.FC<SettingsPoliciesPanelProps> = ({
         else if (m.installed) setMeshNote('Tailscale installed but idle');
         else setMeshNote('Tailscale not installed (optional via Ryle Market)');
       }).catch(() => {});
+      void liveRyleClient.obsRecommendations({ workspaceId: 'all', windowDays: 30 }).then((r) => {
+        if (activeRealmRef.current !== reqRealm) return;
+        setEvalRecs(r.ok ? r.recommendations.filter((rec) => Boolean(rec.settingsPatch)) : []);
+      }).catch(() => {});
+    } else {
+      setEvalRecs([]);
     }
   }, [realm, daemonLive]);
 
@@ -115,8 +123,59 @@ export const SettingsPoliciesPanel: React.FC<SettingsPoliciesPanelProps> = ({
     });
   };
 
+  const sectionRecs = evalRecs.filter((rec) => {
+    if (section === 'routing') return rec.category === 'routing';
+    if (section === 'swarm') return rec.category === 'quality';
+    if (section === 'trust') return rec.category === 'security' || rec.category === 'memory';
+    return false;
+  });
+
+  const applyEvalRec = async (rec: ObsRecommendation) => {
+    setApplyingRecId(rec.id);
+    try {
+      const res = await liveRyleClient.obsApplyRecommendation({
+        workspaceId: 'ws-acme',
+        recommendationId: rec.id,
+        settingsPatch: rec.settingsPatch,
+        harnessPatch: rec.harnessPatch,
+      });
+      if (res.ok && res.settings) {
+        acknowledgedRef.current = res.settings;
+        setSettings(res.settings);
+        setEvalRecs((prev) => prev.filter((x) => x.id !== rec.id));
+        setStatusIsError(false);
+        setStatusMsg(`Applied Evals recommendation: ${rec.title}`);
+      }
+    } finally {
+      setApplyingRecId(null);
+    }
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      {sectionRecs.map((rec) => (
+        <div key={rec.id} className={`obs-policy-row ${rec.severity}`}>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span className={`mono-tag ${rec.severity === 'warn' ? 'warn' : 'pass'}`} style={{ fontSize: 10 }}>
+                Evals Policy Loop
+              </span>
+              <span style={{ fontSize: 12.5, fontWeight: 500, color: 'var(--ink-primary)' }}>{rec.title}</span>
+            </div>
+            <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 2 }}>{rec.evidence}</div>
+          </div>
+          <button
+            type="button"
+            className="mini-btn primary"
+            style={{ height: 26, padding: '0 11px', flexShrink: 0 }}
+            disabled={applyingRecId === rec.id}
+            onClick={() => void applyEvalRec(rec)}
+          >
+            {applyingRecId === rec.id ? 'Applying...' : rec.actionLabel}
+          </button>
+        </div>
+      ))}
+
       {statusMsg && (
         <div
           className="hairline-panel"
