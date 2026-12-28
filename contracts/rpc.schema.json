@@ -358,6 +358,14 @@
       "description": "Configure an optional remote Ryle worker URL strictly restricted to Tailscale CGNAT (100.64.0.0/10) or loopback.",
       "params": { "realm": "personal | work", "peerUrl": "string", "enabled": "boolean" }
     },
+    "mesh.verifyPeer": {
+      "description": "Verify a Tailscale CGNAT/loopback peer via /health daemonId + authenticated /rpc handshake and seal peer bearer token in Keychain.",
+      "params": { "realm": "personal | work", "peerUrl": "string?", "peerToken": "string?", "expectedDaemonId": "string?" }
+    },
+    "mesh.dispatch": {
+      "description": "Dispatch an allowlisted worker RPC (routines.runNow, evals.runRedTeam, evals.runShootout, session.bootstrap) to a verified Tailscale peer after live daemonId re-check.",
+      "params": { "realm": "personal | work", "method": "string", "params": "object?" }
+    },
     "settings.get": {
       "description": "Return Ring-0 kernel-enforced realm settings (routing, spend cap, swarm concurrency/posture, hygiene, OCR, voice).",
       "params": { "realm": "personal | work" }

@@ -1586,6 +1586,7 @@ class RyleDaemonState:
         self._paper_fetcher: Callable[[str, str], dict[str, Any]] | None = None
         self._browser_runner: Callable[[list[str]], tuple[int, str, str]] | None = None
         self._voice_runner: Callable[[str, Path], tuple[int, str, str]] | None = None
+        self._mesh_token_cache: dict[str, str] = {}
 
     def _prune_pkce_sessions_unlocked(self) -> None:
         now = time.time()
@@ -2098,17 +2099,18 @@ class RyleDaemonState:
                 except (OSError, subprocess.TimeoutExpired) as exc:
                     rc, stdout_s, stderr_s = 1, "", str(exc)
 
-            # Auto-snapshot after open/click/fill so the UI stays in sync without a second round-trip
-            if rc == 0 and action in {"open", "click", "fill"} and not stdout_s.strip():
+            # Always capture fresh interactive snapshot after open/click/fill so the UI stays in sync
+            if rc == 0 and action in {"open", "click", "fill"} and not hygiene.scan_text(stdout_s or "", doc_mode=True).get("quarantined"):
                 snap_args = ["--session", session, "snapshot", "-i"]
                 if self._browser_runner is not None:
                     _, snap_out, _ = self._browser_runner(snap_args)
-                    stdout_s = snap_out
+                    if snap_out.strip():
+                        stdout_s = snap_out
                 elif shutil.which("agent-browser"):
                     try:
                         sp = subprocess.run([shutil.which("agent-browser") or "agent-browser", *snap_args], capture_output=True, text=True, timeout=12, check=False)
-                        if sp.returncode == 0:
-                            stdout_s = sp.stdout or ""
+                        if sp.returncode == 0 and (sp.stdout or "").strip():
+                            stdout_s = sp.stdout
                     except (OSError, subprocess.TimeoutExpired):
                         pass
 
@@ -4923,6 +4925,137 @@ class RyleDaemonState:
                 log_path=self._trace_file(realm),
             )
             return {"ok": True, "remotePeer": peer_cfg}
+
+        if method == "mesh.verifyPeer":
+            st = self.load_realm_state(realm)
+            existing = st.get("remotePeer") if isinstance(st.get("remotePeer"), dict) else {}
+            raw_url = str(params.get("peerUrl") or existing.get("peerUrl") or "").strip()
+            validated = validate_mesh_peer_url(raw_url)
+            peer_token = str(params.get("peerToken") or "").strip()
+            expected_did = str(params.get("expectedDaemonId") or "").strip()
+            if peer_token:
+                # Seal in macOS Keychain when available; keep ephemeral memory fallback for test sandboxes
+                kc_res = keychain_set_secret(realm, "_mesh", "MESH_PEER_TOKEN", peer_token)
+                if not kc_res.get("stored"):
+                    self._mesh_token_cache[realm] = peer_token
+            else:
+                peer_token = keychain_get_secret(realm, "_mesh", "MESH_PEER_TOKEN") or self._mesh_token_cache.get(realm, "")
+            if not peer_token:
+                raise ValueError("Peer bearer token is required to verify and enable remote mesh dispatch (CAX-032).")
+
+            # Step 1: Verify peer /health identity
+            h_req = urllib.request.Request(f"{validated}/health", method="GET")
+            with urllib.request.urlopen(h_req, timeout=5) as h_resp:
+                h_data = json.loads(h_resp.read(32_768).decode("utf-8", errors="replace"))
+            if not isinstance(h_data, dict) or not h_data.get("ok") or h_data.get("app") != "ryle-daemon":
+                raise ValueError("Remote peer did not report a valid ryle-daemon /health response.")
+            if not bool(h_data.get("authRequired")):
+                raise ValueError("Remote peer must enforce bearer authentication (authRequired=true).")
+            peer_did = str(h_data.get("daemonId") or "").strip()
+            if not peer_did:
+                raise ValueError("Remote peer missing daemonId in /health.")
+            if expected_did and peer_did != expected_did:
+                raise ValueError(f"Remote peer daemonId mismatch: expected '{expected_did}', got '{peer_did}'.")
+
+            # Step 2: Prove authenticated JSON-RPC round-trip with bearer token
+            rpc_body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "session.bootstrap", "params": {"realm": realm}}).encode("utf-8")
+            r_req = urllib.request.Request(
+                f"{validated}/rpc",
+                data=rpc_body,
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {peer_token}"},
+                method="POST",
+            )
+            with urllib.request.urlopen(r_req, timeout=6) as r_resp:
+                r_data = json.loads(r_resp.read(65_536).decode("utf-8", errors="replace"))
+            if not isinstance(r_data, dict) or "result" not in r_data:
+                raise ValueError("Remote peer rejected authenticated bootstrap handshake.")
+
+            peer_cfg = {
+                "peerUrl": validated,
+                "enabled": True,
+                "executionEnabled": True,
+                "identityVerified": True,
+                "verifiedDaemonId": peer_did,
+                "authMode": "bearer-and-daemon-id-verified",
+                "verifiedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "note": f"Authenticated CGNAT/loopback peer verified (daemonId {peer_did[:12]}).",
+            }
+            self.update_realm_state(realm, lambda s: s.__setitem__("remotePeer", peer_cfg))
+            trace.append_trace(
+                {"host": "ryle-desktop", "event": "PostToolUse", "tool": "mesh.verifyPeer", "args": {"realm": realm, "peerDaemonId": peer_did[:12], "verified": True}},
+                "allow",
+                log_path=self._trace_file(realm),
+            )
+            return {"ok": True, "remotePeer": peer_cfg}
+
+        if method == "mesh.dispatch":
+            remote_method = str(params.get("method") or "").strip()
+            allowed_remote = {"routines.runNow", "evals.runRedTeam", "evals.runShootout", "session.bootstrap"}
+            if remote_method not in allowed_remote:
+                raise ValueError(f"Remote mesh dispatch only permits {sorted(allowed_remote)} (got {remote_method!r}).")
+            st = self.load_realm_state(realm)
+            peer_cfg = st.get("remotePeer") if isinstance(st.get("remotePeer"), dict) else {}
+            if not (peer_cfg.get("enabled") and peer_cfg.get("identityVerified") and peer_cfg.get("executionEnabled")):
+                raise ValueError("Remote mesh peer is not verified. Run mesh.verifyPeer before dispatching (CAX-032).")
+            validated = validate_mesh_peer_url(str(peer_cfg.get("peerUrl") or ""))
+            verified_did = str(peer_cfg.get("verifiedDaemonId") or "").strip()
+            peer_token = keychain_get_secret(realm, "_mesh", "MESH_PEER_TOKEN") or self._mesh_token_cache.get(realm, "")
+            if not peer_token or not verified_did:
+                raise ValueError("Missing sealed peer token or verified daemonId (CAX-032).")
+
+            # Re-verify peer identity immediately prior to dispatch
+            with urllib.request.urlopen(urllib.request.Request(f"{validated}/health", method="GET"), timeout=4) as h_resp:
+                h_data = json.loads(h_resp.read(32_768).decode("utf-8", errors="replace"))
+            if str(h_data.get("daemonId") or "") != verified_did or not bool(h_data.get("authRequired")):
+                raise ValueError("Remote peer identity changed or disabled auth since verification; dispatch aborted (CAX-032).")
+
+            t0 = time.monotonic()
+            r_params = dict(params.get("params") or {}) if isinstance(params.get("params"), dict) else {}
+            r_params.setdefault("realm", realm)
+            rpc_body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": remote_method, "params": r_params}).encode("utf-8")
+            req = urllib.request.Request(
+                f"{validated}/rpc",
+                data=rpc_body,
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {peer_token}"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                out_doc = json.loads(resp.read(262_144).decode("utf-8", errors="replace"))
+            latency_ms = int((time.monotonic() - t0) * 1000)
+            ok_d = isinstance(out_doc, dict) and "result" in out_doc
+            trace.append_trace(
+                {"host": "ryle-desktop", "event": "PostToolUse", "tool": "mesh.dispatch", "args": {"realm": realm, "remoteMethod": remote_method, "peerDaemonId": verified_did[:12], "ok": ok_d, "latencyMs": latency_ms}},
+                "allow" if ok_d else "deny",
+                log_path=self._trace_file(realm),
+            )
+            try:
+                now_ms_m = int(time.time() * 1000)
+                self._obs_store(realm).record_trace(
+                    trace_id=f"tr-mesh-{now_ms_m}",
+                    realm=realm,
+                    workspace_id=str(r_params.get("workspaceId") or "ws-mesh"),
+                    env="default",
+                    name=f"mesh:{remote_method}",
+                    input_preview=f"Tailscale peer {verified_did[:10]} -> {remote_method}",
+                    output_preview="OK" if ok_d else str(out_doc.get("error") or "failed")[:180],
+                    model_id="mesh-worker",
+                    cost_usd=0.0,
+                    cost_source="local_zero",
+                    latency_ms=latency_ms,
+                    decision="allow" if ok_d else "deny",
+                    tags=["mesh", "tailscale"],
+                    ts_ms=now_ms_m,
+                )
+            except sqlite3.Error:
+                pass
+            return {
+                "ok": ok_d,
+                "remoteMethod": remote_method,
+                "peerDaemonId": verified_did,
+                "latencyMs": latency_ms,
+                "result": out_doc.get("result") if ok_d else None,
+                "error": out_doc.get("error") if not ok_d else None,
+            }
 
         if method == "routines.schedulerStatus":
             st = self.load_realm_state(realm)

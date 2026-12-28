@@ -1168,6 +1168,23 @@ export class LiveRyleClient implements RyleTransport {
     return this.rpc('voice.transcribe', params);
   }
 
+  async verifyMeshPeer(params: {
+    peerUrl?: string;
+    peerToken?: string;
+    expectedDaemonId?: string;
+  }): Promise<{ ok: boolean; remotePeer?: Record<string, unknown> }> {
+    if (!this._live) return { ok: false };
+    return this.rpc('mesh.verifyPeer', params);
+  }
+
+  async dispatchMeshWorker(params: {
+    method: 'routines.runNow' | 'evals.runRedTeam' | 'evals.runShootout' | 'session.bootstrap';
+    params?: Record<string, unknown>;
+  }): Promise<{ ok: boolean; remoteMethod?: string; peerDaemonId?: string; latencyMs?: number; result?: unknown }> {
+    if (!this._live) return { ok: false };
+    return this.rpc('mesh.dispatch', params);
+  }
+
   async ingestResearchDocument(params: {
     workspaceId: string;
     topicId: string;
@@ -1910,6 +1927,7 @@ export class LiveRyleClient implements RyleTransport {
     selfIp: string | null;
     tailnetName: string | null;
     onlinePeers: Array<{ hostName: string; ip: string; os: string }>;
+    remotePeer?: Record<string, unknown> | null;
   }> {
     if (!this._live) {
       return { ok: false, installed: false, running: false, selfIp: null, tailnetName: null, onlinePeers: [] };

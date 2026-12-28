@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { TermTip } from './EvalGuide';
 import { liveRyleClient, type ObsRecommendation } from '../transport/liveClient';
 import type { DepthMode, RealmId, RealmSettings } from '../transport/types';
 
@@ -49,6 +50,9 @@ export const SettingsPoliciesPanel: React.FC<SettingsPoliciesPanelProps> = ({
   const [applyingRecId, setApplyingRecId] = useState<string | null>(null);
   const [voiceBins, setVoiceBins] = useState<{ parakeet: boolean; whisper: boolean }>({ parakeet: false, whisper: false });
   const [peerUrl, setPeerUrl] = useState('');
+  const [peerToken, setPeerToken] = useState('');
+  const [peerVerifiedId, setPeerVerifiedId] = useState<string | null>(null);
+  const [verifyingPeer, setVerifyingPeer] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [statusIsError, setStatusIsError] = useState(false);
   const activeRealmRef = useRef(realm);
@@ -80,6 +84,9 @@ export const SettingsPoliciesPanel: React.FC<SettingsPoliciesPanelProps> = ({
         if (m.running && m.selfIp) setMeshNote(`Tailnet active: ${m.selfIp} (${m.onlinePeers.length} online peer(s))`);
         else if (m.installed) setMeshNote('Tailscale installed but idle');
         else setMeshNote('Tailscale not installed (optional via Ryle Market)');
+        const rp = m.remotePeer as { peerUrl?: string; identityVerified?: boolean; verifiedDaemonId?: string } | undefined;
+        if (rp?.peerUrl) setPeerUrl(rp.peerUrl);
+        setPeerVerifiedId(rp?.identityVerified && rp?.verifiedDaemonId ? rp.verifiedDaemonId : null);
       }).catch(() => {});
       void liveRyleClient.obsRecommendations({ workspaceId: 'all', windowDays: 30 }).then((r) => {
         if (activeRealmRef.current !== reqRealm) return;
@@ -362,30 +369,38 @@ export const SettingsPoliciesPanel: React.FC<SettingsPoliciesPanelProps> = ({
           <div className="hairline-row">
             <div>
               <div style={{ color: 'var(--ink-primary)', fontWeight: 500 }}>Default Capability for New MCP Servers</div>
-              <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>Locked to Disabled (Safe) in v0.9 until explicit workspace discovery &amp; tool allowlisting</div>
+              <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>Fail-closed Disabled (Safe) until explicit workspace discovery &amp; tool allowlisting in Connections</div>
             </div>
             <div className="seg-group">
               <button type="button" className="seg-btn active" disabled>
                 Disabled (Safe)
               </button>
-              <button type="button" className="seg-btn" disabled title="Planned (v1.0)">
-                Read-only (v1.0)
-              </button>
             </div>
           </div>
 
-          <div className="hairline-row">
-            <div style={{ flex: 1 }}>
-              <div style={{ color: 'var(--ink-primary)', fontWeight: 500 }}>Private Tailscale Mesh Peer (100.64.0.0/10 only)</div>
+          <div className="hairline-row" style={{ flexWrap: 'wrap', gap: 10 }}>
+            <div style={{ flex: 1, minWidth: 220 }}>
+              <div style={{ color: 'var(--ink-primary)', fontWeight: 500, display: 'flex', alignItems: 'center', gap: 8 }}>
+                <TermTip term="tailscale_cgnat">Private Tailscale Mesh Peer (100.64.0.0/10 only)</TermTip>
+                {peerVerifiedId && <span className="mono-tag pass" style={{ fontSize: 10 }}>Verified · {peerVerifiedId.slice(0, 10)}</span>}
+              </div>
               <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>{meshNote}</div>
             </div>
-            <div style={{ display: 'flex', gap: 6 }}>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               <input
                 className="input-field"
-                style={{ width: 200, height: 28 }}
+                style={{ width: 190, height: 28, fontFamily: 'var(--font-mono)', fontSize: 11.5 }}
                 placeholder="http://100.64.0.2:17420"
                 value={peerUrl}
                 onChange={(e) => setPeerUrl(e.target.value)}
+              />
+              <input
+                className="input-field"
+                type="password"
+                style={{ width: 150, height: 28, fontFamily: 'var(--font-mono)', fontSize: 11.5 }}
+                placeholder="Peer token (Keychain)"
+                value={peerToken}
+                onChange={(e) => setPeerToken(e.target.value)}
               />
               <button
                 type="button"
@@ -394,13 +409,45 @@ export const SettingsPoliciesPanel: React.FC<SettingsPoliciesPanelProps> = ({
                 onClick={async () => {
                   try {
                     await liveRyleClient.setMeshRemotePeer(peerUrl, Boolean(peerUrl.trim()));
-                    setStatusMsg(peerUrl.trim() ? `Saved Tailscale CGNAT peer ${peerUrl.trim()}` : 'Cleared remote peer');
+                    setPeerVerifiedId(null);
+                    setStatusIsError(false);
+                    setStatusMsg(peerUrl.trim() ? `Saved Tailscale CGNAT peer ${peerUrl.trim()} (verify token to enable dispatch).` : 'Cleared remote peer.');
                   } catch (err) {
+                    setStatusIsError(true);
                     setStatusMsg(err instanceof Error ? err.message : 'Rejected peer URL');
                   }
                 }}
               >
                 Save Peer
+              </button>
+              <button
+                type="button"
+                className="mini-btn primary"
+                style={{ height: 28, padding: '0 10px' }}
+                disabled={verifyingPeer || !peerUrl.trim()}
+                onClick={async () => {
+                  setVerifyingPeer(true);
+                  try {
+                    const res = await liveRyleClient.verifyMeshPeer({ peerUrl: peerUrl.trim(), peerToken: peerToken.trim() || undefined });
+                    const rp = res.remotePeer as { verifiedDaemonId?: string; note?: string } | undefined;
+                    if (res.ok && rp?.verifiedDaemonId) {
+                      setPeerVerifiedId(rp.verifiedDaemonId);
+                      setPeerToken('');
+                      setStatusIsError(false);
+                      setStatusMsg(rp.note || 'Authenticated peer verified and enabled for remote worker dispatch.');
+                    } else {
+                      setStatusIsError(true);
+                      setStatusMsg('Peer verification failed.');
+                    }
+                  } catch (err) {
+                    setStatusIsError(true);
+                    setStatusMsg(err instanceof Error ? err.message : 'Peer verification failed');
+                  } finally {
+                    setVerifyingPeer(false);
+                  }
+                }}
+              >
+                {verifyingPeer ? 'Verifying...' : 'Verify & Connect'}
               </button>
             </div>
           </div>
@@ -409,15 +456,21 @@ export const SettingsPoliciesPanel: React.FC<SettingsPoliciesPanelProps> = ({
 
       {section === 'research' && (
         <div className="hairline-panel">
-          <div className="hairline-row" style={{ opacity: 0.7 }}>
+          <div className="hairline-row">
             <div>
               <div style={{ color: 'var(--ink-primary)', fontWeight: 500, display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span>Memory Promotion Gate</span>
-                <span className="mono-tag warn">Disabled (v0.9)</span>
+                <span>Require Workspace Paired Replay for Memory Promotion</span>
+                <span className="mono-tag pass">Keychain HMAC + suiteSha256</span>
               </div>
-              <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>Memory promotion is disabled in v0.9 until paired live evaluation measures each proposed lesson independently (CAX-022)</div>
+              <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
+                Requires at least 5 held-out workspace dataset cases and Keychain-sealed shadow evidence before any lesson promotes to MEMORY.md
+              </div>
             </div>
-            <button type="button" disabled className="switch" />
+            <button
+              type="button"
+              className={`switch ${settings.shadowRequireWorkspaceReplay ? 'on' : ''}`}
+              onClick={() => void update({ shadowRequireWorkspaceReplay: !settings.shadowRequireWorkspaceReplay }, 'Workspace replay promotion gate')}
+            />
           </div>
 
           <div className="hairline-row" style={{ opacity: 0.7 }}>

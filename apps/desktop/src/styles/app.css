@@ -888,6 +888,11 @@ button {
   bottom: calc(100% + 6px);
 }
 
+.term-tip-pop.align-right {
+  left: auto;
+  right: 0;
+}
+
 .term-tip-pop strong {
   color: var(--ink-primary);
   font-size: 12px;

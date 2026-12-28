@@ -10,6 +10,7 @@
     "test": "node --test --experimental-strip-types src/transport/mockClient.test.ts",
     "preview": "vite preview --port 1420",
     "bundle:macos": "bash scripts/bundle-macos-app.sh",
+    "package:dmg": "bash scripts/package-dmg.sh",
     "tauri": "tauri"
   },
   "dependencies": {

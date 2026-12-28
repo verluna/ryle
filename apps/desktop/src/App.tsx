@@ -69,6 +69,13 @@ export const App: React.FC = () => {
   const [railExpanded, setRailExpanded] = useState(false);
 
   // Appearance & Ergonomics State (Default: Quarn Obsidian)
+  const [autoDayNight, setAutoDayNight] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('ryle.autoDayNight') === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [activePack, setActivePack] = useState<PackId>(() => {
     try {
       const saved = localStorage.getItem('ryle.activePack.v2') as PackId | null;
@@ -77,6 +84,20 @@ export const App: React.FC = () => {
       return 'quarn-obsidian';
     }
   });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('ryle.autoDayNight', autoDayNight ? 'true' : 'false');
+    } catch {
+      // ignore storage errors
+    }
+    if (!autoDayNight || typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const sync = () => setActivePack(mq.matches ? 'quarn-obsidian' : 'alabaster-bloom');
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, [autoDayNight]);
   const [wallpaperId, setWallpaperId] = useState<WallpaperId>(() => {
     try {
       return (localStorage.getItem('ryle.wallpaperId') as WallpaperId) || 'none';
@@ -1389,7 +1410,12 @@ export const App: React.FC = () => {
               onToggleRealm={() => setRealm((r) => (r === 'personal' ? 'work' : 'personal'))}
               onToggleWidgetMode={toggleWidgetMode}
               activePack={activePack}
-              onSelectPack={setActivePack}
+              onSelectPack={(p) => {
+                setAutoDayNight(false);
+                setActivePack(p);
+              }}
+              autoDayNight={autoDayNight}
+              onToggleAutoDayNight={() => setAutoDayNight((v) => !v)}
               wallpaperId={wallpaperId}
               onSelectWallpaper={setWallpaperId}
               customWallpapers={customWallpapers}

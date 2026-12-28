@@ -28,6 +28,8 @@ interface AppearanceViewProps {
   onToggleWidgetMode: () => void;
   activePack: PackId;
   onSelectPack: (pack: PackId) => void;
+  autoDayNight: boolean;
+  onToggleAutoDayNight: () => void;
   wallpaperId: WallpaperId;
   onSelectWallpaper: (id: WallpaperId) => void;
   customWallpapers: CustomWallpaperItem[];
@@ -84,6 +86,8 @@ export const AppearanceView: React.FC<AppearanceViewProps> = ({
   onToggleWidgetMode,
   activePack,
   onSelectPack,
+  autoDayNight,
+  onToggleAutoDayNight,
   wallpaperId,
   onSelectWallpaper,
   customWallpapers,
@@ -415,7 +419,15 @@ export const AppearanceView: React.FC<AppearanceViewProps> = ({
         <div>
           <div className="section-heading" style={{ padding: 0 }}>
             <span>Atmosphere &amp; Typography Packs (97/3 Accent Restraint)</span>
-            <span style={{ fontFamily: 'var(--font-mono)' }}>Live preview</span>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 11.5, color: 'var(--ink-body)', cursor: 'pointer', textTransform: 'none', letterSpacing: 0 }}>
+              <span>Auto Day / Night (Alabaster &lt;-&gt; Quarn)</span>
+              <button
+                type="button"
+                className={`switch ${autoDayNight ? 'on' : ''}`}
+                aria-label="Toggle automatic Day/Night pack pairing"
+                onClick={onToggleAutoDayNight}
+              />
+            </label>
           </div>
           <div className="three-col-grid">
             {PACK_CATALOG.map((pack) => (

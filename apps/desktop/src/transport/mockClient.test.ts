@@ -1165,3 +1165,39 @@ test('LiveRyleClient browserAction and transcribeVoice guard offline state and c
     globalThis.fetch = origFetch;
   }
 });
+
+test('LiveRyleClient verifyMeshPeer and dispatchMeshWorker guard offline state and call mesh RPCs', async () => {
+  const offline = new LiveRyleClient('http://127.0.0.1:1');
+  assert.equal((await offline.verifyMeshPeer({ peerUrl: 'http://100.64.0.2:17420' })).ok, false);
+  assert.equal((await offline.dispatchMeshWorker({ method: 'evals.runRedTeam' })).ok, false);
+
+  const seen: string[] = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith('/health')) {
+      return new Response(
+        JSON.stringify({ ok: true, app: 'ryle-daemon', daemonId: 'd-mesh', authRequired: true }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    const body = JSON.parse(String(init?.body || '{}'));
+    seen.push(body.method);
+    if (body.method === 'mesh.verifyPeer') {
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { ok: true, remotePeer: { identityVerified: true, verifiedDaemonId: 'p-1' } } }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ jsonrpc: '2.0', id: 2, result: { ok: true, remoteMethod: 'evals.runRedTeam', peerDaemonId: 'p-1', result: { allCaught: true } } }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+
+  try {
+    const live = new LiveRyleClient('http://127.0.0.1:17420');
+    (live as unknown as { _live: boolean })._live = true;
+    const v = await live.verifyMeshPeer({ peerUrl: 'http://100.64.0.2:17420', peerToken: 'tok' });
+    assert.equal(v.ok, true);
+    const d = await live.dispatchMeshWorker({ method: 'evals.runRedTeam', params: { workspaceId: 'ws-m' } });
+    assert.equal(d.ok, true);
+    assert.deepEqual(seen, ['mesh.verifyPeer', 'mesh.dispatch']);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

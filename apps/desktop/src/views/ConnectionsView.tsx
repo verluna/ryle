@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { TermTip } from '../components/EvalGuide';
 import { BrandLogo, type BrandId } from '../components/icons/BrandLogos';
 import { IconPlus, IconShield } from '../components/icons/UiIcons';
 import { liveRyleClient, type CliProbeInfo, type McpCallResult, type McpGrantInfo } from '../transport/liveClient';
@@ -585,7 +586,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
         <div>
           <div className="section-heading" style={{ padding: 0 }}>
             <span className="section-heading-left">
-              <IconShield size={12} /> Workspace Secrets (Keychain) · {workspaceName}
+              <IconShield size={12} /> <TermTip term="keychain">Workspace Secrets (Keychain)</TermTip> · {workspaceName}
             </span>
             <button type="button" className="conn-add-btn" onClick={() => setModalKind('env')}>
               <IconPlus size={11} /> Add Secret

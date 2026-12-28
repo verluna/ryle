@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { TermTip } from '../components/EvalGuide';
 import { BrandLogo } from '../components/icons/BrandLogos';
 import { IconPlus, IconSearch, IconShield, IconSidebarLeft, IconSidebarRight } from '../components/icons/UiIcons';
 import { liveRyleClient } from '../transport/liveClient';
@@ -353,6 +354,9 @@ export const ResearchView: React.FC<ResearchViewProps> = ({
               <IconSidebarLeft size={15} />
             </button>
             <h1 className="page-title" style={{ fontSize: 26 }}>Research Corpus</h1>
+            <span style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+              <TermTip term="hybrid_rag" compact>Hybrid + Exact Spans</TermTip>
+            </span>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>

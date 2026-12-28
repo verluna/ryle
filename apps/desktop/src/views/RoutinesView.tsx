@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { TermTip } from '../components/EvalGuide';
 import { BrandLogo, type BrandId } from '../components/icons/BrandLogos';
 import { IconPlus, IconRoutines, IconShield } from '../components/icons/UiIcons';
 import { liveRyleClient } from '../transport/liveClient';
@@ -228,7 +229,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
         <div>
           <div className="section-heading" style={{ padding: 0 }}>
             <span className="section-heading-left">
-              <IconShield size={12} /> Quiet Verified Inbox (Zero Noise)
+              <IconShield size={12} /> <TermTip term="quiet_inbox">Quiet Verified Inbox (Zero Noise)</TermTip>
             </span>
           </div>
           <div className="apple-inset-group">

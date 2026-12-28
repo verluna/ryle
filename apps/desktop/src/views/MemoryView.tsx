@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { TermTip } from '../components/EvalGuide';
 import { IconPlus, IconShield } from '../components/icons/UiIcons';
 import { liveRyleClient } from '../transport/liveClient';
 import type { LiveMemoryFact, LiveRefinementEntry, MemoryEpoch, MemoryLesson, RealmId } from '../transport/types';
@@ -536,11 +537,8 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
               <div className="section-heading" style={{ padding: 0 }}>
                 <span>How Ryle Teaches Itself (Click any stage to filter)</span>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <span
-                    className="mono-tag pass"
-                    title="Authority wall: learned lessons may only adjust methods and checklists, never override your core safety or permission rules"
-                  >
-                    <IconShield size={11} /> Authority Wall: methods only
+                  <span className="mono-tag pass">
+                    <IconShield size={11} /> <TermTip term="authority_wall" compact>Authority Wall: methods only</TermTip>
                   </span>
                   <button
                     type="button"

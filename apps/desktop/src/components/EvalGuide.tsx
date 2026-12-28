@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 
 export type EvalSectionId = 'dashboard' | 'tracing' | 'datasets' | 'scores' | 'guards';
 
@@ -109,6 +109,36 @@ export const EVAL_GLOSSARY: Record<string, TermEntry> = {
     plain: 'Re-runs your actual recent workspace chat prompts against two models side-by-side.',
     why: 'Shows whether a cheaper local model handles your real day-to-day prompts cleanly or if p316 recommends starting on Tier 2.',
   },
+  keychain: {
+    label: 'macOS Keychain Vault',
+    plain: 'Stores API keys and peer tokens inside your Mac’s encrypted Keychain instead of plaintext files.',
+    why: 'Agents and repo git diffs can never accidentally read or leak your secrets.',
+  },
+  mcp: {
+    label: 'MCP (Model Context Protocol)',
+    plain: 'Standard way for Ryle to talk to external tools and apps (like GitHub, Notion, or local scripts) with per-tool permissions.',
+    why: 'Every MCP starts Disabled until you explicitly approve which workspace and tools may run.',
+  },
+  hybrid_rag: {
+    label: 'Hybrid Local Search + Exact Spans',
+    plain: 'Combines exact keyword matching (SQLite FTS5) with semantic meaning vectors (local Ollama), then checks every quote character-for-character.',
+    why: 'Prevents hallucinated citations: every verified quote matches the saved source snapshot verbatim.',
+  },
+  authority_wall: {
+    label: 'Authority Wall (Methods Only)',
+    plain: 'Learned lessons can improve checklists and methods, but can never grant permissions, weaken safety hooks, or skip verification.',
+    why: 'Keeps recursive self-improvement safe even if a noisy trace suggests a bad shortcut.',
+  },
+  tailscale_cgnat: {
+    label: 'Private Tailscale CGNAT (100.64.0.0/10)',
+    plain: 'Restricts remote worker connections strictly to your private Tailscale mesh IP range (or localhost) with mutual bearer + daemonId verification.',
+    why: 'Blocks public internet exposure and private LAN SSRF by design.',
+  },
+  quiet_inbox: {
+    label: 'Quiet Verified Inbox',
+    plain: 'Receives calm, timestamped receipts only when scheduled routines complete or verify something concrete.',
+    why: 'Replaces noisy agent notifications with auditable, zero-fluff outcomes.',
+  },
 };
 
 export const SECTION_ORIENTATION: Record<EvalSectionId, { summary: string; nextHint: string }> = {
@@ -156,13 +186,24 @@ export const TermTip: React.FC<{
   placement?: 'bottom' | 'top';
 }> = ({ term, children, compact = false, placement = 'bottom' }) => {
   const [open, setOpen] = useState(false);
+  const [alignRight, setAlignRight] = useState(false);
+  const wrapRef = useRef<HTMLSpanElement | null>(null);
   const entry = EVAL_GLOSSARY[term];
   if (!entry) return <>{children}</>;
 
+  const reveal = () => {
+    if (wrapRef.current && typeof window !== 'undefined') {
+      const rect = wrapRef.current.getBoundingClientRect();
+      setAlignRight(rect.left + 284 > window.innerWidth);
+    }
+    setOpen(true);
+  };
+
   return (
     <span
+      ref={wrapRef}
       className="term-tip-wrap"
-      onMouseEnter={() => setOpen(true)}
+      onMouseEnter={reveal}
       onMouseLeave={() => setOpen(false)}
     >
       <button
@@ -171,7 +212,8 @@ export const TermTip: React.FC<{
         aria-label={`Explain ${entry.label}`}
         onClick={(e) => {
           e.stopPropagation();
-          setOpen((v) => !v);
+          if (open) setOpen(false);
+          else reveal();
         }}
         onBlur={() => setOpen(false)}
       >
@@ -179,7 +221,7 @@ export const TermTip: React.FC<{
         <span className="term-tip-dot" aria-hidden="true">?</span>
       </button>
       {open && (
-        <span className={`term-tip-pop ${placement === 'top' ? 'top' : ''}`} role="tooltip">
+        <span className={`term-tip-pop ${placement === 'top' ? 'top' : ''} ${alignRight ? 'align-right' : ''}`} role="tooltip">
           <strong>{entry.label}</strong>
           <span>{entry.plain}</span>
           <span className="term-tip-why">{entry.why}</span>

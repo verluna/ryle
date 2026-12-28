@@ -2731,6 +2731,51 @@ class TestRyleDaemon(unittest.TestCase):
             self.assertEqual(v_quar["status"], "quarantined")
             self.assertEqual(v_quar["transcript"], "")
 
+    def test_mesh_verify_peer_and_authenticated_dispatch(self) -> None:
+        from http.server import ThreadingHTTPServer
+        import threading
+
+        with tempfile.TemporaryDirectory() as td:
+            local_st = daemon.RyleDaemonState(base_dir=Path(td) / "local", live_dispatch=False)
+            peer_st = daemon.RyleDaemonState(base_dir=Path(td) / "peer", live_dispatch=False)
+            peer_tok = "mesh-test-bearer-secret-42"
+            peer_did = "daemon-peer-cgnat-01"
+            handler_cls = daemon.make_handler(peer_st, auth_token=peer_tok, daemon_id=peer_did)
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+            port = srv.server_address[1]
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            peer_url = f"http://127.0.0.1:{port}"
+            try:
+                # 1. Dispatch BEFORE verification fails closed (CAX-032)
+                local_st.handle_rpc("mesh.setRemotePeer", {"realm": "work", "peerUrl": peer_url, "enabled": True})
+                with self.assertRaises(ValueError):
+                    local_st.handle_rpc("mesh.dispatch", {"realm": "work", "method": "evals.runRedTeam", "params": {"workspaceId": "ws-m"}})
+
+                # 2. Verify with wrong daemonId fails closed
+                with mock.patch("ryle.daemon.keychain_set_secret", return_value={"ok": False, "stored": False}):
+                    with self.assertRaises(ValueError):
+                        local_st.handle_rpc("mesh.verifyPeer", {"realm": "work", "peerUrl": peer_url, "peerToken": peer_tok, "expectedDaemonId": "wrong-id"})
+
+                    # 3. Verify with matching token + daemonId succeeds and enables allowlisted dispatch
+                    ver = local_st.handle_rpc("mesh.verifyPeer", {"realm": "work", "peerUrl": peer_url, "peerToken": peer_tok, "expectedDaemonId": peer_did})
+                    self.assertTrue(ver["ok"])
+                    self.assertTrue(ver["remotePeer"]["identityVerified"])
+                    self.assertTrue(ver["remotePeer"]["executionEnabled"])
+
+                    # Non-allowlisted RPC is rejected
+                    with self.assertRaises(ValueError):
+                        local_st.handle_rpc("mesh.dispatch", {"realm": "work", "method": "fs.applyEdit", "params": {}})
+
+                    # Allowlisted Ring-0 red-team dispatches over authenticated HTTP to the peer daemon
+                    with mock.patch("ryle.daemon.keychain_get_secret", return_value=None):
+                        disp = local_st.handle_rpc("mesh.dispatch", {"realm": "work", "method": "evals.runRedTeam", "params": {"workspaceId": "ws-m"}})
+                    self.assertTrue(disp["ok"])
+                    self.assertEqual(disp["peerDaemonId"], peer_did)
+                    self.assertTrue(disp["result"]["allCaught"])
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()
