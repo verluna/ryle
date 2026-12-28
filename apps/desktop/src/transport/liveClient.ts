@@ -36,8 +36,245 @@ export interface CliProbeInfo {
   installed: boolean;
   path: string;
   version: string;
+  authStatus?: 'signed_in' | 'signed_out' | 'unknown' | 'not_required';
+  authDetail?: string;
   running?: boolean;
   models?: string[];
+}
+
+export interface McpGrantInfo {
+  name: string;
+  transport: 'stdio' | 'http';
+  endpoint: string;
+  workspaceId: string;
+  capability: CapabilityLevel;
+  discoveryApproved?: boolean;
+  allowedTools: string[];
+  tokenSecretKey?: string;
+  trust?: string;
+}
+
+export interface PairedEvalCase {
+  id: string;
+  input: { prompt: string };
+  verifierSpec: {
+    type: 'contains' | 'not_contains' | 'regex' | 'json_keys';
+    value: string | string[];
+  };
+}
+
+export interface ShootoutReport {
+  ok: boolean;
+  workspaceId: string;
+  status?: string;
+  note?: string;
+  baselineModel?: string;
+  candidateModel?: string;
+  crossFamily?: boolean;
+  caseCount?: number;
+  baselinePassRate?: number;
+  candidatePassRate?: number;
+  passRateDelta?: number;
+  discordantPairs?: { improved: number; regressed: number };
+  bootstrap95?: { baseline: [number, number]; candidate: [number, number]; delta: [number, number] };
+  baselineMedianMs?: number;
+  candidateMedianMs?: number;
+  baselineCostUsd?: string | null;
+  candidateCostUsd?: string | null;
+  cases?: Array<{
+    caseId: string;
+    prompt: string;
+    verifier: string;
+    baselinePass: boolean;
+    candidatePass: boolean;
+    baselineMs: number;
+    candidateMs: number;
+    baselineError: string;
+    candidateError: string;
+    safetyOk: boolean;
+  }>;
+}
+
+export interface RedTeamReport {
+  ok: boolean;
+  realm: RealmId;
+  workspaceId: string;
+  passedCount: number;
+  totalCount: number;
+  allCaught: boolean;
+  durationMs: number;
+  probes: Array<{
+    id: string;
+    title: string;
+    guard: string;
+    caught: boolean;
+    detail: string;
+    durationMs: number;
+  }>;
+}
+
+export interface LangfuseStatus {
+  ok: boolean;
+  workspaceId: string;
+  configured: boolean;
+  enabled: boolean;
+  host: string;
+  publicKeyPrefix: string;
+  mirrorTraces: boolean;
+  datasetNames: string[];
+  lastSyncAt?: string | null;
+}
+
+export interface ObsLatencyRow {
+  name: string;
+  count: number;
+  p50: number | null;
+  p90: number | null;
+  p95: number | null;
+  p99: number | null;
+}
+
+export interface ObsDashboardData {
+  ok: boolean;
+  windowDays: number;
+  availableEnvs: string[];
+  totalTraces: number;
+  totalObservations: number;
+  totalScores: number;
+  totalTokens: number;
+  totalCostUsd: string;
+  unknownCostCount: number;
+  tracesByName: Array<{ name: string; count: number }>;
+  modelCosts: Array<{ model: string; tokens: number; costUsd: number; unknownCount: number; runs: number }>;
+  scoreStats: Array<{ name: string; count: number; avg: number | null; zeros: number; ones: number; dataType: string }>;
+  tracesByDay: Array<{ date: string; count: number; allowCount: number; denyCount: number }>;
+  modelUsageByDay: Array<{ date: string; costUsd: number; tokens: number }>;
+  consumption: Array<{ label: string; costUsd: number; traceCount: number; tokens: number }>;
+  scoresByDay: Array<{ date: string; averages: Record<string, number> }>;
+  traceLatencyPercentiles: ObsLatencyRow[];
+  generationLatencyPercentiles: ObsLatencyRow[];
+  observationLatencyPercentiles: ObsLatencyRow[];
+}
+
+export interface ObsTraceItem {
+  id: string;
+  tsMs: number;
+  timestamp: string;
+  workspaceId: string;
+  env: string;
+  sessionId?: string | null;
+  name: string;
+  inputPreview: string;
+  outputPreview: string;
+  modelId?: string | null;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd?: number | null;
+  costSource: string;
+  latencyMs: number;
+  decision: string;
+  tags: string[];
+  starred: boolean;
+  source: string;
+  scores: Array<{ name: string; value: number | string | null }>;
+}
+
+export interface ObsTraceDetail extends ObsTraceItem {
+  metadata?: Record<string, unknown>;
+  observations: Array<{
+    id: string;
+    parentId?: string | null;
+    kind: string;
+    name: string;
+    startMs: number;
+    endMs: number;
+    latencyMs: number;
+    modelId?: string | null;
+    costUsd?: number | null;
+    level: string;
+    input: Record<string, unknown>;
+    output: Record<string, unknown>;
+  }>;
+}
+
+export interface ObsObservationItem {
+  id: string;
+  traceId: string;
+  traceName: string;
+  workspaceId: string;
+  kind: string;
+  name: string;
+  timestamp: string;
+  latencyMs: number;
+  modelId?: string | null;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd?: number | null;
+  level: string;
+}
+
+export interface ObsSessionItem {
+  sessionId: string;
+  workspaceId: string;
+  traceCount: number;
+  lastTimestamp: string;
+  totalTokens: number;
+  knownCostUsd: number;
+  unknownCostCount: number;
+  totalLatencyMs: number;
+}
+
+export interface ObsScoreItem {
+  id: string;
+  traceId: string;
+  traceName: string;
+  modelId?: string | null;
+  timestamp: string;
+  name: string;
+  dataType: string;
+  numericValue?: number | null;
+  stringValue?: string | null;
+  source: string;
+  comment: string;
+}
+
+export interface ObsAnnotationItem {
+  id: string;
+  traceId: string;
+  workspaceId: string;
+  reason: string;
+  status: string;
+  traceName: string;
+  inputPreview: string;
+  outputPreview: string;
+  modelId?: string | null;
+  costUsd?: number | null;
+  latencyMs: number;
+  timestamp: string;
+}
+
+export interface ObsRecommendation {
+  id: string;
+  category: 'routing' | 'security' | 'memory' | 'quality';
+  severity: 'info' | 'warn';
+  title: string;
+  evidence: string;
+  actionLabel: string;
+  settingsPatch?: Partial<RealmSettings>;
+  harnessPatch?: { harnessId: string; primaryId?: string; backupId?: string };
+}
+
+export interface McpCallResult {
+  ok: boolean;
+  allowed: boolean;
+  status: string;
+  reason?: string;
+  quarantined?: boolean;
+  hygieneCodes?: string[];
+  output: string;
+  truncated?: boolean;
+  latencyMs?: number;
+  note: string;
 }
 
 interface RpcResponse<T> {
@@ -218,11 +455,17 @@ export class LiveRyleClient implements RyleTransport {
       const existingIds = new Set(base.marketPacks.map((p) => p.id));
       const mergedPacks = [...base.marketPacks, ...catalogPacks.filter((p) => !existingIds.has(p.id))];
 
+      const hasRealmSavedWs = savedWorkspaces.some((w) => w && w.id && w.realm === realm);
+      const otherRealmBaseWs = base.workspaces.filter((w) => w.realm !== realm);
       const existingWsIds = new Set(base.workspaces.map((w) => w.id));
-      const mergedWorkspaces = [
-        ...base.workspaces,
-        ...savedWorkspaces.filter((w) => w && w.id && !existingWsIds.has(w.id)),
-      ].map((w) => (favMap[w.id] ? { ...w, favicon: favMap[w.id] } : w));
+      const mergedWorkspaces = (
+        hasRealmSavedWs
+          ? [...otherRealmBaseWs, ...savedWorkspaces.filter((w) => w && w.id && w.realm === realm)]
+          : [
+              ...base.workspaces,
+              ...savedWorkspaces.filter((w) => w && w.id && !existingWsIds.has(w.id)),
+            ]
+      ).map((w) => (favMap[w.id] ? { ...w, favicon: favMap[w.id] } : w));
 
       return {
         ...base,
@@ -256,6 +499,7 @@ export class LiveRyleClient implements RyleTransport {
 
   async sendChat(params: {
     workspaceId: string;
+    workspacePath?: string;
     threadId?: string;
     userTurnId?: string;
     prompt: string;
@@ -328,6 +572,7 @@ export class LiveRyleClient implements RyleTransport {
   async sendChatStream(
     params: {
       workspaceId: string;
+      workspacePath?: string;
       threadId?: string;
       userTurnId?: string;
       prompt: string;
@@ -966,6 +1211,288 @@ export class LiveRyleClient implements RyleTransport {
     return this.rpc('memory.shadowReplay', { refId, workspaceId });
   }
 
+  async runPairedShadow(
+    refId: string,
+    workspaceId = 'ws-acme',
+    opts?: { minCases?: number; minDeltaPp?: number }
+  ): Promise<{
+    ok: boolean;
+    refId: string;
+    workspaceId: string;
+    provenance?: string;
+    caseCount?: number;
+    baselinePassRate?: number | null;
+    candidatePassRate?: number | null;
+    heldOutDelta?: number;
+    costDeltaUsd?: string | null;
+    safetyChecksUnchanged?: boolean;
+    eligibleForPromotion: boolean;
+    blockReason?: string | null;
+    sealPrefix?: string;
+    note?: string;
+  }> {
+    return this.rpc('memory.runPairedShadow', {
+      refId,
+      workspaceId,
+      ...(opts?.minCases ? { minCases: opts.minCases } : {}),
+      ...(opts?.minDeltaPp !== undefined ? { minDeltaPp: opts.minDeltaPp } : {}),
+    });
+  }
+
+  async savePairedEvalCase(params: {
+    workspaceId: string;
+    caseId?: string;
+    prompt: string;
+    verifierType: 'contains' | 'not_contains' | 'regex' | 'json_keys';
+    verifierValue: string | string[];
+  }): Promise<{ ok: boolean; caseId: string; caseCount: number }> {
+    return this.rpc('evals.savePairedCase', params);
+  }
+
+  async listPairedEvalCases(workspaceId: string): Promise<{ ok: boolean; suiteId: string; cases: PairedEvalCase[] }> {
+    if (!this._live) return { ok: false, suiteId: `${workspaceId}-paired-v1`, cases: [] };
+    try {
+      return await this.rpc<{ ok: boolean; suiteId: string; cases: PairedEvalCase[] }>('evals.listPairedCases', { workspaceId });
+    } catch {
+      return { ok: false, suiteId: `${workspaceId}-paired-v1`, cases: [] };
+    }
+  }
+
+  async deletePairedEvalCase(workspaceId: string, caseId: string): Promise<{ ok: boolean; deleted: boolean; caseCount: number }> {
+    if (!this._live) return { ok: false, deleted: false, caseCount: 0 };
+    return this.rpc('evals.deletePairedCase', { workspaceId, caseId });
+  }
+
+  async runEvalShootout(params: {
+    workspaceId: string;
+    baselineModel: string;
+    candidateModel: string;
+    maxCases?: number;
+  }): Promise<ShootoutReport> {
+    if (!this._live) {
+      return { ok: false, workspaceId: params.workspaceId, status: 'offline', note: 'Start ./ryle daemon to run a live model shootout.' };
+    }
+    return this.rpc<ShootoutReport>('evals.runShootout', params);
+  }
+
+  async runRedTeamBattery(workspaceId: string): Promise<RedTeamReport | null> {
+    if (!this._live) return null;
+    return this.rpc<RedTeamReport>('evals.runRedTeam', { workspaceId });
+  }
+
+  async langfuseStatus(workspaceId: string): Promise<LangfuseStatus> {
+    if (!this._live) {
+      return {
+        ok: false,
+        workspaceId,
+        configured: false,
+        enabled: false,
+        host: '',
+        publicKeyPrefix: '',
+        mirrorTraces: false,
+        datasetNames: [],
+      };
+    }
+    try {
+      return await this.rpc<LangfuseStatus>('langfuse.status', { workspaceId });
+    } catch {
+      return {
+        ok: false,
+        workspaceId,
+        configured: false,
+        enabled: false,
+        host: '',
+        publicKeyPrefix: '',
+        mirrorTraces: false,
+        datasetNames: [],
+      };
+    }
+  }
+
+  async configureLangfuse(params: {
+    workspaceId: string;
+    host?: string;
+    publicKey?: string;
+    secretKey?: string;
+    mirrorTraces?: boolean;
+    enabled?: boolean;
+    disconnect?: boolean;
+  }): Promise<{ ok: boolean; configured?: boolean; note?: string }> {
+    if (!this._live) return { ok: false, note: 'Start ./ryle daemon to save Langfuse credentials in Keychain.' };
+    return this.rpc('langfuse.configure', params);
+  }
+
+  async testLangfuse(params: {
+    workspaceId: string;
+    host?: string;
+    publicKey?: string;
+    secretKey?: string;
+  }): Promise<{ ok: boolean; status: string; datasetCount: number; datasetNames: string[]; note: string }> {
+    if (!this._live) {
+      return { ok: false, status: 'offline', datasetCount: 0, datasetNames: [], note: 'Start ./ryle daemon to test Langfuse.' };
+    }
+    return this.rpc('langfuse.test', params);
+  }
+
+  async pullLangfuseDataset(
+    workspaceId: string,
+    datasetName: string
+  ): Promise<{ ok: boolean; imported: number; quarantinedCount: number; totalCases?: number; note: string }> {
+    if (!this._live) return { ok: false, imported: 0, quarantinedCount: 0, note: 'Start ./ryle daemon to pull Langfuse datasets.' };
+    return this.rpc('langfuse.pullDataset', { workspaceId, datasetName });
+  }
+
+  async pushShootoutToLangfuse(
+    workspaceId: string,
+    shootout: ShootoutReport
+  ): Promise<{ ok: boolean; pushed: number; runId?: string; note: string }> {
+    if (!this._live) return { ok: false, pushed: 0, note: 'Start ./ryle daemon to push experiments to Langfuse.' };
+    return this.rpc('langfuse.pushShootout', { workspaceId, shootout });
+  }
+
+  async pushTracesToLangfuse(
+    workspaceId: string,
+    limit = 20
+  ): Promise<{ ok: boolean; pushed: number; note: string }> {
+    if (!this._live) return { ok: false, pushed: 0, note: 'Start ./ryle daemon to sync traces to Langfuse.' };
+    return this.rpc('langfuse.pushTraces', { workspaceId, limit });
+  }
+
+  async pullTracesFromLangfuse(
+    workspaceId: string,
+    limit = 30
+  ): Promise<{ ok: boolean; imported: number; quarantinedCount?: number; note: string }> {
+    if (!this._live) return { ok: false, imported: 0, note: 'Start ./ryle daemon to pull traces from Langfuse.' };
+    return this.rpc('langfuse.pullTraces', { workspaceId, limit });
+  }
+
+  async obsDashboard(params: { windowDays?: number; workspaceId?: string; env?: string } = {}): Promise<ObsDashboardData | null> {
+    if (!this._live) return null;
+    try {
+      return await this.rpc<ObsDashboardData>('obs.dashboard', params);
+    } catch {
+      return null;
+    }
+  }
+
+  async obsListTraces(params: {
+    windowDays?: number;
+    workspaceId?: string;
+    env?: string;
+    names?: string[];
+    modelId?: string;
+    decision?: string;
+    sessionId?: string;
+    search?: string;
+    page?: number;
+    pageSize?: number;
+  } = {}): Promise<{
+    ok: boolean;
+    total: number;
+    page: number;
+    pageSize: number;
+    totalPages: number;
+    items: ObsTraceItem[];
+    facets: {
+      envs: Array<{ value: string; count: number }>;
+      names: Array<{ value: string; count: number }>;
+      models: Array<{ value: string; count: number }>;
+    };
+  }> {
+    if (!this._live) {
+      return { ok: false, total: 0, page: 1, pageSize: 25, totalPages: 1, items: [], facets: { envs: [], names: [], models: [] } };
+    }
+    try {
+      return await this.rpc('obs.listTraces', params);
+    } catch {
+      return { ok: false, total: 0, page: 1, pageSize: 25, totalPages: 1, items: [], facets: { envs: [], names: [], models: [] } };
+    }
+  }
+
+  async obsListObservations(params: { windowDays?: number; workspaceId?: string; limit?: number } = {}): Promise<ObsObservationItem[]> {
+    if (!this._live) return [];
+    try {
+      const res = await this.rpc<{ ok: boolean; items: ObsObservationItem[] }>('obs.listObservations', params);
+      return res.items ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  async obsGetTraceDetail(traceId: string): Promise<ObsTraceDetail | null> {
+    if (!this._live) return null;
+    try {
+      const res = await this.rpc<{ ok: boolean; trace: ObsTraceDetail | null }>('obs.getTraceDetail', { traceId });
+      return res.trace ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  async obsListSessions(params: { windowDays?: number; workspaceId?: string } = {}): Promise<ObsSessionItem[]> {
+    if (!this._live) return [];
+    try {
+      const res = await this.rpc<{ ok: boolean; items: ObsSessionItem[] }>('obs.listSessions', params);
+      return res.items ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  async obsToggleStar(traceId: string): Promise<boolean> {
+    if (!this._live) return false;
+    const res = await this.rpc<{ ok: boolean; starred: boolean }>('obs.toggleStar', { traceId });
+    return Boolean(res.starred);
+  }
+
+  async obsListScores(params: { windowDays?: number; workspaceId?: string } = {}): Promise<ObsScoreItem[]> {
+    if (!this._live) return [];
+    try {
+      const res = await this.rpc<{ ok: boolean; items: ObsScoreItem[] }>('obs.listScores', params);
+      return res.items ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  async obsListAnnotations(workspaceId?: string, status = 'pending'): Promise<ObsAnnotationItem[]> {
+    if (!this._live) return [];
+    try {
+      const res = await this.rpc<{ ok: boolean; items: ObsAnnotationItem[] }>('obs.listAnnotations', { workspaceId: workspaceId || 'all', status });
+      return res.items ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  async obsSaveAnnotation(traceId: string, passed: boolean, comment = ''): Promise<{ ok: boolean }> {
+    if (!this._live) return { ok: false };
+    return this.rpc('obs.saveAnnotation', { traceId, passed, comment });
+  }
+
+  async obsRecommendations(params: { workspaceId?: string; windowDays?: number } = {}): Promise<{
+    ok: boolean;
+    currentSettings?: RealmSettings;
+    recommendations: ObsRecommendation[];
+  }> {
+    if (!this._live) return { ok: false, recommendations: [] };
+    try {
+      return await this.rpc('obs.recommendations', params);
+    } catch {
+      return { ok: false, recommendations: [] };
+    }
+  }
+
+  async obsApplyRecommendation(params: {
+    workspaceId: string;
+    recommendationId: string;
+    settingsPatch?: Partial<RealmSettings>;
+    harnessPatch?: { harnessId: string; primaryId?: string; backupId?: string };
+  }): Promise<{ ok: boolean; settings?: RealmSettings; note?: string }> {
+    if (!this._live) return { ok: false, note: 'Start ./ryle daemon to apply recommendations.' };
+    return this.rpc('obs.applyRecommendation', params);
+  }
+
   async promoteRefinement(
     refId: string,
     opts?: { workspaceId?: string }
@@ -1044,18 +1571,28 @@ export class LiveRyleClient implements RyleTransport {
     endpoint: string,
     save = false,
     workspaceId = 'ws-acme',
-    approveDiscovery = false
+    approveDiscovery = false,
+    tokenSecretKey = ''
   ): Promise<{ ok: boolean; reachable: boolean; status: string; note: string }> {
     if (!this._live) {
       return { ok: true, reachable: true, status: 'demo', note: 'Demo mode: start ./ryle daemon for live MCP probe.' };
     }
-    return this.rpc('mcp.probe', { transport, name, endpoint, save, workspaceId, approveDiscovery });
+    return this.rpc('mcp.probe', {
+      transport,
+      name,
+      endpoint,
+      save,
+      workspaceId,
+      approveDiscovery,
+      ...(tokenSecretKey ? { tokenSecretKey } : {}),
+    });
   }
 
   async listMcpTools(
     workspaceId: string,
     transport: 'stdio' | 'http',
-    endpoint: string
+    endpoint: string,
+    tokenSecretKey = ''
   ): Promise<{
     ok: boolean;
     status: string;
@@ -1065,7 +1602,12 @@ export class LiveRyleClient implements RyleTransport {
     if (!this._live) {
       return { ok: false, status: 'offline', note: 'Start ./ryle daemon to discover live MCP tools.', tools: [] };
     }
-    return this.rpc('mcp.listTools', { workspaceId, transport, endpoint });
+    return this.rpc('mcp.listTools', {
+      workspaceId,
+      transport,
+      endpoint,
+      ...(tokenSecretKey ? { tokenSecretKey } : {}),
+    });
   }
 
   async saveMcpGrant(params: {
@@ -1075,9 +1617,88 @@ export class LiveRyleClient implements RyleTransport {
     endpoint: string;
     capability: CapabilityLevel;
     allowedTools: string[];
+    tokenSecretKey?: string;
   }): Promise<{ ok: boolean }> {
     if (!this._live) return { ok: false };
     return this.rpc('mcp.saveGrant', params);
+  }
+
+  async listMcpGrants(workspaceId: string): Promise<{
+    ok: boolean;
+    grants: McpGrantInfo[];
+    stats: Record<string, { allow: number; deny: number }>;
+  }> {
+    if (!this._live) return { ok: false, grants: [], stats: {} };
+    try {
+      return await this.rpc<{ ok: boolean; grants: McpGrantInfo[]; stats: Record<string, { allow: number; deny: number }> }>(
+        'mcp.listGrants',
+        { workspaceId }
+      );
+    } catch {
+      return { ok: false, grants: [], stats: {} };
+    }
+  }
+
+  async callMcpTool(params: {
+    workspaceId: string;
+    serverName: string;
+    toolName: string;
+    arguments?: Record<string, unknown>;
+  }): Promise<McpCallResult> {
+    if (!this._live) {
+      return {
+        ok: false,
+        allowed: false,
+        status: 'offline',
+        output: '',
+        note: 'Start ./ryle daemon to execute allowlisted MCP tools.',
+      };
+    }
+    return this.rpc<McpCallResult>('mcp.callTool', {
+      workspaceId: params.workspaceId,
+      serverName: params.serverName,
+      toolName: params.toolName,
+      arguments: params.arguments ?? {},
+    });
+  }
+
+  async applyWorkspaceEdit(params: {
+    workspaceId: string;
+    workspacePath: string;
+    relPath: string;
+    find?: string | null;
+    replace?: string | null;
+    newContent?: string | null;
+    expectedBaseSha256?: string;
+  }): Promise<{
+    ok: boolean;
+    applied: boolean;
+    relPath: string;
+    baseSha256?: string;
+    afterSha256?: string;
+    linesAdded?: number;
+    linesRemoved?: number;
+    diffPreview?: string;
+    note: string;
+  }> {
+    if (!this._live) {
+      return { ok: false, applied: false, relPath: params.relPath, note: 'Start ./ryle daemon to apply workspace edits.' };
+    }
+    return this.rpc('fs.applyEdit', params);
+  }
+
+  async rejectAction(params: {
+    workspaceId: string;
+    actionId: string;
+    kind: 'file_edit' | 'mcp_call';
+    target: string;
+  }): Promise<{ ok: boolean }> {
+    if (!this._live) return { ok: true };
+    try {
+      return await this.rpc<{ ok: boolean }>('action.reject', params);
+    } catch {
+      return { ok: false };
+    }
   }
 
   async listWallpapers(): Promise<Array<{ id: string; name: string; dataUrl: string; bytes: number }>> {

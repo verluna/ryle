@@ -330,24 +330,33 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
     if (liveSource === 'daemon') {
       setTestingId(id);
       try {
-        const rep = await liveRyleClient.shadowReplayRefinement(id, workspaceId);
-        setShadowMap((prev) => ({
-          ...prev,
-          [id]: {
-            heldOutDelta: rep.heldOutDelta,
-            safetyChecksUnchanged: rep.safetyChecksUnchanged,
-            provenance: rep.provenance,
-            costDeltaUsd: rep.costDeltaUsd,
-          },
-        }));
-        setNotice({
-          text: rep.eligibleForPromotion
-            ? `Shadow A/B (${rep.provenance}, ${rep.caseCount} cases): +${rep.heldOutDelta.toFixed(1)}% pass lift, cost delta $${rep.costDeltaUsd}, safety intact -> Ready to Promote.`
-            : `Shadow A/B (${rep.provenance}): delta ${rep.heldOutDelta.toFixed(1)}%, safety=${rep.safetyChecksUnchanged} -> Promotion blocked (workspace-replay with positive lift required).`,
-          isError: !rep.eligibleForPromotion,
-        });
+        const rep = await liveRyleClient.runPairedShadow(id, workspaceId);
+        if (rep.ok) {
+          const delta = Number(rep.heldOutDelta ?? 0);
+          const safe = Boolean(rep.safetyChecksUnchanged);
+          setShadowMap((prev) => ({
+            ...prev,
+            [id]: {
+              heldOutDelta: delta,
+              safetyChecksUnchanged: safe,
+              provenance: rep.provenance || 'paired-live',
+              costDeltaUsd: rep.costDeltaUsd ?? 'unknown',
+            },
+          }));
+          setNotice({
+            text: rep.eligibleForPromotion
+              ? `Paired Live A/B (${rep.caseCount ?? 0} cases, seal ${rep.sealPrefix || 'verified'}): +${delta.toFixed(1)}% pass lift, safety intact -> Ready to Promote.`
+              : `Paired Live A/B (${rep.caseCount ?? 0} cases): delta ${delta.toFixed(1)}%, safety=${safe} -> Blocked (${rep.blockReason || 'threshold not met'}).`,
+            isError: !rep.eligibleForPromotion,
+          });
+        } else {
+          setNotice({
+            text: rep.note || `Paired live A/B unavailable (${rep.blockReason || 'missing_paired_suite'}).`,
+            isError: true,
+          });
+        }
       } catch (err) {
-        setNotice({ text: err instanceof Error ? err.message : 'Shadow replay failed', isError: true });
+        setNotice({ text: err instanceof Error ? err.message : 'Paired shadow eval failed', isError: true });
       } finally {
         setTestingId(null);
       }
@@ -430,7 +439,7 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
 
   return (
     <div className="scroll-col page-frame">
-      <div className="page-narrow" style={{ maxWidth: 1060 }}>
+      <div className="page-narrow">
         {/* Header with Explicit Split: Recursive Learning vs Memory */}
         <div className="page-header">
           <div>

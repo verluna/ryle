@@ -723,3 +723,328 @@ test('LiveRyleClient telemetrySummary returns structured daemon metrics (Phase 3
     globalThis.fetch = origFetch;
   }
 });
+
+test('LiveRyleClient listMcpGrants and callMcpTool enforce offline guard and call Ring-0 RPCs', async () => {
+  const offline = new LiveRyleClient('http://127.0.0.1:1');
+  const offGrants = await offline.listMcpGrants('ws-a');
+  assert.equal(offGrants.ok, false);
+  const offCall = await offline.callMcpTool({ workspaceId: 'ws-a', serverName: 'EchoMCP', toolName: 'safe_echo' });
+  assert.equal(offCall.ok, false);
+  assert.equal(offCall.status, 'offline');
+
+  const seen: string[] = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith('/health')) {
+      return new Response(
+        JSON.stringify({ ok: true, app: 'ryle-daemon', daemonId: 'd-mcp', authRequired: true }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    const body = JSON.parse(String(init?.body || '{}'));
+    seen.push(body.method);
+    if (body.method === 'mcp.listGrants') {
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          result: {
+            ok: true,
+            grants: [{ name: 'EchoMCP', transport: 'stdio', endpoint: 'python3 m.py', workspaceId: 'ws-a', capability: 'read_only', allowedTools: ['safe_echo'] }],
+            stats: { EchoMCP: { allow: 1, deny: 0 } },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        result: { ok: true, allowed: true, status: 'ok', output: 'echo:hi', latencyMs: 12, note: 'ok' },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const live = new LiveRyleClient('http://127.0.0.1:17420');
+    (live as unknown as { _live: boolean })._live = true;
+    const grants = await live.listMcpGrants('ws-a');
+    assert.equal(grants.ok, true);
+    assert.equal(grants.grants[0].name, 'EchoMCP');
+    const called = await live.callMcpTool({ workspaceId: 'ws-a', serverName: 'EchoMCP', toolName: 'safe_echo', arguments: { msg: 'hi' } });
+    assert.equal(called.ok, true);
+    assert.equal(called.output, 'echo:hi');
+    assert.deepEqual(seen, ['mcp.listGrants', 'mcp.callTool']);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('LiveRyleClient applyWorkspaceEdit and rejectAction guard offline state and call Ring-0 RPCs', async () => {
+  const offline = new LiveRyleClient('http://127.0.0.1:1');
+  const offApply = await offline.applyWorkspaceEdit({
+    workspaceId: 'ws-a',
+    workspacePath: '/tmp/repo',
+    relPath: 'app.py',
+    newContent: 'x = 1',
+  });
+  assert.equal(offApply.ok, false);
+  assert.equal(offApply.applied, false);
+
+  const seen: string[] = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith('/health')) {
+      return new Response(
+        JSON.stringify({ ok: true, app: 'ryle-daemon', daemonId: 'd-edit', authRequired: true }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    const body = JSON.parse(String(init?.body || '{}'));
+    seen.push(body.method);
+    if (body.method === 'fs.applyEdit') {
+      return new Response(
+        JSON.stringify({ jsonrpc: '2.0', id: 1, result: { ok: true, applied: true, relPath: 'app.py', afterSha256: 'abc123', note: 'Applied' } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(
+      JSON.stringify({ jsonrpc: '2.0', id: 2, result: { ok: true, status: 'rejected' } }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const live = new LiveRyleClient('http://127.0.0.1:17420');
+    (live as unknown as { _live: boolean })._live = true;
+    const applied = await live.applyWorkspaceEdit({
+      workspaceId: 'ws-a',
+      workspacePath: '/tmp/repo',
+      relPath: 'app.py',
+      find: 'a',
+      replace: 'b',
+      expectedBaseSha256: '0000',
+    });
+    assert.equal(applied.ok, true);
+    assert.equal(applied.applied, true);
+    const rej = await live.rejectAction({ workspaceId: 'ws-a', actionId: 'act-1', kind: 'file_edit', target: 'app.py' });
+    assert.equal(rej.ok, true);
+    assert.deepEqual(seen, ['fs.applyEdit', 'action.reject']);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('LiveRyleClient paired evals, shootout, and red-team RPCs enforce offline guard and return typed reports', async () => {
+  const offline = new LiveRyleClient('http://127.0.0.1:1');
+  assert.equal((await offline.listPairedEvalCases('ws-ev')).ok, false);
+  assert.equal((await offline.runEvalShootout({ workspaceId: 'ws-ev', baselineModel: 'local-ollama', candidateModel: 'claude-opus-5-6' })).ok, false);
+  assert.equal(await offline.runRedTeamBattery('ws-ev'), null);
+
+  const seen: string[] = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith('/health')) {
+      return new Response(
+        JSON.stringify({ ok: true, app: 'ryle-daemon', daemonId: 'd-ev', authRequired: true }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    const body = JSON.parse(String(init?.body || '{}'));
+    seen.push(body.method);
+    if (body.method === 'evals.listPairedCases') {
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { ok: true, suiteId: 'ws-ev-paired-v1', cases: [] } }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (body.method === 'evals.runShootout') {
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: 2, result: { ok: true, workspaceId: 'ws-ev', baselinePassRate: 80, candidatePassRate: 100, crossFamily: true, cases: [] } }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ jsonrpc: '2.0', id: 3, result: { ok: true, realm: 'personal', workspaceId: 'ws-ev', passedCount: 8, totalCount: 8, allCaught: true, durationMs: 5, probes: [] } }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+
+  try {
+    const live = new LiveRyleClient('http://127.0.0.1:17420');
+    (live as unknown as { _live: boolean })._live = true;
+    assert.equal((await live.listPairedEvalCases('ws-ev')).ok, true);
+    const sh = await live.runEvalShootout({ workspaceId: 'ws-ev', baselineModel: 'local-ollama', candidateModel: 'claude-opus-5-6' });
+    assert.equal(sh.ok, true);
+    assert.equal(sh.crossFamily, true);
+    const rt = await live.runRedTeamBattery('ws-ev');
+    assert.equal(rt?.allCaught, true);
+    assert.deepEqual(seen, ['evals.listPairedCases', 'evals.runShootout', 'evals.runRedTeam']);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('LiveRyleClient langfuse RPCs enforce offline guard and call Keychain-backed daemon endpoints', async () => {
+  const offline = new LiveRyleClient('http://127.0.0.1:1');
+  assert.equal((await offline.langfuseStatus('ws-lf')).configured, false);
+  assert.equal((await offline.configureLangfuse({ workspaceId: 'ws-lf', host: 'https://cloud.langfuse.com' })).ok, false);
+  assert.equal((await offline.pullLangfuseDataset('ws-lf', 'ds')).ok, false);
+
+  const seen: string[] = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith('/health')) {
+      return new Response(
+        JSON.stringify({ ok: true, app: 'ryle-daemon', daemonId: 'd-lf', authRequired: true }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    const body = JSON.parse(String(init?.body || '{}'));
+    seen.push(body.method);
+    if (body.method === 'langfuse.status') {
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { ok: true, workspaceId: 'ws-lf', configured: true, enabled: true, host: 'https://cloud.langfuse.com', publicKeyPrefix: 'pk-lf-1234...', mirrorTraces: true, datasetNames: ['prod'] } }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ jsonrpc: '2.0', id: 2, result: { ok: true, imported: 3, quarantinedCount: 0, pushed: 3, note: 'ok' } }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+
+  try {
+    const live = new LiveRyleClient('http://127.0.0.1:17420');
+    (live as unknown as { _live: boolean })._live = true;
+    const st = await live.langfuseStatus('ws-lf');
+    assert.equal(st.configured, true);
+    const pulled = await live.pullLangfuseDataset('ws-lf', 'prod');
+    assert.equal(pulled.imported, 3);
+    assert.deepEqual(seen, ['langfuse.status', 'langfuse.pullDataset']);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('LiveRyleClient observability dashboard and tracing RPCs guard offline state and return structured metrics', async () => {
+  const offline = new LiveRyleClient('http://127.0.0.1:1');
+  assert.equal(await offline.obsDashboard({ windowDays: 30 }), null);
+  assert.equal((await offline.obsListTraces()).total, 0);
+
+  const seen: string[] = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith('/health')) {
+      return new Response(
+        JSON.stringify({ ok: true, app: 'ryle-daemon', daemonId: 'd-obs', authRequired: true }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    const body = JSON.parse(String(init?.body || '{}'));
+    seen.push(body.method);
+    if (body.method === 'obs.dashboard') {
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          result: {
+            ok: true,
+            windowDays: 30,
+            availableEnvs: ['default'],
+            totalTraces: 4,
+            totalObservations: 8,
+            totalScores: 4,
+            totalTokens: 5000,
+            totalCostUsd: '0.0540',
+            unknownCostCount: 0,
+            tracesByName: [],
+            modelCosts: [],
+            scoreStats: [],
+            tracesByDay: [],
+            modelUsageByDay: [],
+            consumption: [],
+            scoresByDay: [],
+            traceLatencyPercentiles: [],
+            generationLatencyPercentiles: [],
+            observationLatencyPercentiles: [],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(
+      JSON.stringify({ jsonrpc: '2.0', id: 2, result: { ok: true, total: 1, page: 1, pageSize: 25, totalPages: 1, items: [], facets: { envs: [], names: [], models: [] } } }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const live = new LiveRyleClient('http://127.0.0.1:17420');
+    (live as unknown as { _live: boolean })._live = true;
+    const d = await live.obsDashboard({ windowDays: 30 });
+    assert.equal(d?.totalTraces, 4);
+    const t = await live.obsListTraces({ windowDays: 30 });
+    assert.equal(t.total, 1);
+    assert.deepEqual(seen, ['obs.dashboard', 'obs.listTraces']);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('LiveRyleClient obsRecommendations and obsApplyRecommendation guard offline state and call policy RPCs', async () => {
+  const offline = new LiveRyleClient('http://127.0.0.1:1');
+  assert.equal((await offline.obsRecommendations('ws-p')).ok, false);
+  assert.equal((await offline.obsApplyRecommendation({ workspaceId: 'ws-p', recommendationId: 'rec-1', settingsPatch: { escalationStopRulePct: 30 } })).ok, false);
+
+  const seen: string[] = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith('/health')) {
+      return new Response(
+        JSON.stringify({ ok: true, app: 'ryle-daemon', daemonId: 'd-pol', authRequired: true }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    const body = JSON.parse(String(init?.body || '{}'));
+    seen.push(body.method);
+    if (body.method === 'obs.recommendations') {
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          result: {
+            ok: true,
+            currentSettings: { escalationStopRulePct: 40 },
+            recommendations: [
+              {
+                id: 'rec-p316-tighten',
+                category: 'routing',
+                severity: 'info',
+                title: 'Tighten cap',
+                evidence: 'n=8',
+                actionLabel: 'Tighten to 30%',
+                settingsPatch: { escalationStopRulePct: 30 },
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(
+      JSON.stringify({ jsonrpc: '2.0', id: 2, result: { ok: true, recommendationId: 'rec-p316-tighten', settings: { escalationStopRulePct: 30 }, note: 'Applied' } }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const live = new LiveRyleClient('http://127.0.0.1:17420');
+    (live as unknown as { _live: boolean })._live = true;
+    const recs = await live.obsRecommendations('ws-p', 30);
+    assert.equal(recs.ok, true);
+    assert.equal(recs.recommendations.length, 1);
+    const applied = await live.obsApplyRecommendation({
+      workspaceId: 'ws-p',
+      recommendationId: 'rec-p316-tighten',
+      settingsPatch: { escalationStopRulePct: 30 },
+    });
+    assert.equal(applied.ok, true);
+    assert.deepEqual(seen, ['obs.recommendations', 'obs.applyRecommendation']);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

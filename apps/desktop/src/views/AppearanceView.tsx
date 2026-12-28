@@ -183,7 +183,7 @@ export const AppearanceView: React.FC<AppearanceViewProps> = ({
           <div>
             <h1 className="page-title">Settings</h1>
             <p className="page-subtitle">
-              Device appearance paired with Ring-0 kernel-enforced realm policies for routing, swarm concurrency, trust, OCR, and system shortcuts.
+              Device look and feel, plus workspace safety and routing rules (cost caps, edit approvals, local OCR, and shortcuts).
             </p>
           </div>
           <span className="mono-tag">{realm === 'personal' ? 'Individual Realm' : 'Work Realm'}</span>

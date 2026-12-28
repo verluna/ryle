@@ -21,6 +21,7 @@ import {
   type ChatTurn,
   type DepthMode,
   type EffortLevel,
+  type ProposedAction,
   type RealmId,
   type ResearchTopic,
   type StagedCitation,
@@ -44,6 +45,8 @@ interface WorkspaceViewProps {
   activeWorkspace: Workspace;
   onSelectWorkspace: (id: string) => void;
   onAddWorkspace: (name: string, repoLabel: string, repoType: 'github' | 'local', favicon?: string) => void;
+  onRenameWorkspace?: (workspaceId: string, name: string) => void;
+  onCloseWorkspace?: (workspaceId: string) => void;
   onUpdateWorkspaceFavicon: (workspaceId: string, favicon: string) => void;
   chatThreads: ChatThreadSummary[];
   threadsByWorkspace?: Record<string, ChatThreadSummary[]>;
@@ -52,8 +55,8 @@ interface WorkspaceViewProps {
   onSelectChat: (chatId: string) => void;
   onSelectWorkspaceChat?: (workspaceId: string, chatId: string) => void;
   onCreateNewChat: (targetWorkspaceId?: string) => void;
-  onDeleteChat: (chatId: string) => void;
-  onRenameChat: (chatId: string, title: string) => Promise<void>;
+  onDeleteChat: (chatId: string, targetWorkspaceId?: string) => void;
+  onRenameChat: (chatId: string, title: string, targetWorkspaceId?: string) => Promise<void>;
   onReconcileRequest: (requestId: string) => Promise<{ ok: boolean; found: boolean; status: string; inFlight?: boolean; assistantTurn: ChatTurn | null }>;
   stagedCitations?: StagedCitation[];
   onRemoveStagedCitation?: (docId: string, startChar: number) => void;
@@ -68,6 +71,7 @@ interface WorkspaceViewProps {
     citations?: StagedCitation[];
     fastLane?: boolean;
     signal?: AbortSignal;
+    workspacePath?: string;
   }) => Promise<void>;
   onUndoHandover: (turnId: string) => void;
   swarmLanes: SwarmLane[];
@@ -93,6 +97,8 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
   activeWorkspace,
   onSelectWorkspace,
   onAddWorkspace,
+  onRenameWorkspace,
+  onCloseWorkspace,
   onUpdateWorkspaceFavicon,
   chatThreads,
   threadsByWorkspace,
@@ -168,6 +174,126 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
   const [liveFileLines, setLiveFileLines] = useState<string[] | null>(null);
   const [selLineStart, setSelLineStart] = useState<number | null>(null);
   const [selLineEnd, setSelLineEnd] = useState<number | null>(null);
+  const [actionOverrides, setActionOverrides] = useState<Record<string, Partial<ProposedAction>>>({});
+  const [busyActionId, setBusyActionId] = useState<string | null>(null);
+  const [renamingWsId, setRenamingWsId] = useState<string | null>(null);
+  const [renameWsDraft, setRenameWsDraft] = useState('');
+  const [ctxMenu, setCtxMenu] = useState<
+    | null
+    | { kind: 'workspace'; x: number; y: number; ws: Workspace }
+    | { kind: 'chat'; x: number; y: number; wsId: string; chatId: string; title: string }
+  >(null);
+
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const close = () => setCtxMenu(null);
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') close();
+    };
+    window.addEventListener('click', close);
+    window.addEventListener('blur', close);
+    window.addEventListener('scroll', close, true);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('blur', close);
+      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [ctxMenu]);
+
+  const openWorkspaceContextMenu = (e: React.MouseEvent, ws: Workspace) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setCtxMenu({
+      kind: 'workspace',
+      x: Math.max(8, Math.min(e.clientX, window.innerWidth - 196)),
+      y: Math.max(8, Math.min(e.clientY, window.innerHeight - 172)),
+      ws,
+    });
+  };
+
+  const openChatContextMenu = (e: React.MouseEvent, targetWsId: string, chatId: string, title: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setCtxMenu({
+      kind: 'chat',
+      x: Math.max(8, Math.min(e.clientX, window.innerWidth - 196)),
+      y: Math.max(8, Math.min(e.clientY, window.innerHeight - 140)),
+      wsId: targetWsId,
+      chatId,
+      title,
+    });
+  };
+
+  const handleApproveProposedAction = async (act: ProposedAction) => {
+    setBusyActionId(act.id);
+    try {
+      if (act.kind === 'file_edit') {
+        const wsPath = act.workspacePath || liveFolderPath || (activeWorkspace.repoType === 'local' ? activeWorkspace.repoLabel : '');
+        const res = await liveRyleClient.applyWorkspaceEdit({
+          workspaceId: activeWorkspace.id,
+          workspacePath: wsPath,
+          relPath: act.relPath || '',
+          find: act.find,
+          replace: act.replace,
+          newContent: act.newContent,
+          expectedBaseSha256: act.baseSha256,
+        });
+        setActionOverrides((prev) => ({
+          ...prev,
+          [act.id]: {
+            status: res.ok && res.applied ? 'approved' : 'failed',
+            afterSha256: res.afterSha256,
+            resultNote: res.note,
+          },
+        }));
+        if (res.ok && res.applied && liveFolderPath) {
+          void loadRealFolder(liveFolderPath);
+        }
+      } else {
+        const res = await liveRyleClient.callMcpTool({
+          workspaceId: activeWorkspace.id,
+          serverName: act.serverName || '',
+          toolName: act.toolName || '',
+          arguments: act.arguments ?? {},
+        });
+        setActionOverrides((prev) => ({
+          ...prev,
+          [act.id]: {
+            status: res.ok ? 'approved' : res.quarantined ? 'blocked' : 'failed',
+            resultNote: res.note,
+            resultOutput: res.output,
+            latencyMs: res.latencyMs,
+          },
+        }));
+      }
+    } catch (err) {
+      setActionOverrides((prev) => ({
+        ...prev,
+        [act.id]: {
+          status: 'failed',
+          resultNote: err instanceof Error ? err.message : 'Action execution failed',
+        },
+      }));
+    } finally {
+      setBusyActionId(null);
+    }
+  };
+
+  const handleRejectProposedAction = async (act: ProposedAction) => {
+    const target = act.kind === 'file_edit' ? act.relPath || 'file' : `${act.serverName || 'mcp'}.${act.toolName || 'tool'}`;
+    await liveRyleClient.rejectAction({
+      workspaceId: activeWorkspace.id,
+      actionId: act.id,
+      kind: act.kind,
+      target,
+    });
+    setActionOverrides((prev) => ({
+      ...prev,
+      [act.id]: { status: 'rejected', resultNote: 'Rejected by user; logged to trace-audit.jsonl.' },
+    }));
+  };
 
   // Clear transient attachments, voice dictation & line selection on scope switch (Codex Proposal #2)
   useEffect(() => {
@@ -387,6 +513,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
         attachment: pendingAttachment,
         citations: stagedCitations.length ? stagedCitations : undefined,
         signal: ctrl.signal,
+        workspacePath: liveFolderPath || (activeWorkspace.repoType === 'local' ? activeWorkspace.repoLabel : undefined),
       });
       setPendingAttachment(null);
       onClearStagedCitations?.();
@@ -441,36 +568,24 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
             </div>
 
             {addingRepo && (
-              <form
-                onSubmit={handleCreateWorkspace}
-                style={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 6,
-                  padding: 8,
-                  marginBottom: 8,
-                  borderRadius: 'var(--radius-control)',
-                  border: '1px solid var(--border-strong)',
-                  background: 'var(--bg-recessed)',
-                }}
-              >
+              <form onSubmit={handleCreateWorkspace} className="ws-create-card">
                 <input
                   className="input-field"
                   placeholder="Workspace name"
                   value={newRepoName}
                   onChange={(e) => setNewRepoName(e.target.value)}
                 />
-                <div style={{ display: 'flex', gap: 5 }}>
+                <div className="ws-create-path-row">
                   <input
                     className="input-field"
                     style={{ flex: 1, minWidth: 0 }}
-                    placeholder="github.com/org/repo or ~/path"
+                    placeholder="~/path or repo"
                     value={newRepoPath}
                     onChange={(e) => setNewRepoPath(e.target.value)}
                   />
                   <button
                     type="button"
-                    className="mini-btn"
+                    className="ws-create-browse"
                     title="Choose local folder via macOS Finder"
                     onClick={async () => {
                       const picked = await liveRyleClient.pickDirectory();
@@ -480,10 +595,11 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                       }
                     }}
                   >
-                    Browse
+                    <IconFolder size={12} />
+                    <span>Pick</span>
                   </button>
                 </div>
-                <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
+                <div className="ws-create-actions">
                   <button type="button" className="mini-btn" onClick={() => setAddingRepo(false)}>
                     Cancel
                   </button>
@@ -505,10 +621,13 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                       tabIndex={0}
                       className={`ws-card ${ws.id === activeWorkspace.id ? 'active' : ''}`}
                       onClick={() => {
+                        if (renamingWsId === ws.id) return;
                         onSelectWorkspace(ws.id);
                         setExpandedWsIds((prev) => ({ [ws.id]: !prev[ws.id] }));
                       }}
+                      onContextMenu={(e) => openWorkspaceContextMenu(e, ws)}
                       onKeyDown={(e) => {
+                        if (renamingWsId === ws.id) return;
                         if (e.key === 'Enter' || e.key === ' ') {
                           e.preventDefault();
                           onSelectWorkspace(ws.id);
@@ -517,7 +636,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                       }}
                     >
                       <div className="ws-card-top">
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, minWidth: 0, flex: 1 }}>
                           <button
                             type="button"
                             className="ws-seal-btn"
@@ -530,7 +649,31 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                           >
                             <WorkspaceFavicon value={ws.favicon} name={ws.name} size={14} />
                           </button>
-                          <span className="ws-card-name">{ws.name}</span>
+                          {renamingWsId === ws.id ? (
+                            <input
+                              className="input-field"
+                              autoFocus
+                              style={{ flex: 1, minWidth: 0, height: 22, fontSize: 12, padding: '0 6px' }}
+                              value={renameWsDraft}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={(e) => setRenameWsDraft(e.target.value)}
+                              onBlur={() => {
+                                if (renameWsDraft.trim()) onRenameWorkspace?.(ws.id, renameWsDraft);
+                                setRenamingWsId(null);
+                              }}
+                              onKeyDown={(e) => {
+                                e.stopPropagation();
+                                if (e.key === 'Enter') {
+                                  if (renameWsDraft.trim()) onRenameWorkspace?.(ws.id, renameWsDraft);
+                                  setRenamingWsId(null);
+                                } else if (e.key === 'Escape') {
+                                  setRenamingWsId(null);
+                                }
+                              }}
+                            />
+                          ) : (
+                            <span className="ws-card-name">{ws.name}</span>
+                          )}
                         </span>
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
                           {ws.id === activeWorkspace.id && (
@@ -567,6 +710,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                               key={`${ws.id}:${wc.id}`}
                               type="button"
                               className={`chat-item ws-nested-item ${isCurrent ? 'active' : ''}`}
+                              onContextMenu={(e) => openChatContextMenu(e, ws.id, wc.id, wc.title)}
                               onClick={() => {
                                 if (onSelectWorkspaceChat) onSelectWorkspaceChat(ws.id, wc.id);
                                 else {
@@ -575,7 +719,31 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                                 }
                               }}
                             >
-                              <span className="chat-item-title">{wc.title}</span>
+                              {renamingChatId === wc.id && ws.id === activeWorkspace.id ? (
+                                <input
+                                  className="input-field"
+                                  autoFocus
+                                  style={{ flex: 1, minWidth: 0, height: 22, fontSize: 11.5, padding: '0 6px' }}
+                                  value={renameDraft}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={(e) => setRenameDraft(e.target.value)}
+                                  onBlur={() => {
+                                    void onRenameChat(wc.id, renameDraft, ws.id);
+                                    setRenamingChatId(null);
+                                  }}
+                                  onKeyDown={(e) => {
+                                    e.stopPropagation();
+                                    if (e.key === 'Enter') {
+                                      void onRenameChat(wc.id, renameDraft, ws.id);
+                                      setRenamingChatId(null);
+                                    } else if (e.key === 'Escape') {
+                                      setRenamingChatId(null);
+                                    }
+                                  }}
+                                />
+                              ) : (
+                                <span className="chat-item-title">{wc.title}</span>
+                              )}
                               <span className="chat-item-time">{wc.time}</span>
                             </button>
                           );
@@ -621,6 +789,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                   role="button"
                   tabIndex={0}
                   className={`chat-item ${isActiveRecent ? 'active' : ''}`}
+                  onContextMenu={(e) => openChatContextMenu(e, targetWsId, c.id, c.title)}
                   onClick={() => {
                     setExpandedWsIds({ [targetWsId]: true });
                     if (onSelectWorkspaceChat) onSelectWorkspaceChat(targetWsId, c.id);
@@ -962,9 +1131,143 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                           <span />
                         </span>
                       ) : (
-                        <ChatMarkdown content={turn.content} isStreaming={isStreamingTurn} />
+                        <ChatMarkdown
+                          content={turn.content}
+                          isStreaming={isStreamingTurn}
+                          hideActionBlocks={Boolean(turn.proposedActions && turn.proposedActions.length > 0)}
+                        />
                       )}
                     </div>
+
+                    {turn.proposedActions && turn.proposedActions.length > 0 && (
+                      <div className="action-cards-stack">
+                        {turn.proposedActions.map((rawAct) => {
+                          const act: ProposedAction = { ...rawAct, ...(actionOverrides[rawAct.id] ?? {}) };
+                          const isBusy = busyActionId === act.id;
+                          const targetLabel =
+                            act.kind === 'file_edit'
+                              ? act.relPath || 'file'
+                              : `${act.serverName || 'mcp'}.${act.toolName || 'tool'}`;
+                          return (
+                            <div key={act.id} className={`action-card ${act.status}`}>
+                              <div className="action-card-head">
+                                <div className="action-card-title">
+                                  <IconShield size={13} />
+                                  <span className="mono-tag" style={{ fontSize: 10 }}>
+                                    {act.kind === 'file_edit' ? (act.isNewFile ? 'New File' : 'File Edit') : 'MCP Tool'}
+                                  </span>
+                                  <span className="action-card-target" title={targetLabel}>
+                                    {targetLabel}
+                                  </span>
+                                </div>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                                  {act.kind === 'file_edit' &&
+                                    typeof act.linesAdded === 'number' &&
+                                    typeof act.linesRemoved === 'number' && (
+                                      <span className="mono-tag" style={{ fontSize: 10 }}>
+                                        +{act.linesAdded} / -{act.linesRemoved}
+                                      </span>
+                                    )}
+                                  <span
+                                    className={`mono-tag ${act.status === 'approved' ? 'pass' : act.status === 'blocked' || act.status === 'failed' ? 'warn' : ''}`}
+                                    style={{ fontSize: 10 }}
+                                  >
+                                    {act.status === 'pending'
+                                      ? 'Awaiting approval'
+                                      : act.status === 'approved'
+                                        ? 'Approved'
+                                        : act.status === 'rejected'
+                                          ? 'Rejected'
+                                          : act.status === 'blocked'
+                                            ? 'Blocked'
+                                            : 'Failed'}
+                                  </span>
+                                </div>
+                              </div>
+
+                              {act.summary && <div className="action-card-summary">{act.summary}</div>}
+
+                              {act.kind === 'file_edit' && act.diffPreview && (
+                                <pre className="action-diff-pre">
+                                  {act.diffPreview.split('\n').map((line, lIdx) => {
+                                    const cls =
+                                      line.startsWith('+') && !line.startsWith('+++')
+                                        ? 'add'
+                                        : line.startsWith('-') && !line.startsWith('---')
+                                          ? 'del'
+                                          : line.startsWith('@@')
+                                            ? 'hunk'
+                                            : '';
+                                    return (
+                                      <span key={lIdx} className={`action-diff-line ${cls}`}>
+                                        {line}
+                                      </span>
+                                    );
+                                  })}
+                                </pre>
+                              )}
+
+                              {act.kind === 'mcp_call' && (
+                                <pre className="action-diff-pre">
+                                  {JSON.stringify(act.arguments ?? {}, null, 2)}
+                                </pre>
+                              )}
+
+                              {(act.blockReason || act.resultNote) && (
+                                <div
+                                  className="action-card-summary"
+                                  style={{
+                                    fontFamily: 'var(--font-mono)',
+                                    fontSize: 11,
+                                    color: act.status === 'approved' ? 'var(--pass)' : 'var(--accent)',
+                                  }}
+                                >
+                                  {act.blockReason || act.resultNote}
+                                  {act.afterSha256 ? ` · sha256:${act.afterSha256}` : ''}
+                                  {typeof act.latencyMs === 'number' ? ` · ${act.latencyMs}ms` : ''}
+                                </div>
+                              )}
+
+                              {act.resultOutput && (
+                                <pre className="action-diff-pre" style={{ maxHeight: 140 }}>
+                                  {act.resultOutput}
+                                </pre>
+                              )}
+
+                              {act.status === 'pending' && (
+                                <div className="action-card-foot">
+                                  <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5, color: 'var(--ink-muted)' }}>
+                                    Ring-0 gated · trace-audit receipt
+                                  </span>
+                                  <div style={{ display: 'flex', gap: 6 }}>
+                                    <button
+                                      type="button"
+                                      className="mini-btn"
+                                      disabled={isBusy}
+                                      onClick={() => void handleRejectProposedAction(act)}
+                                    >
+                                      Reject
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="mini-btn primary"
+                                      disabled={isBusy}
+                                      onClick={() => void handleApproveProposedAction(act)}
+                                    >
+                                      {isBusy
+                                        ? 'Running...'
+                                        : act.kind === 'file_edit'
+                                          ? 'Approve & Apply'
+                                          : 'Approve & Run'}
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
 
                     {inspectTurnId === turn.id && (
                       <div className="handover-detail" style={{ marginTop: 8 }}>
@@ -1757,6 +2060,126 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
               </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {ctxMenu && (
+        <div
+          className="ryle-context-menu"
+          style={{ left: ctxMenu.x, top: ctxMenu.y }}
+          role="menu"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {ctxMenu.kind === 'workspace' ? (
+            <>
+              <button
+                type="button"
+                className="ryle-context-item"
+                role="menuitem"
+                onClick={() => {
+                  const target = ctxMenu.ws;
+                  setCtxMenu(null);
+                  setExpandedWsIds({ [target.id]: true });
+                  onCreateNewChat(target.id);
+                }}
+              >
+                <span>New Chat</span>
+              </button>
+              <button
+                type="button"
+                className="ryle-context-item"
+                role="menuitem"
+                onClick={() => {
+                  const target = ctxMenu.ws;
+                  setCtxMenu(null);
+                  setRenamingWsId(target.id);
+                  setRenameWsDraft(target.name);
+                }}
+              >
+                <span>Rename Workspace</span>
+              </button>
+              <button
+                type="button"
+                className="ryle-context-item"
+                role="menuitem"
+                onClick={() => {
+                  const target = ctxMenu.ws;
+                  setCtxMenu(null);
+                  setFaviconTargetId(target.id);
+                  setCustomEmojiDraft('');
+                }}
+              >
+                <span>Change Icon</span>
+              </button>
+              <div className="ryle-context-sep" />
+              <button
+                type="button"
+                className="ryle-context-item danger"
+                role="menuitem"
+                disabled={workspaces.length <= 1}
+                title={workspaces.length <= 1 ? 'At least one workspace stays open' : `Close ${ctxMenu.ws.name}`}
+                onClick={() => {
+                  const target = ctxMenu.ws;
+                  setCtxMenu(null);
+                  onCloseWorkspace?.(target.id);
+                }}
+              >
+                <span>Close Workspace</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="ryle-context-item"
+                role="menuitem"
+                onClick={() => {
+                  const { wsId: tWs, chatId: tChat } = ctxMenu;
+                  setCtxMenu(null);
+                  setExpandedWsIds({ [tWs]: true });
+                  if (onSelectWorkspaceChat) onSelectWorkspaceChat(tWs, tChat);
+                  else {
+                    onSelectWorkspace(tWs);
+                    onSelectChat(tChat);
+                  }
+                }}
+              >
+                <span>Open Chat</span>
+              </button>
+              <button
+                type="button"
+                className="ryle-context-item"
+                role="menuitem"
+                disabled={ctxMenu.chatId === 'main'}
+                title={ctxMenu.chatId === 'main' ? 'Main workspace thread keeps its auto title' : 'Rename chat'}
+                onClick={() => {
+                  const { wsId: tWs, chatId: tChat, title: tTitle } = ctxMenu;
+                  setCtxMenu(null);
+                  if (tWs !== activeWorkspace.id) onSelectWorkspace(tWs);
+                  setExpandedWsIds({ [tWs]: true });
+                  setRenamingChatId(tChat);
+                  setRenameDraft(tTitle);
+                }}
+              >
+                <span>Rename Chat</span>
+              </button>
+              <div className="ryle-context-sep" />
+              <button
+                type="button"
+                className="ryle-context-item danger"
+                role="menuitem"
+                disabled={ctxMenu.chatId === 'main'}
+                title={ctxMenu.chatId === 'main' ? 'Main workspace thread cannot be closed' : 'Close chat'}
+                onClick={() => {
+                  const { wsId: tWs, chatId: tChat } = ctxMenu;
+                  setCtxMenu(null);
+                  onDeleteChat(tChat, tWs);
+                }}
+              >
+                <span>{ctxMenu.chatId === 'main' ? 'Main Thread (Pinned)' : 'Close Chat'}</span>
+              </button>
+            </>
+          )}
         </div>
       )}
     </div>

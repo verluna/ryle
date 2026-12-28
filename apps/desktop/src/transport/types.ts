@@ -105,6 +105,31 @@ export interface StagedCitation {
   ocrEngine?: string | null;
 }
 
+export interface ProposedAction {
+  id: string;
+  kind: 'file_edit' | 'mcp_call';
+  status: 'pending' | 'approved' | 'rejected' | 'blocked' | 'failed';
+  summary: string;
+  workspacePath?: string;
+  relPath?: string;
+  isNewFile?: boolean;
+  find?: string | null;
+  replace?: string | null;
+  newContent?: string | null;
+  baseSha256?: string;
+  afterSha256?: string;
+  diffPreview?: string;
+  linesAdded?: number;
+  linesRemoved?: number;
+  serverName?: string;
+  toolName?: string;
+  arguments?: Record<string, unknown>;
+  blockReason?: string;
+  resultNote?: string;
+  resultOutput?: string;
+  latencyMs?: number;
+}
+
 export interface ChatTurn {
   id: string;
   role: 'user' | 'assistant';
@@ -121,6 +146,7 @@ export interface ChatTurn {
     endChar: number;
     verified: boolean;
   }>;
+  proposedActions?: ProposedAction[];
   modelId?: string;
   modelName?: string;
   brand?: BrandId;

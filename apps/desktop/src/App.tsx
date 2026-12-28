@@ -760,7 +760,7 @@ export const App: React.FC = () => {
                     const nextWs = [...prev.workspaces, createdWs];
                     void ryleClient.saveUiState(
                       'workspaces',
-                      nextWs.filter((w) => w.realm === realm && w.id.startsWith('ws-'))
+                      nextWs.filter((w) => w.realm === realm)
                     );
                     return {
                       ...prev,
@@ -769,6 +769,36 @@ export const App: React.FC = () => {
                     };
                   });
                   setActiveWorkspaceId(newId);
+                }}
+                onRenameWorkspace={(targetWsId, nextName) => {
+                  const trimmed = nextName.trim();
+                  if (!trimmed) return;
+                  setData((prev) => {
+                    if (!prev) return prev;
+                    const nextWs = prev.workspaces.map((w) => (w.id === targetWsId ? { ...w, name: trimmed } : w));
+                    void ryleClient.saveUiState(
+                      'workspaces',
+                      nextWs.filter((w) => w.realm === realm)
+                    );
+                    return { ...prev, workspaces: nextWs };
+                  });
+                }}
+                onCloseWorkspace={(targetWsId) => {
+                  setData((prev) => {
+                    if (!prev) return prev;
+                    const inRealm = prev.workspaces.filter((w) => w.realm === realm);
+                    if (inRealm.length <= 1) return prev;
+                    const nextWs = prev.workspaces.filter((w) => w.id !== targetWsId);
+                    void ryleClient.saveUiState(
+                      'workspaces',
+                      nextWs.filter((w) => w.realm === realm)
+                    );
+                    if (activeWorkspaceId === targetWsId) {
+                      const fallback = nextWs.find((w) => w.realm === realm);
+                      if (fallback) setActiveWorkspaceId(fallback.id);
+                    }
+                    return { ...prev, workspaces: nextWs };
+                  });
                 }}
                 onUpdateWorkspaceFavicon={(targetWsId, favicon) => {
                   setData((prev) => {
@@ -799,25 +829,27 @@ export const App: React.FC = () => {
                   setActiveChatByWs((prev) => ({ ...prev, [destWsId]: newChatId }));
                   void ryleClient.createChat(destWsId, newChatId, 'New chat');
                 }}
-                onDeleteChat={(chatId) => {
+                onDeleteChat={(chatId, targetWsId?: string) => {
+                  const destWsId = targetWsId || wsId;
                   setExtraChatsByWs((prev) => ({
                     ...prev,
-                    [wsId]: (prev[wsId] ?? []).filter((th) => th.id !== chatId),
+                    [destWsId]: (prev[destWsId] ?? []).filter((th) => th.id !== chatId),
                   }));
-                  if (activeChatId === chatId) {
-                    setActiveChatByWs((prev) => ({ ...prev, [wsId]: 'main' }));
+                  if (destWsId === wsId && activeChatId === chatId) {
+                    setActiveChatByWs((prev) => ({ ...prev, [destWsId]: 'main' }));
                   }
-                  void ryleClient.deleteChat(wsId, chatId);
+                  void ryleClient.deleteChat(destWsId, chatId);
                 }}
-                onRenameChat={async (chatId, title) => {
+                onRenameChat={async (chatId, title, targetWsId?: string) => {
                   const trimmed = title.trim();
                   if (!trimmed) return;
-                  const durableId = chatId === 'main' ? `main-${wsId}` : chatId;
-                  const res = await ryleClient.renameChat(wsId, durableId, trimmed);
+                  const destWsId = targetWsId || wsId;
+                  const durableId = chatId === 'main' ? `main-${destWsId}` : chatId;
+                  const res = await ryleClient.renameChat(destWsId, durableId, trimmed);
                   if (!res.ok) return;
                   setExtraChatsByWs((prev) => ({
                     ...prev,
-                    [wsId]: (prev[wsId] ?? []).map((th) => (th.id === chatId ? { ...th, title: trimmed } : th)),
+                    [destWsId]: (prev[destWsId] ?? []).map((th) => (th.id === chatId ? { ...th, title: trimmed } : th)),
                   }));
                 }}
                 onReconcileRequest={async (requestId) => {
@@ -858,8 +890,11 @@ export const App: React.FC = () => {
                   setStagedCitationsByScope((prev) => ({ ...prev, [sk]: [] }));
                 }}
                 turns={activeTurns}
-                onSendChat={async ({ prompt, modelMode, modelId, effort, attachment, citations, fastLane, signal }) => {
+                onSendChat={async ({ prompt, modelMode, modelId, effort, attachment, citations, fastLane, signal, workspacePath }) => {
                   const sendRealm = realm;
+                  const resolvedWsPath =
+                    workspacePath ||
+                    (activeWorkspace.repoType === 'local' ? activeWorkspace.repoLabel : undefined);
                   const now = new Date();
                   const ts = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
                   const userTurn: ChatTurn = {
@@ -914,6 +949,7 @@ export const App: React.FC = () => {
                   const reply = await ryleClient.sendChatStream(
                     {
                       workspaceId: wsId,
+                      workspacePath: resolvedWsPath,
                       threadId: durableThreadId,
                       userTurnId: userTurn.id,
                       prompt,
@@ -1033,8 +1069,10 @@ export const App: React.FC = () => {
 
           {activeTab === 'evals' && (
             <EvalsView
-              key={realm}
+              key={`${realm}:${activeWorkspace.id}`}
               realm={realm}
+              workspaceId={activeWorkspace.id}
+              workspaceName={activeWorkspace.name}
               suites={data.evalSuites}
               depth={activeDepth}
               onRunSuite={async (ver) => {

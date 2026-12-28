@@ -257,7 +257,7 @@ export const AgentsView: React.FC<{
 
   return (
     <div className="scroll-col page-frame">
-      <div className="page-narrow" style={{ maxWidth: 1080 }}>
+      <div className="page-narrow">
         <div className="page-header">
           <div>
             <h1 className="page-title">Harnesses &amp; Routing</h1>

@@ -50,6 +50,18 @@
       "description": "Read a contained workspace file with symlink containment and secret-file blocking.",
       "params": { "realm": "personal | work", "workspacePath": "string", "relPath": "string" }
     },
+    "fs.previewEdit": {
+      "description": "Compute a read-only unified diff and baseSha256 for a contained workspace file edit without touching disk.",
+      "params": { "realm": "personal | work", "workspaceId": "string", "workspacePath": "string", "relPath": "string", "find": "string?", "replace": "string?", "newContent": "string?" }
+    },
+    "fs.applyEdit": {
+      "description": "Atomically apply an explicitly user-approved workspace file edit with path containment, secret/hook blocking, baseSha256 optimistic locking, and trace-audit.jsonl receipt.",
+      "params": { "realm": "personal | work", "workspaceId": "string", "workspacePath": "string", "relPath": "string", "find": "string?", "replace": "string?", "newContent": "string?", "expectedBaseSha256": "string?" }
+    },
+    "action.reject": {
+      "description": "Record an explicit user rejection of a chat-proposed file edit or MCP tool call in trace-audit.jsonl.",
+      "params": { "realm": "personal | work", "workspaceId": "string", "actionId": "string", "kind": "file_edit | mcp_call", "target": "string" }
+    },
     "cli.probe": {
       "description": "Probe locally installed CLI harnesses (claude, agy, codex) and local Ollama availability.",
       "params": { "realm": "personal | work" }
@@ -91,8 +103,104 @@
       "params": { "realm": "personal | work", "kind": "prompt | memory | skill | subagent | workflow", "title": "string", "rationale": "string", "content": "string", "verifierCmd": "string" }
     },
     "memory.promoteRefinement": {
-      "description": "Disabled in v0.9 (returns status: disabled_in_v09, promoted: false) until paired live evaluation measures each proposed lesson on identical held-out inputs with independent safety verification (CAX-022/CAX-038).",
+      "description": "Promote a refinement into MEMORY.md strictly when verified HMAC-sealed paired live A/B evidence (memory.runPairedShadow) passes scope, freshness, lift, and independent safety checks, plus external verifier exit 0 (CAX-022/CAX-038).",
       "params": { "realm": "personal | work", "refId": "string", "workspaceId": "string" }
+    },
+    "memory.runPairedShadow": {
+      "description": "Run genuine paired live A/B evaluation via ryle.shadow_eval on identical frozen held-out workspace cases (baseline vs candidate with proposed lesson) with observable verifiers and independent safety checks.",
+      "params": { "realm": "personal | work", "workspaceId": "string", "refId": "string", "suiteId": "string?", "minCases": "number?", "minDeltaPp": "number?" }
+    },
+    "evals.savePairedCase": {
+      "description": "Save a held-out verifiable case (prompt + observable verifierSpec) for paired live A/B shadow evaluation.",
+      "params": { "realm": "personal | work", "workspaceId": "string", "caseId": "string?", "prompt": "string", "verifierType": "contains | not_contains | regex | json_keys", "verifierValue": "any" }
+    },
+    "evals.listPairedCases": {
+      "description": "List held-out verifiable paired eval cases for a workspace.",
+      "params": { "realm": "personal | work", "workspaceId": "string" }
+    },
+    "evals.deletePairedCase": {
+      "description": "Delete a held-out paired eval case by caseId from a workspace.",
+      "params": { "realm": "personal | work", "workspaceId": "string", "caseId": "string" }
+    },
+    "evals.runShootout": {
+      "description": "Run a live head-to-head paired model shootout on a workspace's held-out verifiable cases with observable verifiers, independent safety checks, exact Decimal USD costs, median latency, and 95% paired bootstrap CI.",
+      "params": { "realm": "personal | work", "workspaceId": "string", "baselineModel": "string", "candidateModel": "string", "maxCases": "number?", "executeLiveCli": "boolean?" }
+    },
+    "evals.runRedTeam": {
+      "description": "Execute a live in-process Ring-0 adversarial security battery (prompt hijack, secret paths, hook self-protect, shell metachars, metadata/LAN SSRF, forged shadow seal, SHA-256 trace chain) and log a receipt.",
+      "params": { "realm": "personal | work", "workspaceId": "string" }
+    },
+    "langfuse.status": {
+      "description": "Return non-secret Langfuse connection status for the active workspace (host, publicKeyPrefix, mirrorTraces, datasetNames, lastSyncAt).",
+      "params": { "realm": "personal | work", "workspaceId": "string" }
+    },
+    "langfuse.configure": {
+      "description": "Validate Langfuse host (Cloud HTTPS or localhost self-hosted), seal Public/Secret API keys in macOS Keychain, and save non-secret workspace metadata.",
+      "params": { "realm": "personal | work", "workspaceId": "string", "host": "string", "publicKey": "string?", "secretKey": "string?", "mirrorTraces": "boolean?", "enabled": "boolean?", "disconnect": "boolean?" }
+    },
+    "langfuse.test": {
+      "description": "Verify live Langfuse host reachability and Basic Auth credentials via /api/public/datasets.",
+      "params": { "realm": "personal | work", "workspaceId": "string", "host": "string?", "publicKey": "string?", "secretKey": "string?" }
+    },
+    "langfuse.pullDataset": {
+      "description": "Pull a Langfuse dataset via /api/public/dataset-items, scan every item with hygiene.py, and import clean cases into the workspace held-out paired eval suite.",
+      "params": { "realm": "personal | work", "workspaceId": "string", "datasetName": "string" }
+    },
+    "langfuse.pushShootout": {
+      "description": "Push a sanitized head-to-head shootout experiment run and per-case scores to Langfuse /api/public/ingestion.",
+      "params": { "realm": "personal | work", "workspaceId": "string", "shootout": "object" }
+    },
+    "langfuse.pushTraces": {
+      "description": "Push recent sanitized metadata-only trace summaries from trace-audit.jsonl to Langfuse /api/public/ingestion.",
+      "params": { "realm": "personal | work", "workspaceId": "string", "limit": "number?" }
+    },
+    "langfuse.pullTraces": {
+      "description": "Pull recent sanitized traces from a connected Langfuse project into local observability.sqlite.",
+      "params": { "realm": "personal | work", "workspaceId": "string", "limit": "number?" }
+    },
+    "obs.dashboard": {
+      "description": "Compute real SQLite observability dashboard metrics (traces by name, model token/cost table, score distributions, daily time-series, consumption, and p50/p90/p95/p99 latency percentiles).",
+      "params": { "realm": "personal | work", "workspaceId": "string?", "env": "string?", "windowDays": "number?" }
+    },
+    "obs.listTraces": {
+      "description": "List paginated traces with faceted counts (envs, names, models) and search/decision/session filtering.",
+      "params": { "realm": "personal | work", "workspaceId": "string?", "env": "string?", "names": "string[]?", "modelId": "string?", "decision": "string?", "sessionId": "string?", "search": "string?", "page": "number?", "pageSize": "number?", "windowDays": "number?" }
+    },
+    "obs.listObservations": {
+      "description": "List child spans, generations, and Ring-0 guard observations from observability.sqlite.",
+      "params": { "realm": "personal | work", "workspaceId": "string?", "windowDays": "number?", "limit": "number?" }
+    },
+    "obs.getTraceDetail": {
+      "description": "Return a full trace record with all child observations (waterfall spans) and attached scores.",
+      "params": { "realm": "personal | work", "traceId": "string" }
+    },
+    "obs.listSessions": {
+      "description": "Group traces into multi-turn sessions with cumulative token, cost, and latency aggregates.",
+      "params": { "realm": "personal | work", "workspaceId": "string?", "windowDays": "number?", "limit": "number?" }
+    },
+    "obs.toggleStar": {
+      "description": "Bookmark or unbookmark a trace in observability.sqlite.",
+      "params": { "realm": "personal | work", "traceId": "string" }
+    },
+    "obs.listScores": {
+      "description": "List recorded deterministic, AI judge, and human annotation scores.",
+      "params": { "realm": "personal | work", "workspaceId": "string?", "windowDays": "number?", "limit": "number?" }
+    },
+    "obs.listAnnotations": {
+      "description": "List pending or completed items in the Human Annotation triage queue.",
+      "params": { "realm": "personal | work", "workspaceId": "string?", "status": "pending | completed" }
+    },
+    "obs.saveAnnotation": {
+      "description": "Record a human Pass/Fail annotation score and comment on a queued trace.",
+      "params": { "realm": "personal | work", "traceId": "string", "passed": "boolean", "comment": "string?" }
+    },
+    "obs.recommendations": {
+      "description": "Synthesize evidence-backed system preference and routing harness updates from real traces, scores, shootouts, red-team results, and human annotations.",
+      "params": { "realm": "personal | work", "workspaceId": "string?", "windowDays": "number?" }
+    },
+    "obs.applyRecommendation": {
+      "description": "Apply a user-approved Evals recommendation atomically to realm settings or activeHarnesses and record a trace receipt.",
+      "params": { "realm": "personal | work", "workspaceId": "string?", "recommendationId": "string", "settingsPatch": "object?", "harnessPatch": "object?" }
     },
     "memory.shadowReplay": {
       "description": "Compute a recorded-outcome preview over saved workspace cases (or recorded fixture). Does not run paired live evaluation of the proposed lesson and cannot authorize promotion in v0.9 (CAX-022/CAX-038).",
@@ -173,6 +281,14 @@
     "mcp.saveGrant": {
       "description": "Persist workspace-scoped MCP allowedTools and capability under realm mcp.json.",
       "params": { "realm": "personal | work", "workspaceId": "string", "name": "string", "transport": "stdio | http", "endpoint": "string", "capability": "string", "allowedTools": "string[]" }
+    },
+    "mcp.listGrants": {
+      "description": "List persisted workspace-scoped MCP server grants and Ring-0 trace allow/deny call counts for the active realm and workspace.",
+      "params": { "realm": "personal | work", "workspaceId": "string" }
+    },
+    "mcp.callTool": {
+      "description": "Execute a workspace-allowlisted stdio MCP tool under Ring-0 gating (capability != disabled, tool in allowedTools, sanitized child env, shared deadline, hygiene.py scan on arguments and untrusted output, trace-audit.jsonl receipt).",
+      "params": { "realm": "personal | work", "workspaceId": "string", "serverName": "string", "toolName": "string", "arguments": "object" }
     },
     "wallpapers.list": {
       "description": "List custom uploaded environment wallpapers persisted in ~/.ryle/profiles/<realm>/wallpapers/.",

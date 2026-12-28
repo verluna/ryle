@@ -11,6 +11,7 @@ import {
 interface ChatMarkdownProps {
   content: string;
   isStreaming?: boolean;
+  hideActionBlocks?: boolean;
 }
 
 const InlineText: React.FC<{ text: string }> = ({ text }) => {
@@ -151,9 +152,13 @@ const BlockView: React.FC<{ block: MarkdownBlock; isLead: boolean; compactCode: 
   return <p className="md-para md-plain-tail">{block.text}</p>;
 };
 
-export const ChatMarkdown: React.FC<ChatMarkdownProps> = ({ content, isStreaming = false }) => {
+export const ChatMarkdown: React.FC<ChatMarkdownProps> = ({ content, isStreaming = false, hideActionBlocks = false }) => {
   const [density, setDensity] = useState<DensityView>('standard');
-  const blocks = useMemo(() => parseMarkdownBlocks(content, isStreaming), [content, isStreaming]);
+  const blocks = useMemo(() => {
+    const parsed = parseMarkdownBlocks(content, isStreaming);
+    if (!hideActionBlocks) return parsed;
+    return parsed.filter((b) => !(b.type === 'code' && (b.lang === 'ryle-edit' || b.lang === 'ryle-mcp')));
+  }, [content, isStreaming, hideActionBlocks]);
   const visibleBlocks = useMemo(
     () => (isStreaming ? blocks : selectBlocksForDensity(blocks, density)),
     [blocks, density, isStreaming]

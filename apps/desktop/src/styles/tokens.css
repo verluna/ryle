@@ -196,8 +196,8 @@
   --font-mono: "IBM Plex Mono", ui-monospace, monospace;
   --font-quote: "Plus Jakarta Sans", -apple-system, sans-serif;
   --radius-window: 16px;
-  --radius-card: 18px;
-  --radius-control: 999px;
+  --radius-card: 16px;
+  --radius-control: 10px;
   --crt-scanline: 0;
   --frost-blur: 22px;
 }
@@ -252,8 +252,8 @@
   --font-mono: "IBM Plex Mono", ui-monospace, monospace;
   --font-quote: "Plus Jakarta Sans", -apple-system, sans-serif;
   --radius-window: 16px;
-  --radius-card: 18px;
-  --radius-control: 999px;
+  --radius-card: 16px;
+  --radius-control: 10px;
   --crt-scanline: 0;
   --frost-blur: 24px;
 }
@@ -280,8 +280,8 @@
   --font-mono: "IBM Plex Mono", ui-monospace, monospace;
   --font-quote: "Plus Jakarta Sans", -apple-system, sans-serif;
   --radius-window: 16px;
-  --radius-card: 20px;
-  --radius-control: 999px;
+  --radius-card: 16px;
+  --radius-control: 10px;
   --crt-scanline: 0;
   --frost-blur: 24px;
 }

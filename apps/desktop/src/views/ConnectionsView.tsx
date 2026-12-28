@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { BrandLogo, type BrandId } from '../components/icons/BrandLogos';
 import { IconPlus, IconShield } from '../components/icons/UiIcons';
-import { liveRyleClient, type CliProbeInfo } from '../transport/liveClient';
+import { liveRyleClient, type CliProbeInfo, type McpCallResult, type McpGrantInfo } from '../transport/liveClient';
 import type { CapabilityLevel, ConnectorItem, EnvSecret } from '../transport/types';
 
 interface ConnectionsViewProps {
@@ -15,7 +15,7 @@ interface ConnectionsViewProps {
   onAddSecret: (key: string, value: string) => Promise<{ ok: boolean; reason?: string }>;
 }
 
-type GuideModalKind = null | 'models' | 'env' | 'mcp' | 'skill' | 'guardrail';
+type GuideModalKind = null | 'models' | 'env' | 'mcp' | 'run_mcp' | 'skill' | 'guardrail';
 
 interface ProviderGuide {
   id: string;
@@ -153,6 +153,13 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
   const [discoveredTools, setDiscoveredTools] = useState<Array<{ name: string; description: string; hygieneStatus: string; quarantined: boolean }>>([]);
   const [selectedTools, setSelectedTools] = useState<Record<string, boolean>>({});
   const [discoveringTools, setDiscoveringTools] = useState(false);
+  const [mcpGrants, setMcpGrants] = useState<McpGrantInfo[]>([]);
+  const [mcpStats, setMcpStats] = useState<Record<string, { allow: number; deny: number }>>({});
+  const [runnerGrant, setRunnerGrant] = useState<McpGrantInfo | null>(null);
+  const [runnerTool, setRunnerTool] = useState('');
+  const [runnerArgsText, setRunnerArgsText] = useState('{}');
+  const [runnerBusy, setRunnerBusy] = useState(false);
+  const [runnerResult, setRunnerResult] = useState<McpCallResult | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const runLiveProbe = async () => {
@@ -162,6 +169,70 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
       setProbeMap(res);
     } finally {
       setProbing(false);
+    }
+  };
+
+  const refreshMcpGrants = async () => {
+    if (!liveRyleClient.isLive) {
+      setMcpGrants([]);
+      setMcpStats({});
+      return;
+    }
+    const res = await liveRyleClient.listMcpGrants(workspaceId);
+    setMcpGrants(res.grants ?? []);
+    setMcpStats(res.stats ?? {});
+  };
+
+  useEffect(() => {
+    if (liveRyleClient.isLive) {
+      void runLiveProbe();
+      void refreshMcpGrants();
+    }
+  }, [workspaceId]);
+
+  const openMcpRunner = (grant: McpGrantInfo) => {
+    setRunnerGrant(grant);
+    setRunnerTool(grant.allowedTools[0] ?? '');
+    setRunnerArgsText('{}');
+    setRunnerResult(null);
+    setModalKind('run_mcp');
+  };
+
+  const handleRunMcpTool = async () => {
+    if (!runnerGrant || !runnerTool) return;
+    let parsedArgs: Record<string, unknown> = {};
+    try {
+      const raw = JSON.parse(runnerArgsText.trim() || '{}');
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        setRunnerResult({ ok: false, allowed: false, status: 'invalid-args', output: '', note: 'Arguments must be a JSON object.' });
+        return;
+      }
+      parsedArgs = raw as Record<string, unknown>;
+    } catch {
+      setRunnerResult({ ok: false, allowed: false, status: 'invalid-args', output: '', note: 'Invalid JSON in arguments.' });
+      return;
+    }
+    setRunnerBusy(true);
+    setRunnerResult(null);
+    try {
+      const res = await liveRyleClient.callMcpTool({
+        workspaceId,
+        serverName: runnerGrant.name,
+        toolName: runnerTool,
+        arguments: parsedArgs,
+      });
+      setRunnerResult(res);
+      await refreshMcpGrants();
+    } catch (err) {
+      setRunnerResult({
+        ok: false,
+        allowed: false,
+        status: 'error',
+        output: '',
+        note: err instanceof Error ? err.message : 'MCP tool call failed',
+      });
+    } finally {
+      setRunnerBusy(false);
     }
   };
 
@@ -183,7 +254,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
     setProbingMcp(true);
     setMcpProbeNote(null);
     try {
-      const res = await liveRyleClient.probeMcp(mcpTransport, mcpName.trim() || 'Custom MCP', ep, false, workspaceId);
+      const res = await liveRyleClient.probeMcp(mcpTransport, mcpName.trim() || 'Custom MCP', ep, false, workspaceId, false, mcpTokenSecretKey.trim().toUpperCase());
       setMcpProbeNote({ ok: res.reachable, text: res.note });
     } catch (err) {
       setMcpProbeNote({ ok: false, text: err instanceof Error ? err.message : 'MCP probe failed' });
@@ -195,12 +266,13 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
   const handleDiscoverTools = async () => {
     const ep = mcpEndpoint.trim() || (mcpTransport === 'stdio' ? 'npx -y @modelcontextprotocol/server-filesystem' : 'https://mcp.example.com/sse');
     const serverName = mcpName.trim() || 'Custom MCP';
+    const tokenKey = mcpTransport === 'http' ? mcpTokenSecretKey.trim().toUpperCase() : '';
     setDiscoveringTools(true);
     setDiscoveredTools([]);
     try {
-      // CAX-024: explicit workspace discovery consent before spawning stdio discovery
-      await liveRyleClient.probeMcp(mcpTransport, serverName, ep, true, workspaceId, true);
-      const res = await liveRyleClient.listMcpTools(workspaceId, mcpTransport, ep);
+      // CAX-024: explicit workspace discovery consent before spawning stdio or authenticated HTTP discovery
+      await liveRyleClient.probeMcp(mcpTransport, serverName, ep, true, workspaceId, true, tokenKey);
+      const res = await liveRyleClient.listMcpTools(workspaceId, mcpTransport, ep, tokenKey);
       setMcpProbeNote({ ok: res.ok, text: res.note });
       setDiscoveredTools(res.tools ?? []);
       setSelectedTools({});
@@ -222,6 +294,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
   const [mcpTransport, setMcpTransport] = useState<'stdio' | 'http'>('stdio');
   const [mcpName, setMcpName] = useState('');
   const [mcpEndpoint, setMcpEndpoint] = useState('');
+  const [mcpTokenSecretKey, setMcpTokenSecretKey] = useState('');
 
   const [skillName, setSkillName] = useState('');
   const [skillSource, setSkillSource] = useState('');
@@ -272,6 +345,38 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
     return 'aistudio';
   };
 
+  const probeBadgeForModel = (c: ConnectorItem): { label: string; cls: string; title: string } | null => {
+    if (!probeMap || c.section !== 'models') return null;
+    const key =
+      c.brand === 'claude'
+        ? 'claude'
+        : c.brand === 'antigravity'
+          ? 'agy'
+          : c.brand === 'openai'
+            ? 'codex'
+            : c.brand === 'ollama'
+              ? 'ollama'
+              : null;
+    if (!key) return null;
+    const p = probeMap[key];
+    if (!p) return null;
+    if (key === 'ollama') {
+      return p.running
+        ? { label: `Live · ${p.models?.length ?? 0} models`, cls: 'pass', title: (p.models ?? []).join(', ') || 'Ollama running' }
+        : { label: 'Stopped', cls: '', title: 'Start with brew services start ollama' };
+    }
+    if (!p.installed) {
+      return { label: 'Not installed', cls: '', title: p.authDetail || `${key} binary not found` };
+    }
+    if (p.authStatus === 'signed_in') {
+      return { label: 'Signed in', cls: 'pass', title: p.authDetail || p.version };
+    }
+    if (p.authStatus === 'signed_out') {
+      return { label: 'Sign in needed', cls: 'warn', title: p.authDetail || 'Sign in via Terminal' };
+    }
+    return { label: 'Installed · Auth unverified', cls: '', title: p.authDetail || p.version };
+  };
+
   const renderSection = (title: string, items: ConnectorItem[], addBtn: React.ReactNode, showGuideLink = false) => (
     <div>
       <div className="section-heading" style={{ padding: 0 }}>
@@ -287,6 +392,9 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
       <div className="apple-inset-group">
         {items.map((item) => {
           const sb = scopeBadge(item.scope);
+          const pb = probeBadgeForModel(item);
+          const grant = item.section === 'apps' ? mcpGrants.find((g) => g.name === item.name) : undefined;
+          const stat = grant ? mcpStats[grant.name] : undefined;
           return (
             <div
               key={item.id}
@@ -298,7 +406,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                   <BrandLogo brand={item.brand} size={17} />
                 </span>
                 <div style={{ minWidth: 0, flex: 1 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
                     <span
                       style={{
                         color: 'var(--ink-primary)',
@@ -314,6 +422,28 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                     <span className={`mono-tag ${sb.cls}`} style={{ fontSize: 10 }}>
                       {sb.label}
                     </span>
+                    {pb && (
+                      <span
+                        className={`mono-tag ${pb.cls}`}
+                        style={{
+                          fontSize: 10,
+                          ...(pb.cls === 'warn' ? { color: 'var(--accent)', borderColor: 'var(--accent)' } : {}),
+                        }}
+                        title={pb.title}
+                      >
+                        {pb.label}
+                      </span>
+                    )}
+                    {grant && (
+                      <span className="mono-tag" style={{ fontSize: 10 }} title="Ring-0 allowlisted tools in this workspace">
+                        {grant.allowedTools.length} allowlisted
+                      </span>
+                    )}
+                    {stat && (stat.allow > 0 || stat.deny > 0) && (
+                      <span className="mono-tag" style={{ fontSize: 10 }} title="Recent Ring-0 trace calls in this workspace">
+                        {stat.allow} ok · {stat.deny} deny
+                      </span>
+                    )}
                   </div>
                   <div
                     style={{
@@ -330,6 +460,16 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
               </div>
 
               <div className="conn-actions">
+                {grant && grant.capability !== 'disabled' && grant.allowedTools.length > 0 && (grant.transport === 'stdio' || grant.transport === 'http') && (
+                  <button
+                    type="button"
+                    className="conn-guide-btn"
+                    title="Execute an allowlisted MCP tool under Ring-0"
+                    onClick={() => openMcpRunner(grant)}
+                  >
+                    Run Tool
+                  </button>
+                )}
                 {showGuideLink && (
                   <button
                     type="button"
@@ -430,9 +570,14 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
         {renderSection(
           'Models',
           bySection('models'),
-          <button type="button" className="conn-add-btn" onClick={() => openModelGuide('claude')}>
-            <IconPlus size={11} /> Connect Model / CLI
-          </button>,
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <button type="button" className="conn-guide-btn" onClick={() => void runLiveProbe()} disabled={probing}>
+              {probing ? 'Checking...' : 'Recheck CLIs'}
+            </button>
+            <button type="button" className="conn-add-btn" onClick={() => openModelGuide('claude')}>
+              <IconPlus size={11} /> Connect Model / CLI
+            </button>
+          </div>,
           true
         )}
 
@@ -575,7 +720,8 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                                 ? `Live Ollama (${p.models?.length ? p.models.join(', ') : 'no models pulled'})`
                                 : 'Ollama not running (run brew services start ollama)';
                             }
-                            return p.installed ? `Verified: ${p.version || p.path}` : `Not found in PATH (${key})`;
+                            if (!p.installed) return `Not found in PATH (${key})`;
+                            return `Installed: ${p.version || p.path} · Auth: ${p.authDetail || p.authStatus || 'unknown'}`;
                           })()}
                         </div>
                         {activeGuide.id !== 'aistudio' && (
@@ -741,8 +887,9 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                   const allowedList = Object.entries(selectedTools)
                     .filter(([, on]) => on)
                     .map(([name]) => name);
+                  const tokenKey = mcpTransport === 'http' ? mcpTokenSecretKey.trim().toUpperCase() : '';
                   try {
-                    await liveRyleClient.probeMcp(mcpTransport, mcpName.trim(), ep, true, workspaceId);
+                    await liveRyleClient.probeMcp(mcpTransport, mcpName.trim(), ep, true, workspaceId, false, tokenKey);
                     if (allowedList.length > 0) {
                       await liveRyleClient.saveMcpGrant({
                         workspaceId,
@@ -751,8 +898,10 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                         endpoint: ep,
                         capability: 'read_only',
                         allowedTools: allowedList,
+                        ...(tokenKey ? { tokenSecretKey: tokenKey } : {}),
                       });
                     }
+                    await refreshMcpGrants();
                   } catch {
                     // Still allow registration when daemon is offline
                   }
@@ -772,6 +921,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                   );
                   setMcpName('');
                   setMcpEndpoint('');
+                  setMcpTokenSecretKey('');
                   setMcpProbeNote(null);
                   setDiscoveredTools([]);
                   setSelectedTools({});
@@ -790,10 +940,10 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                     </div>
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
                       {[
-                        { label: 'GitHub MCP', transport: 'stdio' as const, ep: 'npx -y @modelcontextprotocol/server-github' },
-                        { label: 'Filesystem MCP', transport: 'stdio' as const, ep: 'npx -y @modelcontextprotocol/server-filesystem' },
-                        { label: 'Notion MCP', transport: 'http' as const, ep: 'https://mcp.notion.com/mcp' },
-                        { label: 'Linear MCP', transport: 'http' as const, ep: 'https://mcp.linear.app/sse' },
+                        { label: 'GitHub MCP', transport: 'stdio' as const, ep: 'npx -y @modelcontextprotocol/server-github', tokenKey: '' },
+                        { label: 'Filesystem MCP', transport: 'stdio' as const, ep: 'npx -y @modelcontextprotocol/server-filesystem', tokenKey: '' },
+                        { label: 'Notion MCP', transport: 'http' as const, ep: 'https://mcp.notion.com/mcp', tokenKey: 'OAUTH_NOTION_TOKEN' },
+                        { label: 'Linear MCP', transport: 'http' as const, ep: 'https://mcp.linear.app/sse', tokenKey: 'OAUTH_LINEAR_TOKEN' },
                       ].map((p) => (
                         <button
                           key={p.label}
@@ -803,6 +953,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                             setMcpTransport(p.transport);
                             setMcpName(p.label);
                             setMcpEndpoint(p.ep);
+                            setMcpTokenSecretKey(p.tokenKey);
                             setMcpProbeNote(null);
                           }}
                         >
@@ -863,6 +1014,18 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                       <label>{mcpTransport === 'stdio' ? 'Command' : 'Endpoint URL'}</label>
                       <input className="input-field" placeholder={mcpTransport === 'stdio' ? 'npx -y @org/mcp' : 'https://mcp.example.com/sse'} value={mcpEndpoint} onChange={(e) => setMcpEndpoint(e.target.value)} />
                     </div>
+                    {mcpTransport === 'http' && (
+                      <div className="guide-field">
+                        <label>Keychain Bearer Token Key (UPPER_SNAKE)</label>
+                        <input
+                          className="input-field"
+                          style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}
+                          placeholder="OAUTH_NOTION_TOKEN"
+                          value={mcpTokenSecretKey}
+                          onChange={(e) => setMcpTokenSecretKey(e.target.value)}
+                        />
+                      </div>
+                    )}
                   </div>
                 </div>
                 <div className="guide-footer">
@@ -880,6 +1043,110 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                   </div>
                 </div>
               </form>
+            )}
+
+            {modalKind === 'run_mcp' && runnerGrant && (
+              <div>
+                <div className="guide-header">
+                  <div>
+                    <div style={{ color: 'var(--ink-primary)', fontWeight: 500, fontSize: 15 }}>
+                      Run Allowlisted MCP Tool · {runnerGrant.name}
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+                      Ring-0 gated in {workspaceName}: sanitized env, shared timeout, hygiene.py scan on inputs and output.
+                    </div>
+                  </div>
+                  <button type="button" className="mini-btn" onClick={() => setModalKind(null)}>Esc</button>
+                </div>
+                <div className="guide-body">
+                  <div className="guide-callout">
+                    <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--ink-muted)' }}>
+                      CAPABILITY: {runnerGrant.capability.toUpperCase()} · ENDPOINT: {runnerGrant.endpoint}
+                    </div>
+                    {runnerResult ? (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
+                        <div
+                          style={{
+                            fontFamily: 'var(--font-mono)',
+                            fontSize: 11,
+                            color: runnerResult.ok ? 'var(--pass)' : 'var(--accent)',
+                          }}
+                        >
+                          {runnerResult.ok ? 'ALLOW · HYGIENE CLEAN' : `DENIED / ${runnerResult.status.toUpperCase()}`}
+                          {typeof runnerResult.latencyMs === 'number' ? ` · ${runnerResult.latencyMs}ms` : ''}
+                        </div>
+                        <div style={{ fontSize: 12, color: 'var(--ink-body)' }}>{runnerResult.note}</div>
+                        {runnerResult.output && (
+                          <pre
+                            style={{
+                              margin: 0,
+                              padding: '8px 10px',
+                              borderRadius: 8,
+                              background: 'rgba(0,0,0,0.22)',
+                              fontFamily: 'var(--font-mono)',
+                              fontSize: 11,
+                              color: 'var(--ink-primary)',
+                              maxHeight: 170,
+                              overflow: 'auto',
+                              whiteSpace: 'pre-wrap',
+                              wordBreak: 'break-word',
+                            }}
+                          >
+                            {runnerResult.output}
+                          </pre>
+                        )}
+                      </div>
+                    ) : (
+                      <div style={{ fontSize: 12.5, color: 'var(--ink-body)', marginTop: 4 }}>
+                        Pick an allowlisted tool on the right and pass a JSON object for arguments. Every call writes a hash-chained receipt to trace-audit.jsonl.
+                      </div>
+                    )}
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                    <div className="guide-field">
+                      <label>Allowlisted Tool</label>
+                      <select
+                        className="select-field"
+                        style={{ height: 32 }}
+                        value={runnerTool}
+                        onChange={(e) => setRunnerTool(e.target.value)}
+                      >
+                        {runnerGrant.allowedTools.map((t) => (
+                          <option key={t} value={t}>
+                            {t}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="guide-field">
+                      <label>Arguments (JSON object)</label>
+                      <textarea
+                        className="input-field"
+                        style={{ minHeight: 88, fontFamily: 'var(--font-mono)', fontSize: 11.5, paddingTop: 8 }}
+                        value={runnerArgsText}
+                        onChange={(e) => setRunnerArgsText(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                </div>
+                <div className="guide-footer">
+                  <span className="mono-tag pass">Ring-0 trace receipt</span>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <button type="button" className="mini-btn" style={{ height: 30, padding: '0 12px' }} onClick={() => setModalKind(null)}>
+                      Close
+                    </button>
+                    <button
+                      type="button"
+                      className="mini-btn primary"
+                      style={{ height: 30, padding: '0 14px' }}
+                      disabled={runnerBusy || !runnerTool}
+                      onClick={() => void handleRunMcpTool()}
+                    >
+                      {runnerBusy ? 'Running...' : 'Execute Tool'}
+                    </button>
+                  </div>
+                </div>
+              </div>
             )}
 
             {modalKind === 'skill' && (

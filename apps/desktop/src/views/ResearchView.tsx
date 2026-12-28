@@ -308,7 +308,7 @@ export const ResearchView: React.FC<ResearchViewProps> = ({
 
       {/* Center Dual-Plane Research Stage */}
       <section className="scroll-col research-center">
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+        <div className="research-topbar">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <button type="button" className={`icon-toggle ${leftOpen ? 'on' : ''}`} onClick={() => setLeftOpen((v) => !v)} title="Toggle Topic Atlas">
               <IconSidebarLeft size={15} />
