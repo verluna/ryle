@@ -1092,3 +1092,39 @@ test('LiveRyleClient runEvalJudge and replayWorkspaceChats guard offline state a
     globalThis.fetch = origFetch;
   }
 });
+
+test('LiveRyleClient uninstallMarketPack and importResearchPaper enforce offline guards and call daemon RPCs', async () => {
+  const offline = new LiveRyleClient('http://127.0.0.1:1');
+  assert.equal((await offline.importResearchPaper('ws-p', 'top-1', '2503.18813')).status, 'offline');
+  assert.equal((await offline.uninstallMarketPack('mk-1')).uninstalled, true);
+
+  const seen: string[] = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith('/health')) {
+      return new Response(
+        JSON.stringify({ ok: true, app: 'ryle-daemon', daemonId: 'd-mr', authRequired: true }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    const body = JSON.parse(String(init?.body || '{}'));
+    seen.push(body.method);
+    if (body.method === 'market.uninstallPack') {
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { ok: true, uninstalled: true } }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ jsonrpc: '2.0', id: 2, result: { status: 'indexed', kind: 'arxiv', identifier: '2503.18813', title: 'CaMeL', chunkCount: 1 } }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+
+  try {
+    const live = new LiveRyleClient('http://127.0.0.1:17420');
+    (live as unknown as { _live: boolean })._live = true;
+    assert.equal((await live.uninstallMarketPack('oss-docling-pdf')).uninstalled, true);
+    const imp = await live.importResearchPaper('ws-p', 'top-1', '2503.18813');
+    assert.equal(imp.status, 'indexed');
+    assert.equal(imp.identifier, '2503.18813');
+    assert.deepEqual(seen, ['market.uninstallPack', 'research.importPaper']);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

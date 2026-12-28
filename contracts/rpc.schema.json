@@ -83,12 +83,20 @@
       "params": { "realm": "personal | work", "connectorId": "string", "capability": "string" }
     },
     "market.installPack": {
-      "description": "Compute real SHA-256 over the pack manifest, verify hygiene.scan_text, write a realm-scoped receipt, and record installation.",
+      "description": "Compute real SHA-256 over the pack manifest, verify hygiene.scan_text, write a realm-scoped receipt, record installation, and wire curated pack connector metadata (fail-closed disabled).",
       "params": { "realm": "personal | work", "packId": "string", "manifestText": "string", "expectedSha256Prefix": "string" }
+    },
+    "market.uninstallPack": {
+      "description": "Uninstall a Market pack, remove its realm receipt, and revoke its auto-wired connector capability.",
+      "params": { "realm": "personal | work", "packId": "string" }
     },
     "research.ingestDocument": {
       "description": "Sanitize and index an approved document into a realm- and workspace-scoped SQLite FTS5 TopicCorpusIndex.",
       "params": { "realm": "personal | work", "workspaceId": "string", "topicId": "string", "docId": "string", "title": "string", "stratum": "string", "text": "string" }
+    },
+    "research.importPaper": {
+      "description": "Fetch paper metadata & abstract strictly from export.arxiv.org or api.crossref.org by ArXiv ID or DOI, run hygiene quarantine scan, and index into the workspace SQLite corpus with verbatim icm.py span verification.",
+      "params": { "realm": "personal | work", "workspaceId": "string", "topicId": "string", "identifier": "string" }
     },
     "research.queryTopic": {
       "description": "Run Hybrid RAG (SQLite FTS5 BM25 + optional local Ollama embeddings) scoped to a Topic Cluster and verify every citation span.",

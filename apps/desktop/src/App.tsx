@@ -1181,18 +1181,48 @@ export const App: React.FC = () => {
                 });
                 const res = await ryleClient.installMarketPack(pack.id, manifestText);
                 if (res.sha256Verified && res.hygienePassed) {
-                  setData((prev) =>
-                    prev
-                      ? {
-                          ...prev,
-                          marketPacks: prev.marketPacks.map((p) =>
-                            p.id === pack.id ? { ...p, installed: true } : p
-                          ),
-                        }
-                      : prev
-                  );
+                  setData((prev) => {
+                    if (!prev) return prev;
+                    const wiredId = `market-${pack.id}`;
+                    const exists = prev.connectors.some((c) => c.id === wiredId);
+                    const nextConnectors = exists
+                      ? prev.connectors
+                      : [
+                          ...prev.connectors,
+                          {
+                            id: wiredId,
+                            section: (pack.kind === 'skills' ? 'skills' : 'apps') as 'skills' | 'apps',
+                            name: pack.title,
+                            subtitle: `${pack.summary} (installed from Market; disabled until enabled)`,
+                            brand: pack.brand,
+                            capability: 'disabled' as CapabilityLevel,
+                            scope: 'local' as const,
+                          },
+                        ];
+                    return {
+                      ...prev,
+                      connectors: nextConnectors,
+                      marketPacks: prev.marketPacks.map((p) =>
+                        p.id === pack.id ? { ...p, installed: true } : p
+                      ),
+                    };
+                  });
                 }
                 return res;
+              }}
+              onUninstallPack={async (pack) => {
+                await ryleClient.uninstallMarketPack(pack.id);
+                setData((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        connectors: prev.connectors.filter((c) => c.id !== `market-${pack.id}`),
+                        marketPacks: prev.marketPacks.map((p) =>
+                          p.id === pack.id ? { ...p, installed: false } : p
+                        ),
+                      }
+                    : prev
+                );
               }}
             />
           )}

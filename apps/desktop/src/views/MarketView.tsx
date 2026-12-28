@@ -15,9 +15,10 @@ interface MarketViewProps {
     enabled?: boolean;
     receiptPath?: string | null;
   }>;
+  onUninstallPack?: (pack: MarketPack) => Promise<void>;
 }
 
-export const MarketView: React.FC<MarketViewProps> = ({ packs, onInstallPack }) => {
+export const MarketView: React.FC<MarketViewProps> = ({ packs, onInstallPack, onUninstallPack }) => {
   const [filter, setFilter] = useState<'all' | 'plugins' | 'skills' | 'evals'>('all');
   const [search, setSearch] = useState('');
   const [selectedPackId, setSelectedPackId] = useState<string | null>(packs[1]?.id ?? packs[0]?.id ?? null);
@@ -291,19 +292,40 @@ export const MarketView: React.FC<MarketViewProps> = ({ packs, onInstallPack }) 
             </div>
           )}
 
-          <button
-            type="button"
-            className={`mini-btn ${selectedPack.installed ? '' : 'primary'}`}
-            style={{ height: 34, width: '100%', marginTop: 4 }}
-            disabled={selectedPack.installed || installingId === selectedPack.id}
-            onClick={() => void handleInstall(selectedPack)}
-          >
-            {selectedPack.installed
-              ? 'Installed in Workspace'
-              : installingId === selectedPack.id
-                ? 'Verifying SHA-256 & hygiene...'
-                : 'Verify & Install Pack'}
-          </button>
+          <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
+            <button
+              type="button"
+              className={`mini-btn ${selectedPack.installed ? '' : 'primary'}`}
+              style={{ height: 34, flex: 1 }}
+              disabled={selectedPack.installed || installingId === selectedPack.id}
+              onClick={() => void handleInstall(selectedPack)}
+            >
+              {selectedPack.installed
+                ? 'Installed (wired to Connections, disabled)'
+                : installingId === selectedPack.id
+                  ? 'Verifying SHA-256 & hygiene...'
+                  : 'Verify & Install Pack'}
+            </button>
+            {selectedPack.installed && onUninstallPack && (
+              <button
+                type="button"
+                className="mini-btn"
+                style={{ height: 34, padding: '0 12px', color: 'var(--block)' }}
+                disabled={installingId === selectedPack.id}
+                onClick={async () => {
+                  setInstallingId(selectedPack.id);
+                  try {
+                    await onUninstallPack(selectedPack);
+                    setReceipt(`Uninstalled "${selectedPack.title}" and revoked wired capability.`);
+                  } finally {
+                    setInstallingId(null);
+                  }
+                }}
+              >
+                Uninstall
+              </button>
+            )}
+          </div>
         </aside>
       )}
     </div>

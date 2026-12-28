@@ -1583,6 +1583,7 @@ class RyleDaemonState:
         self._paired_shadow_receipts: dict[tuple[str, str, str], dict[str, Any]] = {}
         self._shadow_runner: Callable[[Any, str | None], dict[str, Any]] | None = None
         self._shootout_runner: Callable[[str, str], dict[str, Any]] | None = None
+        self._paper_fetcher: Callable[[str, str], dict[str, Any]] | None = None
 
     def _prune_pkce_sessions_unlocked(self) -> None:
         now = time.time()
@@ -2789,11 +2790,24 @@ class RyleDaemonState:
             # External packs stay disabled until trusted publisher provenance + daemon-run smoke check pass
             enabled = False
             receipt_path = None
+            wired_connector = (
+                {
+                    "id": f"market-{pack_id}",
+                    "section": "skills" if str(curated.get("kind") or "") == "skills" else "apps",
+                    "name": str(curated.get("title") or pack_id),
+                    "capability": "disabled",
+                }
+                if curated is not None
+                else None
+            )
             if installed_ok:
                 def _record_pack(st: dict[str, Any]) -> None:
                     installed = st.setdefault("installedPacks", [])
                     if pack_id not in installed:
                         installed.append(pack_id)
+                    if wired_connector is not None:
+                        st.setdefault("installedPackMeta", {})[pack_id] = wired_connector
+                        st.setdefault("capabilities", {}).setdefault(wired_connector["id"], "disabled")
                 self.update_realm_state(realm, _record_pack)
                 mkt_dir = resolve_realm_dir(realm, base_dir=self.base_dir) / "market"
                 mkt_dir.mkdir(parents=True, exist_ok=True)
@@ -2808,6 +2822,7 @@ class RyleDaemonState:
                             "smokeCheckPassed": smoke_passed,
                             "enabled": enabled,
                             "capability": "disabled",
+                            "wiredConnector": wired_connector,
                             "hygieneStatus": hyg.get("status", "clean"),
                             "installedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                         },
@@ -2831,8 +2846,38 @@ class RyleDaemonState:
                 "smokeCheckPassed": smoke_passed,
                 "enabled": enabled,
                 "installed": installed_ok,
+                "wiredConnector": wired_connector,
                 "receiptPath": receipt_path,
             }
+
+        if method == "market.uninstallPack":
+            pack_id = _validate_safe_id(str(params.get("packId") or ""), "packId")
+            removed = False
+
+            def _remove_pack(st: dict[str, Any]) -> None:
+                nonlocal removed
+                installed = list(st.get("installedPacks") or [])
+                if pack_id in installed:
+                    removed = True
+                st["installedPacks"] = [p for p in installed if p != pack_id]
+                meta = st.get("installedPackMeta")
+                if isinstance(meta, dict):
+                    meta.pop(pack_id, None)
+                caps = st.get("capabilities")
+                if isinstance(caps, dict):
+                    caps.pop(f"market-{pack_id}", None)
+
+            self.update_realm_state(realm, _remove_pack)
+            rec = resolve_realm_dir(realm, base_dir=self.base_dir) / "market" / f"{pack_id}.json"
+            if rec.is_file():
+                rec.unlink(missing_ok=True)
+                removed = True
+            trace.append_trace(
+                {"host": "ryle-desktop", "event": "PostToolUse", "tool": "market.uninstallPack", "args": {"realm": realm, "packId": pack_id, "removed": removed}},
+                "allow",
+                log_path=self._trace_file(realm),
+            )
+            return {"ok": True, "realm": realm, "packId": pack_id, "uninstalled": removed}
 
         if method == "routines.toggle":
             rid = str(params.get("routineId") or "")
@@ -4740,6 +4785,116 @@ class RyleDaemonState:
             stratum = str(params.get("stratum") or "your-docs").strip()
             text = str(params.get("text") or "")
             return self._ingest_research_text(realm, ws_id, topic_id, doc_id, title, stratum, text)
+
+        if method == "research.importPaper":
+            import xml.etree.ElementTree as ET
+
+            ws_id = _validate_safe_id(str(params.get("workspaceId") or "ws-acme"), "workspaceId")
+            topic_id = str(params.get("topicId") or "top-1").strip() or "top-1"
+            raw_ident = str(params.get("identifier") or "").strip()
+            if not raw_ident:
+                raise ValueError("Provide an ArXiv ID (e.g. 2503.18813) or DOI (e.g. 10.1109/ACCESS.2026.3733578).")
+
+            # Strict SSRF-safe allowlist: only official export.arxiv.org or api.crossref.org endpoints
+            arxiv_m = re.fullmatch(
+                r"(?:(?:https?://)?arxiv\.org/(?:abs|pdf)/|arxiv:)?(\d{4}\.\d{4,5}(?:v\d+)?)(?:\.pdf)?",
+                raw_ident,
+                flags=re.IGNORECASE,
+            )
+            doi_m = re.fullmatch(
+                r"(?:https?://(?:dx\.)?doi\.org/|doi:)?(10\.\d{4,9}/[-._;()/:A-Za-z0-9]+)",
+                raw_ident,
+                flags=re.IGNORECASE,
+            )
+            if arxiv_m:
+                kind, norm_id = "arxiv", arxiv_m.group(1)
+            elif doi_m:
+                kind, norm_id = "doi", doi_m.group(1)
+            else:
+                raise ValueError("Unsupported identifier. Only ArXiv IDs (YYYY.NNNNN) and DOIs (10.xxxx/...) are allowed.")
+
+            if self._paper_fetcher is not None:
+                meta = self._paper_fetcher(kind, norm_id)
+            elif kind == "arxiv":
+                api_url = f"https://export.arxiv.org/api/query?id_list={urllib.parse.quote(norm_id)}"
+                req = urllib.request.Request(api_url, headers={"User-Agent": f"Ryle-Research/{__version__}"})
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    xml_bytes = resp.read(262_144)
+                root = ET.fromstring(xml_bytes)
+                ns = {"a": "http://www.w3.org/2005/Atom"}
+                entry = root.find("a:entry", ns)
+                if entry is None:
+                    raise ValueError(f"ArXiv paper '{norm_id}' not found.")
+                p_title = " ".join((entry.findtext("a:title", "", ns) or "").split())
+                p_abs = " ".join((entry.findtext("a:summary", "", ns) or "").split())
+                p_authors = [
+                    " ".join((au.findtext("a:name", "", ns) or "").split())
+                    for au in entry.findall("a:author", ns)
+                ]
+                p_year = (entry.findtext("a:published", "", ns) or "")[:4]
+                meta = {
+                    "title": p_title or f"arXiv:{norm_id}",
+                    "authors": [a for a in p_authors if a][:12],
+                    "year": p_year,
+                    "abstract": p_abs,
+                    "url": f"https://arxiv.org/abs/{norm_id}",
+                }
+            else:
+                api_url = f"https://api.crossref.org/works/{urllib.parse.quote(norm_id, safe='')}"
+                req = urllib.request.Request(api_url, headers={"User-Agent": f"Ryle-Research/{__version__}"})
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    payload = json.loads(resp.read(262_144).decode("utf-8", errors="replace"))
+                msg = payload.get("message") if isinstance(payload, dict) else None
+                if not isinstance(msg, dict):
+                    raise ValueError(f"DOI '{norm_id}' not found in Crossref.")
+                t_list = msg.get("title") or []
+                p_title = str(t_list[0]).strip() if t_list else f"DOI:{norm_id}"
+                p_authors = [
+                    f"{a.get('given', '')} {a.get('family', '')}".strip()
+                    for a in (msg.get("author") or [])[:12]
+                    if isinstance(a, dict)
+                ]
+                issued = ((msg.get("issued") or {}).get("date-parts") or [[None]])[0]
+                p_year = str(issued[0]) if issued and issued[0] else ""
+                raw_abs = re.sub(r"<[^>]+>", " ", str(msg.get("abstract") or ""))
+                meta = {
+                    "title": p_title,
+                    "authors": [a for a in p_authors if a],
+                    "year": p_year,
+                    "abstract": " ".join(raw_abs.split()),
+                    "url": f"https://doi.org/{norm_id}",
+                }
+
+            p_title = str(meta.get("title") or norm_id).strip()[:200]
+            p_authors = [str(a) for a in (meta.get("authors") or []) if str(a).strip()]
+            p_year = str(meta.get("year") or "").strip()[:10]
+            p_abs = str(meta.get("abstract") or "").strip()
+            p_url = str(meta.get("url") or "").strip()
+            doc_body = (
+                f"# {p_title}\n"
+                f"Identifier: {kind}:{norm_id}\n"
+                f"URL: {p_url}\n"
+                f"Year: {p_year or 'unknown'}\n"
+                f"Authors: {', '.join(p_authors) if p_authors else 'unknown'}\n\n"
+                f"## Abstract\n{p_abs or 'No abstract returned by upstream metadata API.'}\n"
+            )
+            safe_doc_id = _validate_safe_id(f"paper-{kind}-{re.sub(r'[^a-zA-Z0-9_-]', '-', norm_id)[:40]}", "docId")
+            ing = self._ingest_research_text(realm, ws_id, topic_id, safe_doc_id, p_title, "papers", doc_body)
+            trace.append_trace(
+                {"host": "ryle-desktop", "event": "PostToolUse", "tool": "research.importPaper", "args": {"realm": realm, "workspaceId": ws_id, "topicId": topic_id, "kind": kind, "identifier": norm_id, "status": ing.get("status")}},
+                "allow" if ing.get("status") == "indexed" else "deny",
+                log_path=self._trace_file(realm),
+            )
+            return {
+                **ing,
+                "kind": kind,
+                "identifier": norm_id,
+                "title": p_title,
+                "authors": p_authors,
+                "year": p_year,
+                "url": p_url,
+                "preview": (p_abs or p_title)[:260],
+            }
 
         if method == "research.ingestFile":
             ws_id = _validate_safe_id(str(params.get("workspaceId") or "ws-acme"), "workspaceId")

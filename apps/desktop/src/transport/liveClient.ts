@@ -1088,11 +1088,42 @@ export class LiveRyleClient implements RyleTransport {
         installed?: boolean;
         publisherStatus?: string;
         enabled?: boolean;
+        wiredConnector?: { id: string; section: string; name: string; capability: string } | null;
         receiptPath?: string | null;
       }>('market.installPack', { packId, ...(manifestText ? { manifestText } : {}) });
     } catch {
       return this.fallback.installMarketPack(packId);
     }
+  }
+
+  async uninstallMarketPack(packId: string): Promise<{ ok: boolean; uninstalled: boolean }> {
+    if (!this._live) return { ok: true, uninstalled: true };
+    try {
+      return await this.rpc<{ ok: boolean; uninstalled: boolean }>('market.uninstallPack', { packId });
+    } catch {
+      return { ok: false, uninstalled: false };
+    }
+  }
+
+  async importResearchPaper(
+    workspaceId: string,
+    topicId: string,
+    identifier: string
+  ): Promise<{
+    status: string;
+    kind?: string;
+    identifier?: string;
+    title?: string;
+    authors?: string[];
+    year?: string;
+    url?: string;
+    preview?: string;
+    chunkCount?: number;
+    docRevision?: string;
+    reason?: string;
+  }> {
+    if (!this._live) return { status: 'offline', reason: 'Start ./ryle daemon to fetch ArXiv / DOI papers.' };
+    return this.rpc('research.importPaper', { workspaceId, topicId, identifier });
   }
 
   async ingestResearchDocument(params: {

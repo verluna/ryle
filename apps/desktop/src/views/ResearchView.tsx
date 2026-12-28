@@ -37,6 +37,8 @@ export const ResearchView: React.FC<ResearchViewProps> = ({
   const [newStratum, setNewStratum] = useState<ResearchDoc['stratum']>('your-docs');
   const [newTopicId, setNewTopicId] = useState(topics[0]?.id ?? 'top-1');
   const [uploadingFile, setUploadingFile] = useState(false);
+  const [paperIdent, setPaperIdent] = useState('');
+  const [importingPaper, setImportingPaper] = useState(false);
   const [compiledBanner, setCompiledBanner] = useState<string | null>(null);
   const [liveQueryRes, setLiveQueryRes] = useState<ResearchQueryResult | null>(null);
   const querySeqRef = useRef(0);
@@ -198,6 +200,43 @@ export const ResearchView: React.FC<ResearchViewProps> = ({
                     onChange={(ev) => void handleLocalFilePick(ev)}
                   />
                 </label>
+                {liveRyleClient.isLive && (
+                  <div style={{ display: 'flex', gap: 5 }}>
+                    <input
+                      className="input-field"
+                      style={{ flex: 1, minWidth: 0, height: 26, fontSize: 11, fontFamily: 'var(--font-mono)' }}
+                      placeholder="arXiv ID (2503.18813) or DOI"
+                      value={paperIdent}
+                      onChange={(e) => setPaperIdent(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="mini-btn"
+                      style={{ height: 26, padding: '0 8px' }}
+                      disabled={importingPaper || !paperIdent.trim()}
+                      onClick={async () => {
+                        setImportingPaper(true);
+                        try {
+                          const r = await liveRyleClient.importResearchPaper(workspaceId, newTopicId, paperIdent.trim());
+                          if (r.status === 'indexed') {
+                            setCompiledBanner(`Imported ${r.kind}:${r.identifier} ("${r.title}", ${r.chunkCount ?? 1} chunks · rev ${r.docRevision ?? 'ok'})`);
+                            onAddDoc(r.title || paperIdent.trim(), 'papers', newTopicId, r.preview || r.title);
+                            setPaperIdent('');
+                            setAddingDoc(false);
+                          } else {
+                            setCompiledBanner(`Import blocked (${r.status}): ${r.reason ?? 'quarantined or not found'}`);
+                          }
+                        } catch (err) {
+                          setCompiledBanner(err instanceof Error ? err.message : 'Paper import failed');
+                        } finally {
+                          setImportingPaper(false);
+                        }
+                      }}
+                    >
+                      {importingPaper ? '...' : 'Fetch'}
+                    </button>
+                  </div>
+                )}
                 {liveRyleClient.isLive && (
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 10.5, color: 'var(--ink-muted)' }}>
                     <span>Local OCR: Apple Vision ready</span>
