@@ -324,12 +324,68 @@ export interface RoutineItem {
   lastRunSummary: string;
 }
 
+export interface HarnessBoundTool {
+  serverName: string;
+  toolName: string;
+}
+
+export interface HarnessCircuitBreaker {
+  maxRetries: 0 | 1 | 2;
+  fallbackOnTimeout: boolean;
+  strictCrossFamily: boolean;
+  allowCloudFallback: boolean;
+}
+
 export interface SavedHarnessConfig {
   id: string;
   primaryId: string;
   backupId: string;
   executionMode: 'cli-sub' | 'api-key' | 'local';
+  name?: string;
+  category?: 'Build' | 'Research' | 'Speed' | 'Trust' | 'Write';
+  summary?: string;
+  baseId?: string;
+  triggers?: string[];
+  intentLabel?: string;
+  arbiterId?: string | null;
+  workspaceScope?: 'all' | string;
+  boundTools?: HarnessBoundTool[];
+  qualityCheckPreset?: string;
+  circuitBreaker?: HarnessCircuitBreaker;
 }
+
+export type ClassifierStatusCode =
+  | 'ready'
+  | 'uncalibrated'
+  | 'insufficient_data'
+  | 'unavailable'
+  | 'blocked'
+  | 'failed';
+
+export type ClassifierEngine = 'off' | 'embed-prototype' | 'qwen-single-token' | 'sidecar' | 'jev-cloud';
+export type ClassifierMode = 'shadow' | 'active';
+export type ClassifierFallbackReason =
+  | 'engine_off'
+  | 'forced_local'
+  | 'user_selected'
+  | 'busy'
+  | 'timeout'
+  | 'engine_unavailable'
+  | 'digest_mismatch'
+  | 'seal_invalid'
+  | 'uncalibrated'
+  | 'low_confidence'
+  | 'low_margin'
+  | 'tie';
+
+export type ModelReadiness =
+  | 'ready'
+  | 'not_installed'
+  | 'needs_sign_in'
+  | 'live_cli_disabled'
+  | 'blocked_by_spend_cap'
+  | 'offline'
+  | 'unknown';
 
 export interface LiveRefinementEntry {
   id: string;
@@ -412,6 +468,9 @@ export interface RealmSettings {
   autoIngestAttachments: boolean;
   ocrPreference: 'auto' | 'ollama' | 'apple-vision';
   voiceEngine: 'macos-dictation' | 'parakeet-mlx' | 'whisper-cpp';
+  classifierEngine?: ClassifierEngine;
+  classifierMode?: ClassifierMode;
+  classifierMinConfidence?: number;
 }
 
 export interface BootstrapPayload {

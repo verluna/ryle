@@ -139,6 +139,41 @@ export const EVAL_GLOSSARY: Record<string, TermEntry> = {
     plain: 'Receives calm, timestamped receipts only when scheduled routines complete or verify something concrete.',
     why: 'Replaces noisy agent notifications with auditable, zero-fluff outcomes.',
   },
+  harness: {
+    label: 'Harness',
+    plain: 'A reusable task bundle combining a primary model, a backup model, a built-in quality check, and an optional tool allowlist.',
+    why: 'Lets you route coding, research, and ops tasks with different cost and safety rules instead of one global model.',
+  },
+  escalation_cascade: {
+    label: 'Escalation Cascade',
+    plain: 'Starts on a fast or local Rung 1 model and only upgrades to Rung 2 when a verifier fails or a circuit breaker triggers.',
+    why: 'Distinguishes preselected frontier routes from true escalations after a local attempt runs.',
+  },
+  system1_classifier: {
+    label: 'System-1 Classifier',
+    plain: 'A fast local prototype or single-token classifier that predicts whether a local model will pass the task verifier.',
+    why: 'Runs in shadow mode first until enough paired eval cases exist to prove it beats deterministic rules.',
+  },
+  brier_ece: {
+    label: 'Brier & ECE Calibration',
+    plain: 'Brier measures probability accuracy (lower is better). ECE measures how closely stated confidence matches actual pass rate.',
+    why: 'Prevents an overconfident router from trusting 90% scores that only pass 60% of the time.',
+  },
+  pareto_frontier: {
+    label: 'Pareto Frontier',
+    plain: 'Models or harnesses that are not beaten on both measured cost and verified pass rate with 95% confidence intervals.',
+    why: 'Overlapping intervals mean no clear winner yet; unknown-cost models are listed separately instead of plotted at $0.00.',
+  },
+  circuit_breaker: {
+    label: 'Circuit Breaker',
+    plain: 'Controls retry caps, timeout fallback, cross-family checks, and explicit cloud fallback opt-in for a harness.',
+    why: 'Stops infinite retry loops and prevents silent cloud spend without your permission.',
+  },
+  connection_modes: {
+    label: 'CLI Sub vs API Key vs Local',
+    plain: 'CLI Sub uses signed-in local CLIs (claude, codex, agy), Local runs on Ollama at $0.00 token cost, and API Key is direct provider billing.',
+    why: 'Ryle marks API Key mode unavailable until direct API dispatch is wired, so readiness dots stay honest.',
+  },
 };
 
 export const SECTION_ORIENTATION: Record<EvalSectionId, { summary: string; nextHint: string }> = {

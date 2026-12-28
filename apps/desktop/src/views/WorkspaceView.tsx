@@ -261,6 +261,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
           serverName: act.serverName || '',
           toolName: act.toolName || '',
           arguments: act.arguments ?? {},
+          actionId: act.id,
         });
         setActionOverrides((prev) => ({
           ...prev,
@@ -283,6 +284,35 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
     } finally {
       setBusyActionId(null);
     }
+  };
+
+  const handleSaveTurnOutcome = async (turn: ChatTurn, turnIdx: number) => {
+    const passed = isPassingTurnStatus(turn.executionStatus);
+    await liveRyleClient.saveEvalCase({
+      workspaceId: activeWorkspace.id,
+      caseId: `turn-${turn.id}`,
+      promptSummary: turn.content.slice(0, 180),
+      escalated: Boolean(turn.handover),
+      baselinePassed: !turn.handover && passed,
+      candidatePassed: passed,
+    });
+    const userTurn =
+      (turn.requestId ? turns.find((t) => t.id === turn.requestId && t.role === 'user') : undefined) ??
+      [...turns.slice(0, turnIdx)].reverse().find((t) => t.role === 'user');
+    if (userTurn && userTurn.content.trim()) {
+      const safeCaseId = `pc-${userTurn.id.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 48)}`;
+      await liveRyleClient
+        .savePairedEvalCase({
+          workspaceId: activeWorkspace.id,
+          caseId: safeCaseId,
+          prompt: userTurn.content.trim().slice(0, 2000),
+          verifierType: 'not_contains',
+          verifierValue: 'Traceback (most recent call last)',
+          sourceTurnId: userTurn.id,
+        })
+        .catch(() => {});
+    }
+    setSavedEvalIds((prev) => ({ ...prev, [turn.id]: true }));
   };
 
   const handleRejectProposedAction = async (act: ProposedAction) => {
@@ -1296,18 +1326,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                             className="text-link-btn"
                             style={{ marginLeft: 'auto', opacity: turn.executionStatus === 'interrupted' || turn.executionStatus === 'pending' ? 0.45 : 1 }}
                             disabled={turn.executionStatus === 'interrupted' || turn.executionStatus === 'pending'}
-                            onClick={async () => {
-                              const passed = isPassingTurnStatus(turn.executionStatus);
-                              await liveRyleClient.saveEvalCase({
-                                workspaceId: activeWorkspace.id,
-                                caseId: `turn-${turn.id}`,
-                                promptSummary: turn.content.slice(0, 180),
-                                escalated: Boolean(turn.handover),
-                                baselinePassed: !turn.handover && passed,
-                                candidatePassed: passed,
-                              });
-                              setSavedEvalIds((prev) => ({ ...prev, [turn.id]: true }));
-                            }}
+                            onClick={() => void handleSaveTurnOutcome(turn, turnIdx)}
                           >
                             {savedEvalIds[turn.id] ? 'Saved outcome' : '+ Save Outcome'}
                           </button>
@@ -1345,18 +1364,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                                 type="button"
                                 className="text-link-btn"
                                 disabled={turn.executionStatus === 'interrupted' || turn.executionStatus === 'pending'}
-                                onClick={async () => {
-                                  const passed = isPassingTurnStatus(turn.executionStatus);
-                                  await liveRyleClient.saveEvalCase({
-                                    workspaceId: activeWorkspace.id,
-                                    caseId: `turn-${turn.id}`,
-                                    promptSummary: turn.content.slice(0, 180),
-                                    escalated: Boolean(turn.handover),
-                                    baselinePassed: !turn.handover && passed,
-                                    candidatePassed: passed,
-                                  });
-                                  setSavedEvalIds((prev) => ({ ...prev, [turn.id]: true }));
-                                }}
+                                onClick={() => void handleSaveTurnOutcome(turn, turnIdx)}
                               >
                                 {savedEvalIds[turn.id] ? 'Saved outcome' : '+ Save Outcome'}
                               </button>

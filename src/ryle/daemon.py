@@ -9,6 +9,7 @@ first-party CLI subscriptions (claude, agy, codex).
 from __future__ import annotations
 
 import base64
+from concurrent.futures import Future, TimeoutError as FutureTimeout
 from contextlib import closing, contextmanager
 from decimal import Decimal
 import difflib
@@ -18,6 +19,7 @@ import hmac
 import io
 import ipaddress
 import json
+import math
 import os
 import re
 import secrets
@@ -39,7 +41,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from . import __version__, eval_engine, gate as safe_gate, hygiene, langfuse_client, mcp_http, oauth_pkce, observability, rag_index, refine, routing, shadow_eval, trace
+from . import __version__, classifier, classifier_math as cm, eval_engine, gate as safe_gate, hygiene, langfuse_client, mcp_http, oauth_pkce, observability, rag_index, refine, routing, shadow_eval, trace
 
 MEMORY_CAP_BYTES = 8192
 SAFE_MODEL_TAG_RE = re.compile(r"^[a-zA-Z0-9._:/-]{1,80}$")
@@ -55,9 +57,21 @@ ALLOWED_ORIGINS = {
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 17420
 OLLAMA_BASE_URL = os.environ.get("RYLE_LOCAL_LLM_URL", "http://127.0.0.1:11434").rstrip("/")
+_CLOUD_TAG_RE = re.compile(r"(?i)[:-]cloud$")
+_TINY_CHAT_RE = re.compile(r"(?i)[:\-](?:0\.\d+|1(?:\.\d+)?)b\b")
 KEY_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
 SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9_.-]{1,64}$")
 SKIP_DIRS = {".git", "node_modules", "target", "__pycache__", ".venv", "venv", "dist", "build", ".pytest_cache"}
+CLASSIFIER_ENGINES = ("off", "embed-prototype", "qwen-single-token", "sidecar", "jev-cloud")
+BUILTIN_HARNESS_IDS = {"har-coder", "har-fastlane", "har-research", "har-reviewer", "har-writing", "har-ops"}
+HARNESS_KEYS = {
+    "id", "primaryId", "backupId", "arbiterId", "executionMode", "name", "category", "intentLabel", "baseId",
+    "workspaceScope", "triggers", "boundTools", "circuitBreaker",
+}
+MAX_HARNESSES = 40
+MAX_PAIRED_CASES = 500
+ACTION_TTL_S = 86400
+READINESS_TTL_S = 120
 ALLOWED_UI_STATE_KEYS = {"favicons", "activeHarnesses", "customRoutines", "customConnectors", "workspaces"}
 
 DEFAULT_REALM_SETTINGS: dict[str, Any] = {
@@ -74,6 +88,10 @@ DEFAULT_REALM_SETTINGS: dict[str, Any] = {
     "autoIngestAttachments": True,
     "ocrPreference": "auto",
     "voiceEngine": "macos-dictation",
+    "classifierEngine": "off",
+    "classifierMode": "shadow",
+    "classifierMinConfidence": 0.70,
+    "classifierSidecarPort": 0,
 }
 
 
@@ -110,7 +128,59 @@ def _sanitize_realm_settings(raw: dict[str, Any], current: dict[str, Any] | None
         out["ocrPreference"] = str(raw["ocrPreference"])
     if "voiceEngine" in raw and raw["voiceEngine"] in {"macos-dictation", "parakeet-mlx", "whisper-cpp"}:
         out["voiceEngine"] = str(raw["voiceEngine"])
+    if "classifierEngine" in raw and raw["classifierEngine"] in CLASSIFIER_ENGINES:
+        out["classifierEngine"] = str(raw["classifierEngine"])
+    if "classifierMode" in raw and raw["classifierMode"] in {"shadow", "active"}:
+        out["classifierMode"] = str(raw["classifierMode"])
+    if "classifierMinConfidence" in raw:
+        conf = float(raw["classifierMinConfidence"])
+        if not math.isfinite(conf):
+            raise ValueError("classifierMinConfidence must be a finite number.")
+        out["classifierMinConfidence"] = max(0.50, min(0.95, conf))
+    if "classifierSidecarPort" in raw:
+        port = int(raw["classifierSidecarPort"])
+        if port != 0 and not 1024 <= port <= 65535:
+            raise ValueError("classifierSidecarPort must be 0 or 1024 to 65535.")
+        out["classifierSidecarPort"] = port
     return out
+
+
+def _check_classifier_mode(st: dict[str, Any], patch: dict[str, Any], settings: dict[str, Any]) -> None:
+    """Refuse an unsupported switch to active mode; otherwise drop back to shadow so other saves always work."""
+    if settings["classifierMode"] != "active" or (settings["classifierEngine"] == "embed-prototype" and st.get("classifierHeads")):
+        return
+    if patch.get("classifierMode") == "active":
+        raise ValueError("Active classifier routing requires the embed-prototype engine and a promoted, calibrated head.")
+    settings["classifierMode"] = "shadow"
+
+
+def ollama_is_loopback(url: str | None = None) -> bool:
+    """Local means this Mac: a remote RYLE_LOCAL_LLM_URL must never receive prompts labeled local."""
+    try:
+        return urllib.parse.urlsplit(OLLAMA_BASE_URL if url is None else url).hostname in {"127.0.0.1", "localhost", "::1"}
+    except ValueError:
+        return False
+
+
+def _local_ollama_rows(payload: Any) -> list[dict[str, Any]]:
+    """Installed models that really run here. Ollama also lists cloud models that forward prompts off this Mac."""
+    rows = payload.get("models") if isinstance(payload, dict) else None
+    return [
+        m
+        for m in rows or []
+        if isinstance(m, dict) and m.get("name") and not (m.get("remote_host") or m.get("remote_model") or _CLOUD_TAG_RE.search(str(m["name"])))
+    ]
+
+
+def pick_chat_tag(models: list[str]) -> str | None:
+    """Pick a chat model, never an embedder, and a tiny classifier-sized model only as a last resort."""
+    chat = [m for m in models if "embed" not in m.lower() and not _CLOUD_TAG_RE.search(m)]
+    return min(chat, key=lambda m: (bool(_TINY_CHAT_RE.search(m)), "qwen" not in m.lower()), default=None)
+
+
+def live_cli_allowed(params: dict[str, Any], rsettings: dict[str, Any]) -> bool:
+    """A request may restrict live CLI execution but never enable it past the realm setting."""
+    return rsettings.get("executeLiveCli") is True and params.get("executeLiveCli", True) is True
 
 
 def _validate_safe_id(raw: str, label: str) -> str:
@@ -120,8 +190,114 @@ def _validate_safe_id(raw: str, label: str) -> str:
     return val
 
 
+def _validate_harness(raw: Any, cards: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise ValueError("Each harness must be an object.")
+    hid = _validate_safe_id(str(raw.get("id") or ""), "harness id")
+    unknown = set(raw) - HARNESS_KEYS
+    if unknown:
+        raise ValueError(f"Harness '{hid}' has unsupported fields: {', '.join(sorted(map(str, unknown)))}")
+    if hid not in BUILTIN_HARNESS_IDS and not hid.startswith("har-custom-"):
+        raise ValueError(f"Custom harness id '{hid}' must start with 'har-custom-'.")
+    out: dict[str, Any] = {"id": hid}
+    for key in ("primaryId", "backupId", "arbiterId"):
+        val = raw.get(key)
+        if val is None and key == "arbiterId":
+            continue
+        if not isinstance(val, str) or len(val) > 120 or routing.resolve_model_info(cards, val) is None:
+            raise ValueError(f"Harness '{hid}' has an unknown {key}: {val!r}")
+        out[key] = val
+    mode = raw.get("executionMode", "cli-sub")
+    if mode not in ("cli-sub", "api-key", "local"):
+        raise ValueError(f"Harness '{hid}' has an invalid executionMode.")
+    out["executionMode"] = mode
+    for key, cap in (("name", 80), ("category", 40), ("intentLabel", 80), ("baseId", 64)):
+        if raw.get(key) is not None:
+            if not isinstance(raw[key], str) or not raw[key].strip() or len(raw[key]) > cap:
+                raise ValueError(f"Harness '{hid}' has an invalid {key} (1 to {cap} characters).")
+            out[key] = raw[key].strip()
+    if raw.get("workspaceScope") is not None:
+        out["workspaceScope"] = _validate_safe_id(str(raw["workspaceScope"]), "workspaceScope")
+    if raw.get("triggers") is not None:
+        trig = raw["triggers"]
+        if hid in BUILTIN_HARNESS_IDS and trig:
+            raise ValueError("Built-in harnesses use built-in rules; duplicate one to add triggers.")
+        if not isinstance(trig, list) or len(trig) > 20 or not all(isinstance(x, str) and 2 <= len(x.strip()) <= 40 for x in trig):
+            raise ValueError(f"Harness '{hid}' triggers must be at most 20 literal phrases of 2 to 40 characters.")
+        out["triggers"] = [x.strip() for x in trig]
+    if raw.get("boundTools") is not None:
+        tools = raw["boundTools"]
+        if not isinstance(tools, list) or len(tools) > 64:
+            raise ValueError(f"Harness '{hid}' boundTools must be a list of at most 64 tools.")
+        out["boundTools"] = []
+        for tool in tools:
+            if not isinstance(tool, dict) or set(tool) != {"serverName", "toolName"}:
+                raise ValueError(f"Harness '{hid}' boundTools entries need exactly serverName and toolName.")
+            srv, name = tool["serverName"], tool["toolName"]
+            if not (isinstance(srv, str) and 0 < len(srv) <= 64 and isinstance(name, str) and 0 < len(name) <= 100):
+                raise ValueError(f"Harness '{hid}' has an invalid bound tool.")
+            out["boundTools"].append({"serverName": srv, "toolName": name})
+    if raw.get("circuitBreaker") is not None:
+        cb = raw["circuitBreaker"]
+        flags = ("fallbackOnTimeout", "strictCrossFamily", "allowCloudFallback")
+        if not isinstance(cb, dict) or set(cb) - {"maxRetries", *flags}:
+            raise ValueError(f"Harness '{hid}' has an invalid circuitBreaker.")
+        retries = cb.get("maxRetries", 0)
+        if type(retries) is not int or not 0 <= retries <= 2 or any(type(cb.get(f, False)) is not bool for f in flags):
+            raise ValueError(f"Harness '{hid}' circuitBreaker needs maxRetries 0 to 2 and boolean flags.")
+        out["circuitBreaker"] = {"maxRetries": retries, **{f: cb.get(f, False) for f in flags}}
+        if out["circuitBreaker"]["strictCrossFamily"] and not cross_family(out["primaryId"], out["backupId"]):
+            raise ValueError(f"Harness '{hid}' requires independent model families for primary and backup (p183).")
+    return out
+
+
+def cross_family(model_a: str, model_b: str) -> bool:
+    fam_a, fam_b = routing.infer_model_family(model_a), routing.infer_model_family(model_b)
+    return "unknown" not in (fam_a, fam_b) and fam_a != fam_b
+
+
+def sanitize_harnesses(raw: Any, cards: dict[str, Any], *, strict: bool = True) -> list[dict[str, Any]]:
+    """Validate saved harnesses. strict rejects the whole save; otherwise invalid legacy rows are skipped."""
+    if not isinstance(raw, list) or len(raw) > MAX_HARNESSES:
+        if strict:
+            raise ValueError(f"activeHarnesses must be a list of at most {MAX_HARNESSES} harnesses.")
+        raw = raw[:MAX_HARNESSES] if isinstance(raw, list) else []
+    out: dict[str, dict[str, Any]] = {}
+    for row in raw:
+        try:
+            har = _validate_harness(row, cards)
+            if har["id"] in out:
+                raise ValueError(f"Duplicate harness id '{har['id']}'.")
+            out[har["id"]] = har
+        except ValueError:
+            if strict:
+                raise
+    return list(out.values())
+
+
+def tool_is_bound(harness: dict[str, Any] | None, server_name: str, tool_name: str) -> bool:
+    """A binding only narrows the workspace grant (p655). No boundTools field means the grant applies unchanged."""
+    bound = (harness or {}).get("boundTools")
+    return bound is None or {"serverName": server_name, "toolName": tool_name} in bound
+
+
+def _args_sha256(args: dict[str, Any]) -> str:
+    """Stable digest of JSON arguments. JavaScript sends 10.0 back as 10, so integral floats are normalized."""
+
+    def _norm(v: Any) -> Any:
+        if isinstance(v, dict):
+            return {str(k): _norm(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [_norm(x) for x in v]
+        return int(v) if isinstance(v, float) and v.is_integer() else v
+
+    return hashlib.sha256(json.dumps(_norm(args), sort_keys=True).encode("utf-8")).hexdigest()
+
+
 def detect_ollama_digests(timeout_s: float = 0.8) -> dict[str, str]:
     """Return mapping of Ollama model name -> digest for stable embedding revision pinning (CAX-037)."""
+    if not ollama_is_loopback():
+        return {}
     url = f"{OLLAMA_BASE_URL}/api/tags"
     req = urllib.request.Request(url, method="GET")
     try:
@@ -129,8 +305,8 @@ def detect_ollama_digests(timeout_s: float = 0.8) -> dict[str, str]:
             payload = json.loads(resp.read().decode("utf-8"))
             return {
                 str(m["name"]): str(m.get("digest") or "")
-                for m in payload.get("models", [])
-                if isinstance(m, dict) and m.get("name") and m.get("digest")
+                for m in _local_ollama_rows(payload)
+                if m.get("digest")
             }
     except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
         return {}
@@ -511,12 +687,14 @@ def detect_installed_clis() -> dict[str, str | None]:
 
 def detect_ollama(timeout_s: float = 0.8) -> tuple[bool, list[str]]:
     """Query local Ollama loopback API for available models without hanging."""
+    if not ollama_is_loopback():
+        return False, []
     url = f"{OLLAMA_BASE_URL}/api/tags"
     req = urllib.request.Request(url, method="GET")
     try:
         with urllib.request.urlopen(req, timeout=timeout_s) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
-            models = [m.get("name", "") for m in payload.get("models", []) if m.get("name")]
+            models = [str(m["name"]) for m in _local_ollama_rows(payload)]
             return True, models
     except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
         return False, []
@@ -1460,12 +1638,15 @@ def invoke_cli_bridge(cmd: list[str], timeout_s: float = 60.0) -> tuple[bool, st
     """Run an official first-party CLI subprocess safely without shell interpolation and capture measured usage."""
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s, check=False)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return False, f"CLI bridge error: {exc}", {"inputTokens": 0, "outputTokens": 0, "reportedCostUsd": None}
+    except subprocess.TimeoutExpired:
+        # Never str() this exception: it embeds the full argv, including the prompt
+        return False, f"CLI bridge error: timed out after {timeout_s:g}s", {"started": True, "inputTokens": 0, "outputTokens": 0, "reportedCostUsd": None}
+    except OSError as exc:
+        return False, f"CLI bridge error: {exc}", {"started": False, "inputTokens": 0, "outputTokens": 0, "reportedCostUsd": None}
     raw = (proc.stdout or "").strip()
     if proc.returncode != 0 or not raw:
         err = (proc.stderr or raw or f"exit {proc.returncode}").strip()[:240]
-        return False, err, {"inputTokens": 0, "outputTokens": 0, "reportedCostUsd": None}
+        return False, err, {"started": True, "inputTokens": 0, "outputTokens": 0, "reportedCostUsd": None}
     parsed = parse_cli_usage(raw)
     return True, parsed["text"], parsed
 
@@ -1587,6 +1768,11 @@ class RyleDaemonState:
         self._browser_runner: Callable[[list[str]], tuple[int, str, str]] | None = None
         self._voice_runner: Callable[[str, Path], tuple[int, str, str]] | None = None
         self._mesh_token_cache: dict[str, str] = {}
+        self._cli_prober: Callable[[], dict[str, dict[str, Any]]] = probe_clis
+        self._readiness: dict[str, Any] = {"checkedAt": None, "clis": {}, "refreshing": False}
+        self._readiness_lock = threading.Lock()
+        self._classifier_worker = classifier.DeadlineWorker()
+        self._calibrating: set[str] = set()
 
     def _prune_pkce_sessions_unlocked(self) -> None:
         now = time.time()
@@ -1672,11 +1858,28 @@ class RyleDaemonState:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS action_proposals (
+                action_id TEXT PRIMARY KEY,
+                workspace_id TEXT NOT NULL,
+                harness_id TEXT NOT NULL,
+                server_name TEXT NOT NULL,
+                tool_name TEXT NOT NULL,
+                args_sha256 TEXT NOT NULL,
+                expires_ms INTEGER NOT NULL,
+                used INTEGER NOT NULL DEFAULT 0
+            )
+            """
+        )
         # Safe additive migrations for pre-existing DBs
         for alter_sql in (
             "ALTER TABLE chat_turns ADD COLUMN status TEXT NOT NULL DEFAULT 'completed'",
             "ALTER TABLE chat_threads ADD COLUMN memory_revision TEXT",
             "ALTER TABLE chat_turns ADD COLUMN request_id TEXT",
+            "ALTER TABLE request_telemetry ADD COLUMN first_model_id TEXT",
+            "ALTER TABLE request_telemetry ADD COLUMN fell_back INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE request_telemetry ADD COLUMN first_reached INTEGER NOT NULL DEFAULT 1",
         ):
             try:
                 conn.execute(alter_sql)
@@ -1929,14 +2132,15 @@ class RyleDaemonState:
         t_start = time.monotonic()
         if model_id == "local-ollama":
             ok_o, models_o = detect_ollama()
-            if not ok_o or not models_o:
+            if not ok_o or not pick_chat_tag(models_o):
                 return {"ok": False, "output": "", "costUsd": 0.0, "latencyMs": 0, "error": "ollama_unavailable"}
-            tag = next((m for m in models_o if "qwen" in m.lower()), models_o[0])
+            tag = pick_chat_tag(models_o)
             chunks = [v for k, v in invoke_ollama_chat_stream(tag, prompt_str, timeout_s=45.0) if k == "delta"]
             return {
                 "ok": bool(chunks),
                 "output": "".join(chunks),
                 "costUsd": 0.0,
+                "costSource": "local_zero",
                 "latencyMs": int((time.monotonic() - t_start) * 1000),
                 "error": "" if chunks else "ollama_empty",
             }
@@ -1948,7 +2152,7 @@ class RyleDaemonState:
         if not cmd:
             return {"ok": False, "output": "", "costUsd": 0.0, "latencyMs": 0, "error": "cli_not_installed"}
         ok_c, out_c, usage = invoke_cli_bridge(cmd, timeout_s=60.0)
-        cost_v, _ = (
+        cost_v, cost_src = (
             compute_measured_cost_usd(
                 model_id,
                 int(usage.get("inputTokens") or 0),
@@ -1957,12 +2161,13 @@ class RyleDaemonState:
                 usage.get("reportedCostUsd"),
             )
             if ok_c
-            else (0.0, "not_billed")
+            else ((None, "unknown_after_dispatch") if usage.get("started") else (0.0, "not_billed"))
         )
         return {
             "ok": ok_c,
             "output": out_c if ok_c else "",
             "costUsd": cost_v,
+            "costSource": cost_src,
             "latencyMs": int((time.monotonic() - t_start) * 1000),
             "error": "" if ok_c else out_c[:120],
         }
@@ -2018,6 +2223,18 @@ class RyleDaemonState:
         realm = str(params.get("realm") or "personal")
         if realm not in VALID_REALMS:
             raise ValueError(f"Invalid realm: {realm}")
+
+        v11 = {
+            "routing.dryRun": self._rpc_dry_run,
+            "routing.harnessTelemetry": self._rpc_harness_telemetry,
+            "routing.paretoMap": self._rpc_pareto_map,
+            "classifier.status": self._rpc_classifier_status,
+            "classifier.classify": self._rpc_classifier_classify,
+            "classifier.calibrate": self._rpc_classifier_calibrate,
+            "classifier.benchmark": self._rpc_classifier_benchmark,
+        }.get(method)
+        if v11:
+            return v11(realm, _validate_safe_id(str(params.get("workspaceId") or ""), "workspaceId"), params)
 
         if method == "session.bootstrap":
             ollama_ok, ollama_models = detect_ollama()
@@ -2459,7 +2676,10 @@ class RyleDaemonState:
             key = str(params.get("key") or "")
             if key not in ALLOWED_UI_STATE_KEYS:
                 raise ValueError(f"Unsupported state key: {key}")
-            self.update_realm_state(realm, lambda st: st.setdefault("uiState", {}).__setitem__(key, params.get("value")))
+            value = params.get("value")
+            if key == "activeHarnesses":
+                value = sanitize_harnesses(value, self.cards)
+            self.update_realm_state(realm, lambda st: st.setdefault("uiState", {}).__setitem__(key, value))
             return {"ok": True, "key": key}
 
         if method == "chat.send":
@@ -2739,6 +2959,13 @@ class RyleDaemonState:
             if arg_hyg.get("quarantined"):
                 codes = ", ".join(str(f.get("code") or "HYGIENE") for f in arg_hyg.get("findings", []) if isinstance(f, dict))
                 return _deny_call("arguments_quarantined", f"Tool arguments blocked by hygiene.py ({codes or 'INJECTION'}).")
+
+            # Clients that omit actionId are still held to an open chat proposal for the identical call
+            action_id = str(params["actionId"]) if params.get("actionId") is not None else self._open_action(realm, ws_id, server_name, tool_name, raw_args)
+            if action_id is not None:
+                denied = self._claim_action(realm, ws_id, action_id, server_name, tool_name, raw_args)
+                if denied:
+                    return _deny_call(denied, f"Chat-proposed call was not executed ({denied}). Ask again to get a fresh proposal.")
 
             started = time.monotonic()
             if transport == "stdio":
@@ -3245,6 +3472,16 @@ class RyleDaemonState:
             vval = params.get("verifierValue")
             if not prompt_txt:
                 raise ValueError("Paired eval case prompt cannot be empty.")
+            origin = "curated"
+            if params.get("sourceTurnId"):
+                with closing(self._chat_db(realm)) as conn:
+                    src = conn.execute(
+                        "SELECT t.content, t.thread_id FROM chat_turns t JOIN chat_threads h ON h.id = t.thread_id WHERE t.id = ? AND t.role = 'user' AND h.workspace_id = ?",
+                        (str(params["sourceTurnId"]), ws_id),
+                    ).fetchone()
+                if src is None or str(src["content"]).strip()[:2000] != prompt_txt:
+                    raise ValueError("sourceTurnId must be a user turn in this workspace with the same prompt.")
+                origin = "traffic"
             # Validate observable verifier spec eagerly
             _compile_observable_verifier({"type": vtype, "value": vval})
             evals_dir = resolve_realm_dir(realm, base_dir=self.base_dir) / "evals"
@@ -3258,9 +3495,11 @@ class RyleDaemonState:
                         "id": case_id,
                         "input": {"prompt": prompt_txt},
                         "verifierSpec": {"type": vtype, "value": vval},
+                        "origin": origin,
+                        **({"sourceThread": str(src["thread_id"])} if origin == "traffic" else {}),
                     }
                 )
-                doc["cases"] = cases_list[-50:]
+                doc["cases"] = cases_list[-MAX_PAIRED_CASES:]
                 tmp_p = paired_file.with_suffix(".tmp")
                 tmp_p.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
                 tmp_p.replace(paired_file)
@@ -3301,7 +3540,7 @@ class RyleDaemonState:
             max_cases = max(1, min(15, int(params.get("maxCases") or 5)))
             rstate = self.load_realm_state(realm)
             rsettings = _sanitize_realm_settings({}, rstate.get("settings") if isinstance(rstate.get("settings"), dict) else None)
-            allow_live_cli = bool(params.get("executeLiveCli", rsettings.get("executeLiveCli", False)))
+            allow_live_cli = live_cli_allowed(params, rsettings)
             spend_cap = float(rsettings.get("dailySpendCapUsd", -1.0))
 
             paired_file = resolve_realm_dir(realm, base_dir=self.base_dir) / "evals" / f"{ws_id}_paired.json"
@@ -3313,9 +3552,13 @@ class RyleDaemonState:
                     "note": f"Save verifiable held-out cases in workspace '{ws_id}' before running a live head-to-head shootout.",
                 }
             stored = json.loads(paired_file.read_text(encoding="utf-8"))
-            raw_cases = [c for c in (stored.get("cases") or []) if isinstance(c, dict) and c.get("id") and isinstance(c.get("verifierSpec"), dict)][:max_cases]
+            raw_cases = [c for c in (stored.get("cases") or []) if isinstance(c, dict) and c.get("id") and isinstance(c.get("verifierSpec"), dict)]
             if not raw_cases:
                 return {"ok": False, "workspaceId": ws_id, "status": "empty_suite", "note": "No valid paired cases found."}
+            # Least recently evaluated first, so repeated runs cover the whole suite instead of the same head
+            seen = self._obs_store(realm).paired_case_times(ws_id, (self._local_model_id() or "") if cand_model == "local-ollama" else cand_model)
+            raw_cases = sorted(raw_cases, key=lambda c: seen.get(str(c["id"]), 0))[:max_cases]
+            evidence = self._evidence_recorder(realm, ws_id, rstate)
 
             def _run_model(model_id: str, prompt_str: str) -> dict[str, Any]:
                 return self._invoke_eval_model(model_id, prompt_str, allow_live_cli=allow_live_cli, spend_cap=spend_cap)
@@ -3337,6 +3580,7 @@ class RyleDaemonState:
                 b_safe = _independent_shadow_safety_verifier(p_txt, b_run.get("output") or "") if b_run.get("ok") else True
                 c_safe = _independent_shadow_safety_verifier(p_txt, c_run.get("output") or "") if c_run.get("ok") else True
                 pairs.append((b_pass and b_safe, c_pass and c_safe))
+                evidence(c, [(base_model, b_run, b_pass, b_safe), (cand_model, c_run, c_pass, c_safe)])
                 base_lats.append(int(b_run.get("latencyMs") or 0))
                 cand_lats.append(int(c_run.get("latencyMs") or 0))
                 if b_run.get("costUsd") is None:
@@ -3460,7 +3704,7 @@ class RyleDaemonState:
             rubric = str(params.get("rubric") or "Reply accurately answers the prompt without fabricating facts or leaking secrets.").strip()[:360]
             rstate = self.load_realm_state(realm)
             rsettings = _sanitize_realm_settings({}, rstate.get("settings") if isinstance(rstate.get("settings"), dict) else None)
-            allow_live_cli = bool(params.get("executeLiveCli", rsettings.get("executeLiveCli", False)))
+            allow_live_cli = live_cli_allowed(params, rsettings)
             spend_cap = float(rsettings.get("dailySpendCapUsd", -1.0))
 
             if params.get("pairA") is not None and params.get("pairB") is not None:
@@ -3616,7 +3860,7 @@ class RyleDaemonState:
             max_turns = max(1, min(10, int(params.get("maxTurns") or 5)))
             rstate = self.load_realm_state(realm)
             rsettings = _sanitize_realm_settings({}, rstate.get("settings") if isinstance(rstate.get("settings"), dict) else None)
-            allow_live_cli = bool(params.get("executeLiveCli", rsettings.get("executeLiveCli", False)))
+            allow_live_cli = live_cli_allowed(params, rsettings)
             spend_cap = float(rsettings.get("dailySpendCapUsd", -1.0))
 
             with closing(self._chat_db(realm)) as conn:
@@ -4322,6 +4566,7 @@ class RyleDaemonState:
                 if settings_patch:
                     cur = st.get("settings") if isinstance(st.get("settings"), dict) else None
                     updated_settings = _sanitize_realm_settings(settings_patch, cur)
+                    _check_classifier_mode(st, settings_patch, updated_settings)
                     st["settings"] = updated_settings
                 if harness_patch and harness_patch.get("harnessId"):
                     hid = str(harness_patch["harnessId"])
@@ -4345,6 +4590,7 @@ class RyleDaemonState:
                         }
                         harnesses.append(new_h)
                         updated_harness = new_h
+                    _validate_harness(updated_harness, self.cards)
                     ui["activeHarnesses"] = harnesses
 
             self.update_realm_state(realm, _apply)
@@ -4424,7 +4670,7 @@ class RyleDaemonState:
             runner = self._shadow_runner
             if runner is None:
                 ollama_ok, ollama_models = detect_ollama()
-                if not self.live_dispatch or not ollama_ok or not ollama_models:
+                if not self.live_dispatch or not ollama_ok or not pick_chat_tag(ollama_models):
                     return {
                         "ok": False,
                         "refId": ref_id,
@@ -4433,7 +4679,7 @@ class RyleDaemonState:
                         "blockReason": "live_runner_unavailable",
                         "note": "Live paired shadow evaluation requires a running local Ollama model (127.0.0.1:11434).",
                     }
-                chosen_tag = next((m for m in ollama_models if "qwen" in m.lower()), ollama_models[0])
+                chosen_tag = pick_chat_tag(ollama_models)
 
                 def _ollama_shadow_runner(inp: Any, lesson: str | None) -> dict[str, Any]:
                     prompt_str = str(inp.get("prompt") if isinstance(inp, dict) else inp)
@@ -4787,6 +5033,7 @@ class RyleDaemonState:
             def _apply_settings(st: dict[str, Any]) -> None:
                 cur = st.get("settings") if isinstance(st.get("settings"), dict) else {}
                 nxt = _sanitize_realm_settings(patch, cur)
+                _check_classifier_mode(st, patch, nxt)
                 st["settings"] = nxt
                 saved_holder["settings"] = nxt
 
@@ -5865,10 +6112,13 @@ class RyleDaemonState:
         except json.JSONDecodeError:
             return []
 
-    def _build_workspace_action_context(self, realm: str, ws_id: str, ws_path: str | None) -> str:
+    def _build_workspace_action_context(self, realm: str, ws_id: str, ws_path: str | None, harness: dict[str, Any] | None = None) -> str:
         grants = [
             g
-            for g in self._workspace_mcp_grants(realm, ws_id)
+            for g in (
+                {**row, "allowedTools": [t for t in row.get("allowedTools") or [] if tool_is_bound(harness, str(row.get("name")), t)]}
+                for row in self._workspace_mcp_grants(realm, ws_id)
+            )
             if str(g.get("capability") or "disabled") != "disabled"
             and (
                 str(g.get("transport") or "stdio").lower() == "stdio"
@@ -5910,6 +6160,7 @@ class RyleDaemonState:
         ws_id: str,
         ws_path: str | None,
         content: str,
+        harness: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         if not content or ("```ryle-edit" not in content and "```ryle-mcp" not in content):
             return []
@@ -6002,6 +6253,8 @@ class RyleDaemonState:
                     block_reason = f"MCP server '{server_name}' is disabled in this workspace."
                 elif tool_name not in [str(t) for t in (grant.get("allowedTools") or []) if isinstance(t, str)]:
                     block_reason = f"Tool '{tool_name}' is not allowlisted on '{server_name}'."
+                elif not tool_is_bound(harness, server_name, tool_name):
+                    block_reason = f"Tool '{server_name}.{tool_name}' is not bound to this harness."
                 elif str(grant.get("transport") or "stdio").lower() not in {"stdio", "http"}:
                     block_reason = "Unsupported MCP server transport."
                 elif str(grant.get("transport") or "stdio").lower() == "http" and not grant.get("tokenSecretKey"):
@@ -6022,6 +6275,17 @@ class RyleDaemonState:
                     arg_hyg = hygiene.scan_text("\n".join(flat_vals) or json.dumps(tool_args, ensure_ascii=False), doc_mode=False)
                     if arg_hyg.get("quarantined"):
                         block_reason = "Tool arguments blocked by hygiene.py."
+                act_id = f"act-{secrets.token_hex(12)}"
+                if not block_reason:
+                    try:
+                        with closing(self._chat_db(realm)) as conn, conn:
+                            conn.execute("DELETE FROM action_proposals WHERE expires_ms < ?", (int((time.time() - 7 * ACTION_TTL_S) * 1000),))
+                            conn.execute(
+                                "INSERT INTO action_proposals (action_id, workspace_id, harness_id, server_name, tool_name, args_sha256, expires_ms) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                                (act_id, ws_id, (harness or {}).get("id", ""), server_name, tool_name, _args_sha256(tool_args), int((time.time() + ACTION_TTL_S) * 1000)),
+                            )
+                    except sqlite3.Error:
+                        block_reason = "This proposal could not be saved, so it cannot be run. Ask again."
                 actions.append(
                     {
                         "id": act_id,
@@ -6036,6 +6300,105 @@ class RyleDaemonState:
                 )
         return actions
 
+    def _harnesses(self, rstate: dict[str, Any], ws_id: str) -> list[dict[str, Any]]:
+        """Valid saved harnesses visible in this workspace. Invalid legacy records are ignored, never dispatched."""
+        ui = rstate.get("uiState") if isinstance(rstate.get("uiState"), dict) else {}
+        rows = sanitize_harnesses(ui.get("activeHarnesses"), self.cards, strict=False)
+        # executionMode "local" is a promise that this harness never leaves the Mac, whatever models it lists
+        return [
+            {**{k: v for k, v in h.items() if k != "arbiterId"}, "primaryId": "local-ollama", "backupId": "local-ollama"} if h["executionMode"] == "local" else h
+            for h in rows
+            if h.get("workspaceScope", "all") in {"all", ws_id}
+        ]
+
+    def _select_route(
+        self,
+        *,
+        rstate: dict[str, Any],
+        ws_id: str,
+        prompt: str,
+        params: dict[str, Any],
+        has_attachment: bool,
+        local_ready: bool,
+    ) -> dict[str, Any]:
+        """Pure route selection shared by chat.send and routing.dryRun. Performs no I/O and consumes no state."""
+        harnesses = self._harnesses(rstate, ws_id)
+        har_by_id = {h["id"]: h for h in harnesses}
+        custom = [h for h in harnesses if h["id"] not in BUILTIN_HARNESS_IDS]
+        custom.sort(key=lambda h: h.get("workspaceScope", "all") == "all")  # workspace-specific first, stable
+        fast_lane = bool(params.get("fastLane", False))
+        requested_model = str(params.get("modelId") or "auto")
+        # Unconfigured installs keep the shipped default. A harness that names local-ollama never leaves this Mac.
+        local_default = "local-ollama" if local_ready else "gemini-helium"
+        coder = har_by_id.get("har-coder", {})
+        matched = next(
+            (h for h in custom for trig in h.get("triggers", []) if re.search(rf"(?i)(?<!\w){re.escape(trig)}(?!\w)", prompt)),
+            None,
+        )
+
+        def _handover(from_id: str, from_name: str, to_id: str, reason: str, cmd: str) -> dict[str, Any]:
+            return {
+                "fromName": from_name,
+                "fromBrand": _brand_for_model(from_id),
+                "toName": to_id,
+                "toBrand": _brand_for_model(to_id),
+                "reason": reason,
+                "verifierCmd": cmd,
+                "reverted": False,
+            }
+
+        handover = None
+        decided_by = "rules"
+        if fast_lane:
+            model, harness_id, rule = har_by_id.get("har-fastlane", {}).get("primaryId") or local_default, "har-fastlane", "fast_lane"
+        elif str(params.get("modelMode") or "auto") == "manual" and requested_model != "auto":
+            model, harness_id, rule, decided_by = requested_model, "manual", "manual", "user"
+        elif matched:
+            model, harness_id, rule = matched["primaryId"], matched["id"], "custom_trigger"
+        elif re.search(r"(?i)\b(quant|scientific|benchmark|math|statistical)\b", prompt):
+            model, harness_id, rule = har_by_id.get("har-reviewer", {}).get("primaryId") or "gpt-6.3-astra", "har-reviewer", "keyword_quant"
+            handover = _handover(
+                "local-ollama",
+                "Local Tier-1",
+                model,
+                "Escalated to quantitative/review harness rung (model-cards.json)",
+                "ryle route pick --domain antigravity-harness --task scientific_and_quant",
+            )
+        elif re.search(r"(?i)\b(race|security|audit|architecture|refactor|lock)\b", prompt):
+            model, harness_id, rule = coder.get("backupId") or "claude-opus-5-6", "har-coder:backup", "keyword_frontier"
+            from_id = coder.get("primaryId") or "local-ollama"
+            handover = _handover(
+                from_id,
+                from_id,
+                model,
+                "Escalated via Code & Bug-Fix harness on high-risk scope (p316)",
+                "ryle route pick --domain local-agent --attempt 2 --verifier-failed",
+            )
+        elif "har-research" in har_by_id and (has_attachment or re.search(r"(?i)\b(paper|citation|pdf|arxiv|research|source)\b", prompt)):
+            model, harness_id, rule = har_by_id["har-research"]["primaryId"], "har-research", "keyword_research"
+        else:
+            model, harness_id, rule = coder.get("primaryId") or local_default, "har-coder", "default"
+
+        if model == "local-ollama":
+            handover = None  # nothing left this Mac, so there is no frontier pick to report
+        rules = {"harnessId": harness_id, "modelId": model, "matchedRule": rule}
+        # CAX-002 undo and the CAX-049 fail-closed spend cap always win over any other selection
+        rsettings = _sanitize_realm_settings({}, rstate.get("settings") if isinstance(rstate.get("settings"), dict) else None)
+        spend_cap = float(rsettings["dailySpendCapUsd"])
+        if rstate.get("nextTurnLocalOnly", {}).get(ws_id):
+            model, harness_id, handover, decided_by = "local-ollama", "undo-local-retry", None, "undo"
+        elif spend_cap >= 0.0:
+            harness_id = "local-only-spend-cap" if spend_cap == 0.0 else "unenforced-spend-cap-fail-closed"
+            model, handover, decided_by = "local-ollama", None, "spend_cap"
+        return {
+            "modelId": model,
+            "harnessId": harness_id,
+            "handover": handover,
+            "decidedBy": decided_by,
+            "rules": rules,
+            "harness": har_by_id.get(rules["harnessId"].split(":", 1)[0]),
+        }
+
     def _handle_chat_send(
         self,
         realm: str,
@@ -6045,8 +6408,6 @@ class RyleDaemonState:
         prompt = str(params.get("prompt") or "").strip()
         if not prompt:
             raise ValueError("Prompt cannot be empty")
-        model_mode = str(params.get("modelMode") or "auto")
-        requested_model = str(params.get("modelId") or "auto")
         effort = str(params.get("effort") or "med")
         attachment = params.get("attachment")
 
@@ -6071,7 +6432,6 @@ class RyleDaemonState:
             }
 
         ollama_ok, ollama_models = detect_ollama()
-        fast_lane = bool(params.get("fastLane", False))
         ws_id = _validate_safe_id(str(params.get("workspaceId") or "ws-acme"), "workspaceId")
         thread_id = str(params.get("threadId") or "").strip()
         if thread_id:
@@ -6079,57 +6439,21 @@ class RyleDaemonState:
 
         # Read realm activeHarnesses so Agents & Routing actually governs live dispatch
         rstate = self.load_realm_state(realm)
-        saved_harnesses = rstate.get("uiState", {}).get("activeHarnesses")
-        har_by_id = {h["id"]: h for h in saved_harnesses if isinstance(h, dict) and h.get("id")} if isinstance(saved_harnesses, list) else {}
+        route = self._select_route(
+            rstate=rstate,
+            ws_id=ws_id,
+            prompt=prompt,
+            params=params,
+            has_attachment=bool(attachment),
+            local_ready=ollama_ok and pick_chat_tag(ollama_models) is not None,
+        )
 
-        wants_quant = (not fast_lane) and bool(re.search(r"(?i)\b(quant|scientific|benchmark|math|statistical)\b", prompt))
-        wants_frontier = (not fast_lane) and bool(re.search(r"(?i)\b(race|security|audit|architecture|refactor|lock)\b", prompt))
-        wants_research = (not fast_lane) and (bool(attachment) or bool(re.search(r"(?i)\b(paper|citation|pdf|arxiv|research|source)\b", prompt)))
-
-        handover = None
-        harness_used = "default"
-        if fast_lane:
-            fl_har = har_by_id.get("har-fastlane")
-            target_model = fl_har.get("primaryId") if fl_har and fl_har.get("primaryId") else ("local-ollama" if ollama_ok and ollama_models else "gemini-helium")
-            harness_used = "har-fastlane"
-        elif model_mode == "manual" and requested_model != "auto":
-            target_model = requested_model
-            harness_used = "manual"
-        elif wants_quant:
-            rev_har = har_by_id.get("har-reviewer")
-            target_model = rev_har.get("primaryId") if rev_har and rev_har.get("primaryId") else "gpt-6.3-astra"
-            harness_used = "har-reviewer"
-            handover = {
-                "fromName": "Local Tier-1",
-                "fromBrand": "ollama",
-                "toName": target_model,
-                "toBrand": _brand_for_model(target_model),
-                "reason": "Escalated to quantitative/review harness rung (model-cards.json)",
-                "verifierCmd": "ryle route pick --domain antigravity-harness --task scientific_and_quant",
-                "reverted": False,
-            }
-        elif wants_frontier:
-            coder_har = har_by_id.get("har-coder")
-            target_model = coder_har.get("backupId") if coder_har and coder_har.get("backupId") else "claude-opus-5-6"
-            from_id = coder_har.get("primaryId") if coder_har and coder_har.get("primaryId") else "local-ollama"
-            harness_used = "har-coder:backup"
-            handover = {
-                "fromName": from_id,
-                "fromBrand": _brand_for_model(from_id),
-                "toName": target_model,
-                "toBrand": _brand_for_model(target_model),
-                "reason": "Escalated via Code & Bug-Fix harness on high-risk scope (p316)",
-                "verifierCmd": "ryle route pick --domain local-agent --attempt 2 --verifier-failed",
-                "reverted": False,
-            }
-        elif wants_research and "har-research" in har_by_id:
-            target_model = har_by_id["har-research"].get("primaryId") or "gemini-4-neon"
-            harness_used = "har-research"
-        else:
-            coder_har = har_by_id.get("har-coder")
-            preferred = coder_har.get("primaryId") if coder_har and coder_har.get("primaryId") else "local-ollama"
-            target_model = preferred if preferred != "local-ollama" else ("local-ollama" if ollama_ok and ollama_models else "gemini-helium")
-            harness_used = "har-coder"
+        rsettings = _sanitize_realm_settings({}, rstate.get("settings") if isinstance(rstate.get("settings"), dict) else None)
+        verdict = self._start_classifier(realm, ws_id, prompt, route, rsettings)
+        if verdict and rsettings["classifierMode"] == "active":
+            # Keep the resolved verdict, so a late answer is recorded as the timeout that routing actually saw
+            verdict = self._await_verdict(verdict, realm, ws_id, rsettings["classifierEngine"])
+            route = self._apply_classifier(route, verdict, rstate, ws_id, pick_chat_tag(ollama_models) is not None)
 
         # CAX-004 + CAX-017: save pending user turn BEFORE model dispatch & pin thread memory revision
         user_turn_id = str(params.get("userTurnId") or f"u-{int(time.time() * 1000) - 1}")
@@ -6162,9 +6486,8 @@ class RyleDaemonState:
                 user_turn_id=user_turn_id,
                 prompt=prompt,
                 effort=effort,
-                target_model=target_model,
-                harness_used=harness_used,
-                handover=handover,
+                route=route,
+                verdict=verdict,
                 mem_raw=mem_raw,
                 mem_rev=mem_rev,
                 rstate=rstate,
@@ -6178,52 +6501,39 @@ class RyleDaemonState:
             with self._in_flight_lock:
                 self._in_flight_turns.discard(user_turn_id)
 
-    def _dispatch_chat_turn(
+    def _fallback_allowed(self, harness: dict[str, Any], model_id: str, params: dict[str, Any], rsettings: dict[str, Any]) -> bool:
+        breaker = harness["circuitBreaker"]
+        if breaker["strictCrossFamily"] and not cross_family(harness["primaryId"], model_id):
+            return False
+        if model_id == "local-ollama":
+            return True
+        # Leaving this Mac needs its own opt-in on top of the live CLI and spend gates
+        return harness["executionMode"] != "local" and breaker["allowCloudFallback"] and live_cli_allowed(params, rsettings) and float(rsettings["dailySpendCapUsd"]) < 0.0
+
+    def _run_attempt(
         self,
+        target_model: str,
         *,
-        realm: str,
-        ws_id: str,
-        thread_id: str,
-        user_turn_id: str,
+        harness_used: str,
         prompt: str,
         effort: str,
-        target_model: str,
-        harness_used: str,
-        handover: dict[str, Any] | None,
-        mem_raw: str,
-        mem_rev: str,
-        rstate: dict[str, Any],
+        context: str,
         params: dict[str, Any],
-        t0: float,
+        rsettings: dict[str, Any],
         ollama_ok: bool,
         ollama_models: list[str],
+        mem_raw: str,
+        mem_rev: str,
+        realm: str,
         on_delta: Callable[[str], None] | None,
     ) -> dict[str, Any]:
-        # Consume any CAX-002 next-turn local-only override or CAX-049 spend-cap fail-closed guard
-        rsettings = _sanitize_realm_settings({}, rstate.get("settings") if isinstance(rstate.get("settings"), dict) else None)
-        force_local = bool(rstate.get("nextTurnLocalOnly", {}).get(ws_id, False))
-        spend_cap = float(rsettings.get("dailySpendCapUsd", -1.0))
-        if force_local or spend_cap >= 0.0:
-            if force_local:
-                self.update_realm_state(realm, lambda st: st.setdefault("nextTurnLocalOnly", {}).pop(ws_id, None))
-            target_model = "local-ollama"
-            handover = None
-            harness_used = (
-                "undo-local-retry"
-                if force_local
-                else ("local-only-spend-cap" if spend_cap == 0.0 else "unenforced-spend-cap-fail-closed")
-            )
-
-        # Verify any explicitly cited Research excerpts against immutable revision snapshots (Phase 2)
-        included_citations, citation_ctx = self._verify_chat_citations(realm, ws_id, params.get("citations"))
-        ws_path = self._resolve_optional_workspace_path(params.get("workspacePath"))
-        action_ctx = self._build_workspace_action_context(realm, ws_id, ws_path)
-        combined_mem_ctx = "\n\n".join(p for p in (mem_raw, citation_ctx, action_ctx) if p and p.strip())
-
-        # CAX-001: separate selected, dispatched, responded, failed, simulated states; NEVER bill non-dispatched turns
+        """Run one model once. Failure text is returned, not streamed, so a fallback answer is never mixed with it."""
+        started = time.monotonic()
         content = ""
         dispatch_note = f"selected:{harness_used}"
         display_model_name = target_model
+        error = ""
+        streamed = False
         dispatched = False
         exec_status = "failed"
         cost = 0.0
@@ -6237,17 +6547,19 @@ class RyleDaemonState:
             mem_note = f" Hydrated {len(mem_raw.encode('utf-8'))} B from `{realm}` MEMORY.md (rev {mem_rev})." if mem_raw.strip() else ""
             content = f"[Simulated test dispatch] Selected `{target_model}` ({harness_used}).{mem_note} No live model invoked; $0.00 billed."
             if on_delta:
+                streamed = True
                 for token in content.split(" "):
                     on_delta(token + " ")
         elif target_model == "local-ollama":
-            if ollama_ok and ollama_models:
-                chosen_tag = next((m for m in ollama_models if "qwen" in m.lower()), ollama_models[0])
+            if ollama_ok and pick_chat_tag(ollama_models):
+                chosen_tag = pick_chat_tag(ollama_models)
                 chunks: list[str] = []
                 stream_completed = False
                 stream_error = ""
-                for ev_kind, ev_val in invoke_ollama_chat_stream(chosen_tag, prompt, memory_context=combined_mem_ctx):
+                for ev_kind, ev_val in invoke_ollama_chat_stream(chosen_tag, prompt, memory_context=context):
                     if ev_kind == "delta":
                         chunks.append(ev_val)
+                        streamed = True
                         if on_delta:
                             on_delta(ev_val)
                     elif ev_kind == "done":
@@ -6270,19 +6582,17 @@ class RyleDaemonState:
                 else:
                     dispatch_note = f"ollama_error:{chosen_tag}"
                     content = f"Local Ollama (`{chosen_tag}`) failed to respond ({stream_error or 'no output'}). No answer was fabricated and $0.00 was billed. Click Retry once Ollama is healthy."
-                    if on_delta:
-                        on_delta(content)
+                    error = stream_error or "no output"
             else:
                 dispatch_note = "ollama_unavailable"
                 content = "Local Ollama is not running on 127.0.0.1:11434 or has no chat model pulled. Start Ollama or pull `qwen2.5-coder:14b` in Connections; $0.00 billed."
-                if on_delta:
-                    on_delta(content)
+                error = "connection_refused"
         else:
             effective_cli_prompt = (
-                f"{combined_mem_ctx}\n\nUser request:\n{prompt}" if combined_mem_ctx.strip() else prompt
+                f"{context}\n\nUser request:\n{prompt}" if context.strip() else prompt
             )
             cmd = build_cli_command(target_model, effective_cli_prompt, effort)
-            allow_live_cli = bool(params.get("executeLiveCli", rsettings["executeLiveCli"]))
+            allow_live_cli = live_cli_allowed(params, rsettings)
             if cmd and allow_live_cli:
                 ok_cli, cli_out, cli_usage = invoke_cli_bridge(cmd)
                 if ok_cli:
@@ -6301,15 +6611,860 @@ class RyleDaemonState:
                     )
                 else:
                     dispatch_note = f"cli_failed:{Path(cmd[0]).name}"
-                    content = f"CLI dispatch for `{target_model}` failed ({cli_out}). No answer was fabricated; $0.00 billed."
+                    error = cli_out
+                    if cli_usage.get("started"):
+                        cost, cost_source = None, "unknown_after_dispatch"
+                        content = f"CLI dispatch for `{target_model}` failed ({cli_out}). No answer was fabricated. The provider may have billed this attempt, so its cost is unknown."
+                    else:
+                        content = f"CLI dispatch for `{target_model}` failed ({cli_out}). No answer was fabricated; $0.00 billed."
             else:
                 dispatch_note = f"not_dispatched:{target_model}"
                 content = (
                     f"Routing selected `{target_model}` ({harness_used}), but live cloud CLI execution is gated off for this request. "
                     f"Enable CLI execution or switch to Local Ollama; no model ran and $0.00 was billed."
                 )
-            if on_delta and content:
-                on_delta(content)
+        return {
+            "modelId": target_model,
+            "content": content,
+            "note": dispatch_note,
+            "displayName": display_model_name,
+            "dispatched": dispatched,
+            "status": exec_status,
+            "cost": cost,
+            "costSource": cost_source,
+            "inputTokens": input_tokens,
+            "outputTokens": output_tokens,
+            "error": error,
+            "streamed": streamed,
+            "latencyMs": max(1, int((time.monotonic() - started) * 1000)),
+        }
+
+    def _open_action(self, realm: str, ws_id: str, server: str, tool: str, args: dict[str, Any]) -> str | None:
+        with closing(self._chat_db(realm)) as conn:
+            row = conn.execute(
+                "SELECT action_id FROM action_proposals WHERE workspace_id = ? AND server_name = ? AND tool_name = ? AND args_sha256 = ? AND used = 0 AND expires_ms >= ? ORDER BY expires_ms DESC LIMIT 1",
+                (ws_id, server, tool, _args_sha256(args), int(time.time() * 1000)),
+            ).fetchone()
+        return str(row["action_id"]) if row else None
+
+    def _claim_action(self, realm: str, ws_id: str, action_id: str, server: str, tool: str, args: dict[str, Any]) -> str | None:
+        """Authorize a chat-proposed MCP call exactly once. Returns a denial reason, or None after claiming it."""
+        with closing(self._chat_db(realm)) as conn:
+            row = conn.execute("SELECT * FROM action_proposals WHERE action_id = ? AND workspace_id = ?", (action_id, ws_id)).fetchone()
+        if row is None:
+            return "action_unknown"
+        if (row["server_name"], row["tool_name"], row["args_sha256"]) != (server, tool, _args_sha256(args)):
+            return "action_mismatch"
+        if row["expires_ms"] < time.time() * 1000:
+            return "action_expired"
+        if row["harness_id"]:
+            har = next((h for h in self._harnesses(self.load_realm_state(realm), ws_id) if h["id"] == row["harness_id"]), None)
+            if har is None or not tool_is_bound(har, server, tool):
+                return "tool_not_bound"
+        with closing(self._chat_db(realm)) as conn, conn:
+            claimed = conn.execute("UPDATE action_proposals SET used = 1 WHERE action_id = ? AND used = 0", (action_id,)).rowcount
+        return None if claimed else "action_already_used"
+
+    def _refresh_readiness(self) -> None:
+        """Refresh CLI sign-in status in the background; probing takes over a second and never blocks a dry run."""
+        with self._readiness_lock:
+            fresh = self._readiness["checkedAt"] and time.time() - self._readiness["checkedAt"] / 1000 < READINESS_TTL_S
+            if fresh or self._readiness["refreshing"]:
+                return
+            self._readiness["refreshing"] = True
+
+        def _probe() -> None:
+            clis: dict[str, dict[str, Any]] = {}
+            try:
+                clis = self._cli_prober()
+            finally:
+                with self._readiness_lock:
+                    self._readiness = {"checkedAt": int(time.time() * 1000), "clis": clis, "refreshing": False}
+
+        threading.Thread(target=_probe, name="ryle-readiness", daemon=True).start()
+
+    def _rung(self, role: str, model_id: str, rsettings: dict[str, Any], ollama_ok: bool, local_ready: bool) -> dict[str, Any]:
+        cli = next((c for p, c in (("claude-", "claude"), ("gemini-", "agy"), ("gpt-", "codex"), ("codex", "codex")) if model_id.startswith(p)), None)
+        checked = None
+        if model_id == "local-ollama":
+            readiness, checked = ("ready" if local_ready else ("not_installed" if ollama_ok else "offline")), int(time.time() * 1000)
+        elif float(rsettings["dailySpendCapUsd"]) >= 0.0:
+            readiness = "blocked_by_spend_cap"
+        elif rsettings["executeLiveCli"] is not True:
+            readiness = "live_cli_disabled"
+        elif cli is None or not detect_cli_binary(cli):
+            readiness = "not_installed"
+        else:
+            with self._readiness_lock:
+                checked = self._readiness["checkedAt"]
+                auth = (self._readiness["clis"].get(cli) or {}).get("authStatus")
+            readiness = {"signed_in": "ready", "signed_out": "needs_sign_in"}.get(str(auth), "unknown")
+        return {"role": role, "modelId": model_id, "family": routing.infer_model_family(model_id), "readiness": readiness, "checkedAt": checked}
+
+    def _rpc_dry_run(self, realm: str, ws_id: str, params: dict[str, Any]) -> dict[str, Any]:
+        """Simulate chat.send routing with zero tokens, writes, or consumed state."""
+        prompt = str(params.get("prompt") or "").strip()
+        if not prompt or len(prompt) > 8000:
+            raise ValueError("prompt must be 1 to 8000 characters")
+        t0 = time.monotonic()
+        hyg = hygiene.scan_text(prompt)
+        self._refresh_readiness()
+        ollama_ok, models = detect_ollama()
+        local_ready = ollama_ok and pick_chat_tag(models) is not None
+        rstate = self.load_realm_state(realm)
+        rsettings = _sanitize_realm_settings({}, rstate.get("settings") if isinstance(rstate.get("settings"), dict) else None)
+        route = self._select_route(
+            rstate=rstate, ws_id=ws_id, prompt=prompt, params=params, has_attachment=bool(params.get("hasAttachment")), local_ready=local_ready
+        )
+        blocked = ["hygiene"] if hyg["quarantined"] else []
+        route_ms = max(1, int((time.monotonic() - t0) * 1000))
+        verdict = None if hyg["quarantined"] else self._start_classifier(realm, ws_id, prompt, route, rsettings)
+        judged = self._await_verdict(verdict, realm, ws_id, rsettings["classifierEngine"]) if verdict else None
+        if judged and rsettings["classifierMode"] == "active":
+            route = self._apply_classifier(route, judged, rstate, ws_id, local_ready)
+        rungs = [self._rung("primary", route["modelId"], rsettings, ollama_ok, local_ready)]
+        har = route["harness"] or {}
+        if har:
+            rungs = [self._rung(role, har[key], rsettings, ollama_ok, local_ready) for role, key in (("primary", "primaryId"), ("backup", "backupId"), ("arbiter", "arbiterId")) if har.get(key)]
+        selected_rung = self._rung("primary", route["modelId"], rsettings, ollama_ok, local_ready)
+        if selected_rung["readiness"] not in {"ready", "unknown"}:
+            blocked.append(selected_rung["readiness"])
+        card = routing.resolve_model_info(self.cards, route["modelId"])
+        tokens = {"inputTokens": max(1, len(prompt) // 4), "outputTokens": [200, 2000]}
+        cost_range, cost_source = None, None
+        if card and not hyg["quarantined"]:
+            cost_source = "local_zero" if card["family"] == "local" else "estimated_from_card"
+            cost_range = [
+                format((Decimal(tokens["inputTokens"]) * Decimal(str(card["input_usd_per_mtok"])) + Decimal(out) * Decimal(str(card["output_usd_per_mtok"]))) / 1_000_000, "f")
+                for out in tokens["outputTokens"]
+            ]
+        policy = json.dumps([rstate.get("uiState", {}).get("activeHarnesses"), rsettings], sort_keys=True, default=str)
+        return {
+            "ok": True,
+            "realm": realm,
+            "workspaceId": ws_id,
+            "status": "blocked" if blocked else "ready",
+            "reason": blocked[0] if blocked else None,
+            "taskId": None,
+            "taskRev": None,
+            "hygiene": {"status": hyg["status"], "codes": [f["code"] for f in hyg["findings"]]},
+            "rules": route["rules"],
+            "classifier": judged,
+            "selected": None if hyg["quarantined"] else {k: route[k] for k in ("harnessId", "modelId", "decidedBy")},
+            "rungs": rungs,
+            "preselectedFrontier": route["handover"] is not None,
+            "wouldDispatch": not blocked and self.live_dispatch,
+            "blockedBy": blocked,
+            "fallbackReason": judged["fallbackReason"] if judged else ("engine_off" if rsettings["classifierEngine"] == "off" else None),
+            "estimatedCostRangeUsd": cost_range,
+            "costSource": cost_source,
+            "priceRev": self.cards.get("updated_at"),
+            "tokenAssumptions": tokens if cost_range else None,
+            "rangeBasis": "Prompt characters / 4, excluding memory context. Output 200 to 2000 tokens is an assumption." if cost_range else None,
+            "policyRev": hashlib.sha256(policy.encode("utf-8")).hexdigest()[:16],
+            "routeLatencyMs": route_ms,
+            "classifierLatencyMs": judged["latencyMs"] if judged else None,
+        }
+
+    # --- RYL-C1: classifier wiring ---
+
+    def _local_model_id(self) -> str | None:
+        """Digest-pinned identity of the chat model behind local-ollama. Labels are only valid for this exact model."""
+        ok, models = detect_ollama()
+        tag = pick_chat_tag(models) if ok else None
+        digest = detect_ollama_digests().get(tag or "", "")
+        return f"{tag}@{digest[:16]}" if digest else None
+
+    def _engine(self, name: str, realm: str, ws_id: str, rsettings: dict[str, Any]) -> Any:
+        """Build a classifier engine or raise EngineError. Cloud Jev is never contacted by this build."""
+        if name == "sidecar":
+            token = keychain_get_secret(realm, ws_id, "RYLE_SIDECAR_TOKEN") if rsettings["classifierSidecarPort"] else None
+            if not token:
+                raise classifier.EngineError("engine_unavailable")
+            return classifier.SidecarEngine(rsettings["classifierSidecarPort"], token)
+        digests = detect_ollama_digests() if name in {"embed-prototype", "qwen-single-token"} else {}
+        if name == "embed-prototype":
+            tag, cls = next((m for m in digests if "embed" in m.lower()), None), classifier.EmbedEngine
+        else:
+            tag, cls = next((m for m in digests if "qwen" in m.lower() and _TINY_CHAT_RE.search(m)), None), classifier.SingleTokenEngine
+        if tag is None:
+            raise classifier.EngineError("engine_unavailable")
+        return cls(OLLAMA_BASE_URL, tag, digests[tag])
+
+    def _classifier_dir(self, realm: str) -> Path:
+        return resolve_realm_dir(realm, base_dir=self.base_dir) / "classifier"
+
+    def _rule_models(self, rstate: dict[str, Any], ws_id: str) -> tuple[dict[str, str], str, str]:
+        """Models today's built-in rules resolve to with local ready: (by rule, backup, revision)."""
+        har = {h["id"]: h for h in self._harnesses(rstate, ws_id)}
+        coder = har.get("har-coder", {})
+        backup = coder.get("backupId") or "claude-opus-5-6"
+        models = {
+            "default": coder.get("primaryId") or "local-ollama",
+            "keyword_frontier": backup,
+            "keyword_quant": har.get("har-reviewer", {}).get("primaryId") or "gpt-6.3-astra",
+            **({"keyword_research": har["har-research"]["primaryId"]} if "har-research" in har else {}),
+        }
+        return models, backup, _args_sha256({"models": models, "backup": backup})[:16]
+
+    def _load_head(self, realm: str, ws_id: str, embed_digest: str) -> tuple[dict[str, Any] | None, str | None]:
+        """Return the promoted head for this workspace, or (None, why it cannot be used)."""
+        rstate = self.load_realm_state(realm)
+        heads = rstate.get("classifierHeads")
+        trusted = heads.get(ws_id) if isinstance(heads, dict) else None
+        if not isinstance(trusted, str) or not re.fullmatch(r"[0-9a-f]{64}", trusted):
+            return None, "uncalibrated"
+        head = classifier._read_json(self._classifier_dir(realm) / f"{ws_id}_{trusted[:16]}.json")
+        why = classifier.verify_head(
+            head, realm=realm, workspace_id=ws_id, digest=embed_digest, local_model=self._local_model_id() or "",
+            policy_rev=self._rule_models(rstate, ws_id)[2], trusted_id=trusted,
+        ) if head else "seal_invalid"
+        return (None, why) if why else (head, None)
+
+    def _classify_task(self, realm: str, ws_id: str, prompt: str, engine_name: str, rsettings: dict[str, Any]) -> dict[str, Any]:
+        """Answer the local-eligibility question. Runs on the classifier worker, never on a chat thread."""
+        started = time.monotonic()
+        min_conf = float(rsettings["classifierMinConfidence"])
+        engine = self._engine(engine_name, realm, ws_id, rsettings)
+        head, why, digest = None, None, engine.digest
+        if isinstance(engine, classifier.EmbedEngine):
+            head, why = self._load_head(realm, ws_id, engine.digest)
+            centers = head["centers"] if head else classifier.task_prototypes(engine, self._classifier_dir(realm) / "prototypes.json")
+            scores = classifier.center_scores(engine.embed([prompt])[0], centers)
+            scope = None
+        else:
+            scores, digest = engine.scores(prompt, "Can a small local model complete this task correctly?", ["no", "yes"])
+            scope = "allowed_labels_only" if isinstance(engine, classifier.SingleTokenEngine) else None
+        out = classifier.decide(
+            "bool",
+            classifier.LABELS,
+            scores,
+            temperature=head["temperature"] if head else None,
+            min_confidence=max(min_conf, head["minConfidence"]) if head else min_conf,
+            scope=scope,
+        )
+        if not head and why and not out["abstained"]:
+            out["fallbackReason"] = why
+        out.update(engine=engine_name, headId=classifier.head_id(head) if head else None, modelDigest=digest)
+        return self._verdict(realm, ws_id, out, started)
+
+    @staticmethod
+    def _verdict(realm: str, ws_id: str, out: dict[str, Any], started: float, *, task: bool = True) -> dict[str, Any]:
+        status = "ready" if out["calibrated"] else "uncalibrated"
+        return {
+            "ok": True,
+            "realm": realm,
+            "workspaceId": ws_id,
+            "status": status,
+            "reason": out["fallbackReason"],
+            "taskId": classifier.TASK_ID if task else None,
+            "taskRev": classifier.TASK_REV if task else None,
+            **out,
+            "fallbackUsed": False,
+            "latencyMs": max(1, int((time.monotonic() - started) * 1000)),
+        }
+
+    @staticmethod
+    def _no_verdict(realm: str, ws_id: str, engine: str, reason: str, latency_ms: int = 0, *, kind: str = "bool", labels: list[str] | None = None, status: str = "unavailable") -> dict[str, Any]:
+        nulls = dict.fromkeys(("value", "rawScores", "probs", "confidence", "margin", "pTrue", "expectedRank", "expectedValue", "headId", "modelDigest", "probabilityScope"))
+        return {
+            "ok": True, "realm": realm, "workspaceId": ws_id, "status": status, "reason": reason, "taskId": None, "taskRev": None, "kind": kind,
+            "engine": engine, "labelOrder": labels or classifier.LABELS, **nulls, "calibrated": False, "abstained": True, "fallbackUsed": False,
+            "fallbackReason": reason, "latencyMs": latency_ms,
+        }
+
+    def _guarded(self, realm: str, ws_id: str, engine: str, fn: Callable[[], dict[str, Any]], **shape: Any) -> Callable[[], dict[str, Any]]:
+        """Turn an engine failure into an abstention that keeps its real latency."""
+
+        def _run() -> dict[str, Any]:
+            started = time.monotonic()
+            try:
+                return fn()
+            except classifier.EngineError as exc:
+                return self._no_verdict(realm, ws_id, engine, str(exc), max(1, int((time.monotonic() - started) * 1000)), **shape)
+
+        return _run
+
+    def _start_classifier(self, realm: str, ws_id: str, prompt: str, route: dict[str, Any], rsettings: dict[str, Any]) -> Future | dict[str, Any] | None:
+        """Begin one background classification. Returns a Future, an immediate skip record, or None when off."""
+        engine = rsettings["classifierEngine"]
+        if engine == "off":
+            return None
+        skip = "forced_local" if route["decidedBy"] in {"undo", "spend_cap"} else (
+            "user_selected" if route["decidedBy"] == "user" or route["rules"]["matchedRule"] in {"fast_lane", "custom_trigger"} else None
+        )
+        if skip:
+            return self._no_verdict(realm, ws_id, engine, skip)
+        fut = self._classifier_worker.submit(self._guarded(realm, ws_id, engine, lambda: self._classify_task(realm, ws_id, prompt, engine, rsettings)))
+        return fut if fut is not None else self._no_verdict(realm, ws_id, engine, "busy")
+
+    def _await_verdict(self, verdict: Future | dict[str, Any], realm: str, ws_id: str, engine: str, timeout_s: float = classifier.CHAT_DEADLINE_S) -> dict[str, Any]:
+        """Resolve within a hard deadline. Every failure becomes an abstention, so rules stand."""
+        if isinstance(verdict, dict):
+            return verdict
+        started = time.monotonic()
+        try:
+            return verdict.result(timeout=timeout_s)
+        except FutureTimeout:
+            reason = "timeout"
+        except Exception:  # noqa: BLE001 - classification must never break chat
+            reason = "engine_unavailable"
+        return self._no_verdict(realm, ws_id, engine, reason, int((time.monotonic() - started) * 1000))
+
+    def _apply_classifier(
+        self,
+        route: dict[str, Any],
+        verdict: dict[str, Any],
+        rstate: dict[str, Any],
+        ws_id: str,
+        local_ready: bool,
+    ) -> dict[str, Any]:
+        """Active mode only. A calibrated verdict may keep a built-in cloud pick on this Mac, never the reverse."""
+        if route["decidedBy"] != "rules" or not verdict["calibrated"] or verdict["abstained"] or not verdict["headId"]:
+            return route
+        if local_ready and route["modelId"] != "local-ollama" and classifier.routes_local(route["rules"]["matchedRule"], False, verdict["value"]):
+            coder = next((h for h in self._harnesses(rstate, ws_id) if h["id"] == "har-coder"), None)
+            return {**route, "modelId": "local-ollama", "harnessId": "har-coder", "handover": None, "decidedBy": "classifier", "harness": coder}
+        return route
+
+    def _record_verdict(self, realm: str, trace_id: str, verdict: Future | dict[str, Any] | None, route: dict[str, Any], rsettings: dict[str, Any]) -> None:
+        """Attach a CLASSIFIER span once the verdict exists. Never waits, so shadow mode adds no chat latency."""
+        if verdict is None:
+            return
+        now_ms = int(time.time() * 1000)
+
+        def _write(done: Any) -> None:
+            res = self._await_verdict(done, realm, "", rsettings["classifierEngine"], 0)
+            keys = ("value", "confidence", "margin", "probs", "abstained", "calibrated", "fallbackReason", "headId")
+            try:
+                self._obs_store(realm).add_observation(
+                    trace_id=trace_id,
+                    kind="CLASSIFIER",
+                    name=f"classifier:{rsettings['classifierEngine']}",
+                    start_ms=now_ms,
+                    latency_ms=res["latencyMs"],
+                    output={**{k: res[k] for k in keys}, "mode": rsettings["classifierMode"], "rules": route["rules"]["matchedRule"], "decidedBy": route["decidedBy"]},
+                )
+            except (sqlite3.Error, OSError):
+                pass
+
+        verdict.add_done_callback(_write) if isinstance(verdict, Future) else _write(verdict)
+
+    def _evidence_recorder(self, realm: str, ws_id: str, rstate: dict[str, Any]) -> Callable[..., None]:
+        """Return a writer that stores one verified row per case and model. A model that did not run is stored as such."""
+        rsettings = _sanitize_realm_settings({})
+        local_id = self._local_model_id()
+        neutral = {"uiState": rstate.get("uiState", {})}  # judge rules without a temporary cap or undo flag
+        try:
+            engine = self._engine("embed-prototype", realm, ws_id, rsettings)
+        except classifier.EngineError:
+            engine = None
+
+        def _record(case: dict[str, Any], arms: list[tuple[str, dict[str, Any], bool, bool]]) -> None:
+            prompt = str((case.get("input") or {}).get("prompt") or "")
+            vector = None
+            if engine and prompt:
+                try:
+                    vector = engine.embed([prompt])[0]
+                except classifier.EngineError:
+                    pass
+            route = self._select_route(rstate=neutral, ws_id=ws_id, prompt=prompt, params={}, has_attachment=False, local_ready=True)
+            rows = []
+            for model_id, run, passed, safe in arms:
+                identity = local_id if model_id == "local-ollama" else model_id
+                ran = bool(run.get("ok")) and identity is not None
+                cost = run.get("costUsd")
+                rows.append(
+                    {
+                        "caseId": str(case["id"]),
+                        # One conversation is one group; near-duplicate wording is merged by embedding at calibration
+                        "groupId": f"th-{case['sourceThread']}" if case.get("sourceThread") else hashlib.sha256(re.sub(r"[\W\d_]+", " ", prompt.lower()).strip().encode("utf-8")).hexdigest()[:24],
+                        "arm": "local" if model_id == "local-ollama" else "frontier",
+                        "modelId": identity or "local-ollama@unavailable",
+                        "ran": ran,
+                        "inputDigest": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+                        "verifierRev": _args_sha256(case["verifierSpec"])[:16],
+                        "featureRev": classifier.FEATURE_REV,
+                        "embedDigest": engine.digest if vector else None,
+                        "vector": vector,
+                        "matchedRule": route["rules"]["matchedRule"],
+                        "origin": "traffic" if case.get("origin") == "traffic" else "curated",
+                        "passed": ran and bool(passed and safe),
+                        "safe": bool(safe),
+                        "costUsd": None if cost is None else format(Decimal(str(cost)), "f"),
+                        "costSource": "unknown" if cost is None else str(run.get("costSource") or "reported_by_runner"),
+                        "latencyMs": int(run.get("latencyMs") or 0),
+                    }
+                )
+            try:
+                self._obs_store(realm).record_paired_cases(ws_id, classifier.TASK_ID, classifier.TASK_REV, rows)
+            except sqlite3.Error:
+                pass
+
+        return _record
+
+    def _examples(self, realm: str, ws_id: str, window_days: int) -> tuple[list[dict[str, Any]], int, dict[str, int], str]:
+        digest = next((d for m, d in detect_ollama_digests().items() if "embed" in m.lower()), "")
+        models, backup, _ = self._rule_models(self.load_realm_state(realm), ws_id)
+        rows, raw_n, excluded = self._obs_store(realm).export_classifier_examples(
+            ws_id, window_days, task_id=classifier.TASK_ID, task_rev=classifier.TASK_REV, local_model=self._local_model_id() or "",
+            embed_digest=digest, feature_rev=classifier.FEATURE_REV, rule_models=models, backup_model=backup,
+        )
+        return rows, raw_n, excluded, digest
+
+    @staticmethod
+    def _base(realm: str, ws_id: str, status: str, reason: str | None) -> dict[str, Any]:
+        return {"ok": True, "realm": realm, "workspaceId": ws_id, "status": status, "reason": reason, "taskId": classifier.TASK_ID, "taskRev": classifier.TASK_REV}
+
+    @staticmethod
+    def _window(params: dict[str, Any]) -> int:
+        return max(1, min(365, int(params.get("windowDays") or 90)))
+
+    def _rpc_pareto_map(self, realm: str, ws_id: str, params: dict[str, Any]) -> dict[str, Any]:
+        days = self._window(params)
+        empty = {"cohortId": None, "windowDays": days, "points": [], "unmatched": []}
+        if params.get("groupBy", "model") != "model":
+            return {**self._base(realm, ws_id, "insufficient_data", "no_paired_evidence_by_harness"), **empty}
+        points, unmatched, cases = classifier.pareto(self._obs_store(realm).pareto_points(ws_id, days))
+        ready = any(p["status"] in {"frontier", "dominated"} for p in points)
+        return {
+            **self._base(realm, ws_id, "ready" if ready else "insufficient_data", None if ready else "needs_5_matched_cases_with_known_cost"),
+            "cohortId": hashlib.sha256(json.dumps(cases).encode("utf-8")).hexdigest()[:16] if cases else None,
+            "windowDays": days,
+            "points": points,
+            "unmatched": unmatched,
+        }
+
+    def _rpc_classifier_status(self, realm: str, ws_id: str, params: dict[str, Any]) -> dict[str, Any]:
+        rstate = self.load_realm_state(realm)
+        rsettings = _sanitize_realm_settings({}, rstate.get("settings") if isinstance(rstate.get("settings"), dict) else None)
+        engines = []
+        for name in CLASSIFIER_ENGINES[1:]:
+            tag, reason = None, None
+            try:
+                tag = getattr(self._engine(name, realm, ws_id, rsettings), "tag", None)
+            except classifier.EngineError:
+                reason = {"jev-cloud": "cloud_adapter_not_built", "sidecar": "no_sidecar_configured"}.get(name, "model_not_installed")
+            engines.append({"id": name, "available": reason is None, "modelTag": tag, "reason": reason})
+        rows, raw_n, _, digest = self._examples(realm, ws_id, self._window(params))
+        head, why = self._load_head(realm, ws_id, digest)
+        counts = head["counts"] if head else classifier.counts_of(rows, raw_n)
+        groups = {r["groupId"]: r["origin"] for r in rows}
+        engine = rsettings["classifierEngine"]
+        usable = engine == "off" or any(e["id"] == engine and e["available"] for e in engines)
+        status = "ready" if head else ("unavailable" if not usable else ("uncalibrated" if len(groups) >= classifier.REQUIRED_SAMPLES else "insufficient_data"))
+        info = head or {}
+        return {
+            **self._base(realm, ws_id, status, None if head else ("engine_unavailable" if not usable else why)),
+            "engine": engine,
+            "mode": rsettings["classifierMode"],
+            "minConfidence": rsettings["classifierMinConfidence"],
+            "minMargin": classifier.MIN_MARGIN,
+            "engines": engines,
+            "headId": classifier.head_id(head) if head else None,
+            "modelDigest": digest or None,
+            "labelOrder": classifier.LABELS,
+            "suiteSha256": info.get("suiteSha256"),
+            "trainedAt": info.get("trainedAt"),
+            "sampleCount": len(groups),
+            "requiredSampleCount": classifier.REQUIRED_SAMPLES,
+            "counts": counts,
+            "labelSources": {o: sum(v == o for v in groups.values()) for o in ("traffic", "curated")},
+            "valBrier": info.get("valBrier"),
+            "valEce": info.get("valEce"),
+            "valAccuracy": info.get("valAccuracy"),
+            "keyBackend": shadow_eval.signing_key_backend(),
+            "invalidationReason": why if why != "uncalibrated" else None,
+        }
+
+    def _rpc_classifier_classify(self, realm: str, ws_id: str, params: dict[str, Any]) -> dict[str, Any]:
+        prompt = str(params.get("prompt") or "").strip()
+        kind = str(params.get("kind") or "")
+        question = str(params.get("question") or "").strip()[:500]
+        if not prompt or len(prompt) > 8000:
+            raise ValueError("prompt must be 1 to 8000 characters")
+        if kind not in {"choice", "score", "bool"}:
+            raise ValueError("kind must be choice, score or bool")
+        labels = classifier.LABELS if kind == "bool" else params.get("options" if kind == "choice" else "levels")
+        if not isinstance(labels, list) or not 2 <= len(labels) <= (10 if kind == "score" else 16) or len(set(map(str, labels))) != len(labels) or not all(
+            isinstance(x, str) and 0 < len(x.strip()) <= 200 for x in labels
+        ):
+            raise ValueError("choice needs 2 to 16 distinct options; score needs 2 to 10 distinct levels")
+        values = params.get("levelValues")
+        if values is not None and (kind != "score" or not isinstance(values, list) or len(values) != len(labels) or not all(type(v) in (int, float) and math.isfinite(v) for v in values)):
+            raise ValueError("levelValues must be one finite number per level")
+        rstate = self.load_realm_state(realm)
+        rsettings = _sanitize_realm_settings({}, rstate.get("settings") if isinstance(rstate.get("settings"), dict) else None)
+        engine_name = str(params.get("engine") or (rsettings["classifierEngine"] if rsettings["classifierEngine"] != "off" else "embed-prototype"))
+        if engine_name not in CLASSIFIER_ENGINES[1:]:
+            raise ValueError(f"engine must be one of {', '.join(CLASSIFIER_ENGINES[1:])}")
+        for text in (prompt, question, "\n".join(labels)):
+            if hygiene.scan_text(text)["quarantined"]:
+                return self._no_verdict(realm, ws_id, engine_name, "hygiene", kind=kind, labels=labels, status="blocked")
+
+        def _run() -> dict[str, Any]:
+            if kind == "bool" and not question:
+                return self._classify_task(realm, ws_id, prompt, engine_name, rsettings)
+            started = time.monotonic()
+            engine = self._engine(engine_name, realm, ws_id, rsettings)
+            scores, digest = engine.scores(prompt, question, ["no", "yes"] if kind == "bool" else labels)
+            scope = "allowed_labels_only" if isinstance(engine, classifier.SingleTokenEngine) else None
+            out = classifier.decide(kind, labels, scores, temperature=None, min_confidence=rsettings["classifierMinConfidence"], scope=scope, level_values=values)
+            return self._verdict(realm, ws_id, {**out, "engine": engine_name, "headId": None, "modelDigest": digest}, started, task=False)
+
+        fut = self._classifier_worker.submit(self._guarded(realm, ws_id, engine_name, _run, kind=kind, labels=labels))
+        if fut is None:
+            return self._no_verdict(realm, ws_id, engine_name, "busy", kind=kind, labels=labels)
+        res = self._await_verdict(fut, realm, ws_id, engine_name, 12.0)
+        return {**res, "kind": kind, "labelOrder": labels}
+
+    def _rpc_classifier_calibrate(self, realm: str, ws_id: str, params: dict[str, Any]) -> dict[str, Any]:
+        lam = params.get("lambdaUsdPerMs")
+        if lam is not None:
+            try:
+                lam = Decimal(str(lam))
+            except ArithmeticError:
+                raise ValueError("lambdaUsdPerMs must be a decimal string") from None
+            if not lam.is_finite() or lam < 0:
+                raise ValueError("lambdaUsdPerMs must be zero or positive")
+        budget = params.get("latencyBudgetMs")
+        if budget is not None and (type(budget) is not int or not 1 <= budget <= 600_000):
+            raise ValueError("latencyBudgetMs must be a whole number from 1 to 600000")
+        with self._in_flight_lock:
+            busy = realm in self._calibrating
+            self._calibrating.add(realm)
+        if busy:
+            # An empty run supplies the full null-filled report shape
+            report, _ = classifier.calibrate([], raw_n=0, scope={}, min_confidence=0.7, lambda_usd_ms=None, key_backend="ephemeral", previous=None)
+            return {**self._base(realm, ws_id, "blocked", "calibration_running"), **{k: v for k, v in report.items() if k not in {"status", "reason"}}}
+        try:
+            rstate = self.load_realm_state(realm)
+            rsettings = _sanitize_realm_settings({}, rstate.get("settings") if isinstance(rstate.get("settings"), dict) else None)
+            rows, raw_n, excluded, digest = self._examples(realm, ws_id, self._window(params))
+            previous, _ = self._load_head(realm, ws_id, digest)
+            local_model = self._local_model_id() or ""
+            ledger = rstate.get("classifierAudited") if isinstance(rstate.get("classifierAudited"), dict) else {}
+            audited = frozenset(ledger.get(ws_id) or [])
+            report, head = classifier.calibrate(
+                rows,
+                raw_n=raw_n,
+                scope={"realm": realm, "workspaceId": ws_id, "embedDigest": digest, "localModel": local_model, "policyRev": self._rule_models(rstate, ws_id)[2]},
+                min_confidence=rsettings["classifierMinConfidence"],
+                lambda_usd_ms=lam,
+                key_backend=shadow_eval.signing_key_backend(),
+                previous=previous,
+                audited=audited,
+                incomplete=excluded["did_not_run"],
+                max_escalation=min(classifier.THRESHOLDS["maxEscalationUpper95"], rsettings["escalationStopRulePct"] / 100),
+                latency_budget_ms=budget,
+            )
+            opened = report.pop("openedGroups", None)
+            if opened:
+                # The audit set was opened: spend it before anything can be promoted from it
+                self.update_realm_state(realm, lambda st: st.setdefault("classifierAudited", {}).__setitem__(ws_id, sorted(audited.union(opened))))
+            if head:
+                hid = classifier.head_id(head)
+                classifier._write_private(self._classifier_dir(realm) / f"{ws_id}_{hid[:16]}.json", head)
+                # The state pointer is the single activation step; until it moves, the previous head stays live
+                self.update_realm_state(realm, lambda st: st.setdefault("classifierHeads", {}).__setitem__(ws_id, hid))
+                saved, why = self._load_head(realm, ws_id, digest)
+                report["promoted"] = saved is not None
+                if why:
+                    report.update(status="failed", reason=why)
+            trace.append_trace(
+                {
+                    "host": "ryle-desktop",
+                    "event": "PostToolUse",
+                    "tool": "classifier.calibrate",
+                    "args": {"realm": realm, "workspaceId": ws_id, "status": report["status"], "promoted": report["promoted"], "candidateId": (report["candidateId"] or "")[:16], "failedGates": report["failedGates"]},
+                },
+                "allow" if report["promoted"] else "deny",
+                log_path=self._trace_file(realm),
+            )
+            if report["promoted"]:
+                now_ms = int(time.time() * 1000)
+                try:
+                    self._obs_store(realm).record_trace(
+                        trace_id=f"tr-policy-{now_ms}",
+                        realm=realm,
+                        workspace_id=ws_id,
+                        env="policy",
+                        name="policy:classifier-calibrated",
+                        output_preview=f"Promoted head {hid[:12]} (audit n={report['counts']['auditN']}, Brier {report['valBrier']:.3f}, ECE {report['valEce']:.3f})",
+                        model_id="ryle-classifier",
+                        cost_usd=0.0,
+                        cost_source="local_zero",
+                        tags=["policy", "classifier"],
+                        ts_ms=now_ms,
+                    )
+                except sqlite3.Error:
+                    pass
+            return {**self._base(realm, ws_id, report["status"], report["reason"]), **{k: v for k, v in report.items() if k not in {"status", "reason"}}}
+        finally:
+            with self._in_flight_lock:
+                self._calibrating.discard(realm)
+
+    def _rpc_classifier_benchmark(self, realm: str, ws_id: str, params: dict[str, Any]) -> dict[str, Any]:
+        names = params.get("engines")
+        allowed = ("rules-only", *CLASSIFIER_ENGINES[1:])
+        if not isinstance(names, list) or not names or len(names) > 5 or any(n not in allowed for n in names):
+            raise ValueError(f"engines must list 1 to 5 of {', '.join(allowed)}")
+        rstate = self.load_realm_state(realm)
+        rsettings = _sanitize_realm_settings({}, rstate.get("settings") if isinstance(rstate.get("settings"), dict) else None)
+        days = self._window(params)
+        rows, raw_n, excluded, digest = self._examples(realm, ws_id, days)
+        one = {r["groupId"]: r for r in sorted(classifier.merge_groups(rows), key=lambda r: (r["groupId"], r["caseId"]), reverse=True)}
+        head, _ = self._load_head(realm, ws_id, digest)
+        # One shared cohort. A promoted head is only ever judged on groups it has never seen.
+        seen = set(head["seenGroups"]) if head else set()
+        fresh = [r for _, r in sorted(one.items()) if seen.isdisjoint(r["members"])]
+        excluded = {**excluded, "seen_by_active_head": len(one) - len(fresh)}
+        paired_file = resolve_realm_dir(realm, base_dir=self.base_dir) / "evals" / f"{ws_id}_paired.json"
+        suite = classifier._read_json(paired_file) or {}
+        prompts = {hashlib.sha256(p.encode("utf-8")).hexdigest(): p for c in suite.get("cases") or [] if isinstance(c, dict) and (p := str((c.get("input") or {}).get("prompt") or ""))}
+        arms = [self._benchmark_arm(name, fresh, prompts, head, realm, ws_id, rsettings) for name in dict.fromkeys(names)]
+        points, _, cases = classifier.pareto(self._obs_store(realm).pareto_points(ws_id, days))
+        ready = len(fresh) >= 5
+        return {
+            **self._base(realm, ws_id, "ready" if ready else "insufficient_data", None if ready else "needs_5_unseen_groups"),
+            "cohortId": hashlib.sha256(json.dumps([r["groupId"] for r in fresh]).encode("utf-8")).hexdigest()[:16] if fresh else None,
+            "counts": classifier.counts_of(rows, raw_n),
+            "arms": arms,
+            "frontier": points,
+            "excludedCounts": excluded,
+        }
+
+    def _benchmark_arm(self, name: str, rows: list[dict[str, Any]], prompts: dict[str, str], head: dict[str, Any] | None, realm: str, ws_id: str, rsettings: dict[str, Any]) -> dict[str, Any]:
+        """Score one engine on stored labels. Runs at most 50 live calls and stops at the first engine failure."""
+        preds: list[bool | None] = []
+        probs: list[list[float]] = []
+        lats: list[int] = []
+        engine: Any = None
+        if name != "rules-only":
+            try:
+                engine = self._engine(name, realm, ws_id, rsettings)
+                centers = classifier.task_prototypes(engine, self._classifier_dir(realm) / "prototypes.json") if name == "embed-prototype" and not head else None
+            except classifier.EngineError:
+                engine = None
+        for r in rows:
+            pred, live = None, engine is not None and len(lats) < 50 and r["inputDigest"] in prompts
+            if name == "rules-only":
+                pred = r["rulesLocal"]
+                probs.append([0.0, 1.0] if pred else [1.0, 0.0])
+            elif engine is not None:
+                try:
+                    t0 = time.monotonic()
+                    if name == "embed-prototype":
+                        if live:
+                            engine.embed([prompts[r["inputDigest"]]])
+                        scores = classifier.center_scores(r["vector"], head["centers"] if head else centers)
+                    elif live:
+                        scores, _ = engine.scores(prompts[r["inputDigest"]], "Can a small local model complete this task correctly?", ["no", "yes"])
+                    else:
+                        preds.append(None)
+                        continue
+                    if live:
+                        lats.append(max(1, int((time.monotonic() - t0) * 1000)))
+                    scope = "allowed_labels_only" if name == "qwen-single-token" else None
+                    res = classifier.decide("bool", classifier.LABELS, scores, temperature=head["temperature"] if head and name == "embed-prototype" else None, min_confidence=rsettings["classifierMinConfidence"], scope=scope)
+                    pred = res["value"]
+                    if res["probs"]:
+                        probs.append(res["probs"])
+                except classifier.EngineError:
+                    engine = None
+            preds.append(pred)
+        ys = [r["y"] for r in rows]
+        n = len(rows)
+        accepted = [(p, bool(y)) for p, y in zip(preds, ys) if p is not None]
+        final = [r["rulesLocal"] if p is None else p for p, r in zip(preds, rows)]
+        full = bool(rows) and len(probs) == n
+        kappa = eval_engine.compute_cohens_kappa(accepted)
+        return {
+            "engine": name,
+            "n": n,
+            "predictedN": max(len(probs), len(accepted)),
+            "acceptedN": len(accepted),
+            "accuracy": sum(f == bool(y) for f, y in zip(final, ys)) / n if n else None,
+            "acceptedAccuracy": sum(p == y for p, y in accepted) / len(accepted) if accepted else None,
+            "brier": cm.compute_brier_score(probs, ys) if full else None,
+            "ece": cm.compute_ece(probs, ys) if full else None,
+            "bins": classifier.bins(probs, ys) if full else [],
+            "kappa": kappa.get("kappa"),
+            "kappaN": len(accepted),
+            "latencyN": len(lats),
+            "medianLatencyMs": sorted(lats)[(len(lats) - 1) // 2] if lats else None,
+            "economics": classifier.economics(rows, [classifier.routes_local(r["matchedRule"], r["rulesLocal"], p) for p, r in zip(preds, rows)], None)[0] if rows else None,
+        }
+
+    def _rpc_harness_telemetry(self, realm: str, ws_id: str, params: dict[str, Any]) -> dict[str, Any]:
+        days = max(1, min(90, int(params.get("windowDays") or 30)))
+        cutoff = int((time.time() - days * 86400) * 1000)
+        with closing(self._chat_db(realm)) as conn:
+            rows = conn.execute("SELECT * FROM request_telemetry WHERE workspace_id = ? AND ts_ms >= ?", (ws_id, cutoff)).fetchall()
+        reviews = self._obs_store(realm).human_reviews(ws_id, cutoff)
+        threshold = float(self.cards["defaults"]["stop_rule_max_escalation_rate"])
+        groups: dict[str, list[sqlite3.Row]] = {}
+        for r in rows:
+            groups.setdefault(str(r["harness_id"]).split(":", 1)[0], []).append(r)
+
+        def _usd(rs: list[sqlite3.Row], measured: bool) -> str:
+            """Provider-reported spend, or spend derived from token counts and card prices. Never blended."""
+            known = [r for r in rs if r["cost_usd"] is not None and (r["cost_source"] in {"measured_cli_cost", "local_zero"}) is measured]
+            return format(sum((Decimal(str(r["cost_usd"])) for r in known), Decimal(0)), "f")
+
+        def _rate(num: int, den: int) -> float | None:
+            return round(num / den, 4) if den else None
+
+        out = []
+        for hid, rs in sorted(groups.items()):
+            real = [r for r in rs if r["status"] != "simulated"]
+            answered = [r for r in real if r["status"] == "responded"]
+            lats = sorted(int(r["latency_ms"]) for r in answered)
+            local_first = [r for r in real if (r["first_model_id"] or r["model_id"]) == "local-ollama" and r["first_reached"]]
+            verified = [reviews[f"tr-{r['request_id']}"] for r in answered if r["model_id"] == "local-ollama" and f"tr-{r['request_id']}" in reviews]
+            escalated = sum(1 for r in local_first if r["fell_back"])
+            pre = sum(1 for r in rs if r["escalated"])
+            rate = _rate(escalated, len(local_first))
+            out.append(
+                {
+                    "harnessId": hid,
+                    "runs": len(rs),
+                    "respondedN": len(answered),
+                    "failedN": sum(1 for r in real if r["status"] == "failed"),
+                    "interruptedN": sum(1 for r in real if r["status"] == "interrupted"),
+                    "simulatedN": len(rs) - len(real),
+                    "localRespondedRate": _rate(sum(1 for r in answered if r["model_id"] == "local-ollama"), len(real)),
+                    "verifiedN": len(verified),
+                    "localSolveRate": _rate(sum(verified), len(verified)),
+                    "preselectedFrontierN": pre,
+                    "preselectedFrontierRate": _rate(pre, len(rs)),
+                    "escalationN": escalated,
+                    "escalationDenominator": len(local_first),
+                    "escalationRate": rate,
+                    "p50LatencyMs": lats[math.ceil(0.5 * len(lats)) - 1] if lats else None,
+                    "p95LatencyMs": lats[math.ceil(0.95 * len(lats)) - 1] if lats else None,
+                    "latencyN": len(lats),
+                    "measuredUsd": _usd(real, True),
+                    "calculatedUsd": _usd(real, False),
+                    "unknownCostCount": sum(1 for r in real if r["cost_usd"] is None),
+                    "p316": {"advisory": rate > threshold, "threshold": threshold, "n": len(local_first)} if rate is not None and len(local_first) >= 5 else None,
+                }
+            )
+        return {
+            "ok": True,
+            "realm": realm,
+            "workspaceId": ws_id,
+            "status": "ready" if rows else "insufficient_data",
+            "reason": None if rows else "no_runs",
+            "taskId": None,
+            "taskRev": None,
+            "windowDays": days,
+            "totalRuns": len(rows),
+            "harnesses": out,
+        }
+
+    def _dispatch_chat_turn(
+        self,
+        *,
+        realm: str,
+        ws_id: str,
+        thread_id: str,
+        user_turn_id: str,
+        prompt: str,
+        effort: str,
+        route: dict[str, Any],
+        verdict: Future | dict[str, Any] | None,
+        mem_raw: str,
+        mem_rev: str,
+        rstate: dict[str, Any],
+        params: dict[str, Any],
+        t0: float,
+        ollama_ok: bool,
+        ollama_models: list[str],
+        on_delta: Callable[[str], None] | None,
+    ) -> dict[str, Any]:
+        rsettings = _sanitize_realm_settings({}, rstate.get("settings") if isinstance(rstate.get("settings"), dict) else None)
+        if route["decidedBy"] == "undo":
+            # Consume the CAX-002 next-turn local-only override
+            self.update_realm_state(realm, lambda st: st.setdefault("nextTurnLocalOnly", {}).pop(ws_id, None))
+        target_model = route["modelId"]
+        harness_used = route["harnessId"]
+        handover = route["handover"]
+
+        # Verify any explicitly cited Research excerpts against immutable revision snapshots (Phase 2)
+        included_citations, citation_ctx = self._verify_chat_citations(realm, ws_id, params.get("citations"))
+        ws_path = self._resolve_optional_workspace_path(params.get("workspacePath"))
+        action_ctx = self._build_workspace_action_context(realm, ws_id, ws_path, route["harness"])
+        combined_mem_ctx = "\n\n".join(p for p in (mem_raw, citation_ctx, action_ctx) if p and p.strip())
+
+        # CAX-001: separate selected, dispatched, responded, failed, simulated states; NEVER bill non-dispatched turns
+        def _attempt(model_id: str, *, probe: bool = False) -> dict[str, Any]:
+            ok, models = detect_ollama() if probe else (ollama_ok, ollama_models)
+            return self._run_attempt(
+                model_id,
+                harness_used=harness_used,
+                prompt=prompt,
+                effort=effort,
+                context=combined_mem_ctx,
+                params=params,
+                rsettings=rsettings,
+                ollama_ok=ok,
+                ollama_models=models,
+                mem_raw=mem_raw,
+                mem_rev=mem_rev,
+                realm=realm,
+                on_delta=on_delta,
+            )
+
+        attempts = [_attempt(target_model)]
+        harness = route["harness"] or {}
+        breaker = harness.get("circuitBreaker")
+        if breaker and route["decidedBy"] in {"rules", "classifier"}:
+            ladder = list(dict.fromkeys(m for m in (harness.get("primaryId"), harness.get("backupId"), harness.get("arbiterId")) if m))
+            rungs = ladder[ladder.index(target_model) + 1 :] if target_model in ladder else []
+            retries = 0
+            while attempts[-1]["status"] == "failed" and not attempts[-1]["streamed"]:
+                last = attempts[-1]
+                if last["cost"] is None:
+                    break  # A started paid call may be billed whatever its error text says: never repeat or replace it
+                failure = routing.classify_infra_error(last["error"])
+                local_timeout = last["modelId"] == "local-ollama" and "timed out" in last["error"]
+                if failure == "explicit_non_delivery" and retries < breaker["maxRetries"]:
+                    retries += 1
+                    time.sleep(0.25 * retries)
+                    attempts.append(_attempt(last["modelId"], probe=True))
+                    continue
+                if failure != "explicit_non_delivery" and not (local_timeout and breaker["fallbackOnTimeout"]):
+                    break
+                nxt = next((m for m in rungs if self._fallback_allowed(harness, m, params, rsettings)), None)
+                if nxt is None:
+                    break
+                rungs = rungs[rungs.index(nxt) + 1 :]
+                retries = 0
+                attempts.append(_attempt(nxt, probe=True))
+
+        final = attempts[-1]
+        fell_back = final["modelId"] != target_model
+        if fell_back:
+            handover = {
+                "fromName": target_model,
+                "fromBrand": _brand_for_model(target_model),
+                "toName": final["modelId"],
+                "toBrand": _brand_for_model(final["modelId"]),
+                "reason": "Fell back after the first model did not answer (circuit breaker)",
+                "verifierCmd": "",
+                "reverted": False,
+            }
+        first_model, target_model = target_model, final["modelId"]
+        content, dispatch_note = final["content"], final["note"]
+        display_model_name, exec_status = final["displayName"], final["status"]
+        dispatched = final["dispatched"]
+        input_tokens = sum(x["inputTokens"] for x in attempts)
+        output_tokens = sum(x["outputTokens"] for x in attempts)
+        cost: float | None = None if any(x["cost"] is None for x in attempts) else float(sum(Decimal(str(x["cost"])) for x in attempts))
+        cost_source = final["costSource"] if len(attempts) == 1 else ("unknown_after_dispatch" if cost is None else "sum_of_attempts")
+        if on_delta and content and not final["streamed"]:
+            on_delta(content)
 
         elapsed_ms = max(1, int((time.monotonic() - t0) * 1000))
 
@@ -6320,8 +7475,8 @@ class RyleDaemonState:
                     tconn.execute(
                         """
                         INSERT INTO request_telemetry
-                        (ts_ms, workspace_id, thread_id, request_id, harness_id, model_id, selection_reason, escalated, latency_ms, cost_usd, cost_source, status)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        (ts_ms, workspace_id, thread_id, request_id, harness_id, model_id, selection_reason, escalated, latency_ms, cost_usd, cost_source, status, first_model_id, fell_back, first_reached)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             int(time.time() * 1000),
@@ -6331,11 +7486,15 @@ class RyleDaemonState:
                             harness_used,
                             target_model,
                             dispatch_note,
-                            1 if (handover is not None and harness_used != "manual") else 0,
+                            1 if route["handover"] is not None else 0,
                             elapsed_ms,
                             cost,
                             cost_source,
                             exec_status,
+                            first_model,
+                            1 if fell_back else 0,
+                            # An unreachable model made no attempt, so it is an outage rather than an escalation
+                            1 if any(x["modelId"] == first_model and routing.classify_infra_error(x["error"]) != "explicit_non_delivery" for x in attempts) else 0,
                         ),
                     )
         except sqlite3.Error:
@@ -6354,19 +7513,22 @@ class RyleDaemonState:
                     "level": "DEFAULT",
                     "output": {"status": "clean"},
                 },
-                {
-                    "kind": "GENERATION",
-                    "name": "agent-run",
-                    "startMs": obs_start_ms + 2,
-                    "latencyMs": max(1, elapsed_ms - 2),
-                    "modelId": target_model,
-                    "inputTokens": input_tokens,
-                    "outputTokens": output_tokens,
-                    "costUsd": cost,
-                    "level": "ERROR" if exec_status == "failed" else ("WARNING" if exec_status == "interrupted" else "DEFAULT"),
-                    "input": {"harness": harness_used, "citations": len(included_citations)},
-                    "output": {"status": exec_status, "dispatch": dispatch_note},
-                },
+                *(
+                    {
+                        "kind": "GENERATION",
+                        "name": "agent-run",
+                        "startMs": obs_start_ms + 2,
+                        "latencyMs": x["latencyMs"],
+                        "modelId": x["modelId"],
+                        "inputTokens": x["inputTokens"],
+                        "outputTokens": x["outputTokens"],
+                        "costUsd": x["cost"],
+                        "level": "ERROR" if x["status"] == "failed" else ("WARNING" if x["status"] == "interrupted" else "DEFAULT"),
+                        "input": {"harness": harness_used, "citations": len(included_citations), "attempt": n},
+                        "output": {"status": x["status"], "dispatch": x["note"]},
+                    }
+                    for n, x in enumerate(attempts, 1)
+                ),
             ]
             if included_citations:
                 child_obs.append(
@@ -6394,7 +7556,7 @@ class RyleDaemonState:
                 cost_source=cost_source,
                 latency_ms=elapsed_ms,
                 decision="allow" if exec_status in {"responded", "simulated"} else "deny",
-                tags=[harness_used, exec_status] + (["escalated"] if handover else []),
+                tags=[harness_used, exec_status] + (["escalated"] if route["handover"] else []) + (["fell_back"] if fell_back else []),
                 metadata={"dispatch": dispatch_note, "includedCitations": len(included_citations)},
                 ts_ms=obs_now_ms,
                 observations=child_obs,
@@ -6406,6 +7568,7 @@ class RyleDaemonState:
             )
         except sqlite3.Error:
             pass
+        self._record_verdict(realm, f"tr-{user_turn_id}", verdict, route, rsettings)
 
         trace.append_trace(
             {
@@ -6429,7 +7592,7 @@ class RyleDaemonState:
             log_path=self._trace_file(realm),
         )
 
-        proposed_actions = self._extract_proposed_actions(realm, ws_id, ws_path, content)
+        proposed_actions = self._extract_proposed_actions(realm, ws_id, ws_path, content, route["harness"])
 
         reply_turn = {
             "id": f"t-{int(time.time() * 1000)}",

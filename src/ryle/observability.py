@@ -142,6 +142,31 @@ class ObservabilityStore:
                         completed_at_ms INTEGER
                     );
                     CREATE INDEX IF NOT EXISTS idx_ann_status ON annotation_queue(status, created_at_ms DESC);
+
+                    CREATE TABLE IF NOT EXISTS paired_cases (
+                        workspace_id TEXT NOT NULL,
+                        task_id TEXT NOT NULL,
+                        task_rev INTEGER NOT NULL,
+                        case_id TEXT NOT NULL,
+                        model_id TEXT NOT NULL,
+                        verifier_rev TEXT NOT NULL,
+                        input_digest TEXT NOT NULL,
+                        group_id TEXT NOT NULL,
+                        arm TEXT NOT NULL,
+                        feature_rev TEXT NOT NULL,
+                        embed_digest TEXT,
+                        vector_json TEXT,
+                        matched_rule TEXT NOT NULL,
+                        ran INTEGER NOT NULL,
+                        origin TEXT NOT NULL,
+                        passed INTEGER NOT NULL,
+                        safety_passed INTEGER NOT NULL,
+                        cost_usd TEXT,
+                        cost_source TEXT NOT NULL,
+                        latency_ms INTEGER NOT NULL,
+                        ts_ms INTEGER NOT NULL,
+                        PRIMARY KEY (workspace_id, task_id, task_rev, case_id, model_id, verifier_rev, input_digest)
+                    );
                     """
                 )
 
@@ -931,6 +956,115 @@ class ObservabilityStore:
                     ),
                 )
         return score_id
+
+    def add_observation(self, *, trace_id: str, kind: str, name: str, start_ms: int, latency_ms: int, output: dict[str, Any]) -> None:
+        with closing(self._connect()) as conn, conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO observations (id, trace_id, kind, name, start_ms, end_ms, latency_ms, output_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (f"{trace_id}-{kind.lower()}", trace_id, kind, name[:160], start_ms, start_ms + latency_ms, latency_ms, json.dumps(output)),
+            )
+
+    def record_paired_cases(self, workspace_id: str, task_id: str, task_rev: int, rows: list[dict[str, Any]]) -> None:
+        now_ms = int(time.time() * 1000)
+        with closing(self._connect()) as conn, conn:
+            conn.executemany(
+                "INSERT OR REPLACE INTO paired_cases VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    (
+                        workspace_id, task_id, task_rev, r["caseId"], r["modelId"], r["verifierRev"], r["inputDigest"], r["groupId"], r["arm"],
+                        r["featureRev"], r["embedDigest"], json.dumps(r["vector"]) if r["vector"] else None, r["matchedRule"], int(r["ran"]), r["origin"],
+                        int(r["passed"]), int(r["safe"]), r["costUsd"], r["costSource"], r["latencyMs"], now_ms,
+                    )
+                    for r in rows
+                ],
+            )
+
+    def paired_case_times(self, workspace_id: str, model_id: str) -> dict[str, int]:
+        with closing(self._connect()) as conn:
+            rows = conn.execute("SELECT case_id, MAX(ts_ms) AS ts FROM paired_cases WHERE workspace_id = ? AND model_id = ? AND ran = 1 GROUP BY case_id", (workspace_id, model_id)).fetchall()
+        return {str(r["case_id"]): int(r["ts"]) for r in rows}
+
+    def _paired_rows(self, workspace_id: str, window_days: int) -> list[sqlite3.Row]:
+        cutoff = int((time.time() - window_days * 86400) * 1000)
+        with closing(self._connect()) as conn:
+            return conn.execute("SELECT * FROM paired_cases WHERE workspace_id = ? AND ts_ms >= ? ORDER BY ts_ms ASC", (workspace_id, cutoff)).fetchall()
+
+    def pareto_points(self, workspace_id: str, window_days: int) -> list[dict[str, Any]]:
+        """One row per model and frozen case. The key includes input and verifier, so edited cases never mix."""
+        return [
+            {
+                "modelId": r["model_id"],
+                "caseKey": f"{r['case_id']}:{r['input_digest'][:16]}:{r['verifier_rev']}",
+                "ran": bool(r["ran"]),
+                "passed": bool(r["passed"]),
+                "costUsd": r["cost_usd"],
+                "costSource": r["cost_source"],
+            }
+            for r in self._paired_rows(workspace_id, window_days)
+        ]
+
+    def export_classifier_examples(
+        self, workspace_id: str, window_days: int, *, task_id: str, task_rev: int, local_model: str, embed_digest: str, feature_rev: str,
+        rule_models: dict[str, str], backup_model: str,
+    ) -> tuple[list[dict[str, Any]], int, dict[str, int]]:
+        """Complete pairs for the exact models today's policy would use. Returns (examples, raw case count, exclusions)."""
+        cases: dict[tuple[str, str, str], dict[str, sqlite3.Row]] = {}
+        stale: set[tuple[str, str, str]] = set()
+        other: set[tuple[str, str, str]] = set()
+        idle: set[tuple[tuple[str, str, str], str]] = set()
+        keys: set[tuple[str, str, str]] = set()
+        for r in self._paired_rows(workspace_id, window_days):
+            if (r["task_id"], r["task_rev"]) != (task_id, task_rev):
+                continue
+            key = (r["case_id"], r["input_digest"], r["verifier_rev"])
+            keys.add(key)
+            if r["matched_rule"] not in rule_models:
+                other.add(key)
+                continue
+            picked = rule_models[r["matched_rule"]]
+            if r["arm"] == "frontier" and r["model_id"] != (backup_model if picked == "local-ollama" else picked):
+                continue
+            if not r["ran"]:
+                idle.add((key, r["arm"]))
+                continue
+            if r["arm"] == "local" and r["model_id"] != local_model:
+                stale.add(key)
+                continue
+            cases.setdefault(key, {})[r["arm"]] = r  # ascending time, so the latest frontier run wins
+        out: list[dict[str, Any]] = []
+        excluded = {"rule_not_classifiable": 0, "did_not_run": 0, "stale_local_model": 0, "unpaired": 0, "no_current_vector": 0}
+        for key in sorted(keys):
+            local, frontier = cases.get(key, {}).get("local"), cases.get(key, {}).get("frontier")
+            if local is None or frontier is None:
+                missing = "local" if local is None else "frontier"
+                why = "rule_not_classifiable" if key in other else "did_not_run" if (key, missing) in idle else "stale_local_model" if local is None and key in stale else "unpaired"
+                excluded[why] += 1
+                continue
+            if not local["vector_json"] or local["embed_digest"] != embed_digest or local["feature_rev"] != feature_rev:
+                excluded["no_current_vector"] += 1
+                continue
+            arms = {
+                name: {"passed": bool(r["passed"]), "safe": bool(r["safety_passed"]), "costUsd": r["cost_usd"], "latencyMs": int(r["latency_ms"])}
+                for name, r in (("local", local), ("frontier", frontier))
+            }
+            out.append(
+                {
+                    "caseId": key[0], "groupId": local["group_id"], "inputDigest": key[1], "vector": json.loads(local["vector_json"]),
+                    "y": int(local["passed"]), "matchedRule": local["matched_rule"],
+                    "rulesLocal": rule_models[local["matched_rule"]] == "local-ollama", "origin": local["origin"], **arms,
+                }
+            )
+        return out, len(keys), excluded
+
+    def human_reviews(self, workspace_id: str, cutoff_ms: int) -> dict[str, bool]:
+        """Latest human verdict per trace in one workspace."""
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT s.trace_id, s.numeric_value FROM traces t JOIN scores s ON s.trace_id = t.id "
+                "WHERE t.workspace_id = ? AND t.ts_ms >= ? AND s.name = 'human_review' AND s.numeric_value IS NOT NULL ORDER BY s.ts_ms ASC",
+                (workspace_id, cutoff_ms),
+            ).fetchall()
+        return {str(r["trace_id"]): float(r["numeric_value"]) >= 0.5 for r in rows}
 
     def human_review_map(self, trace_ids: list[str]) -> dict[str, bool]:
         if not trace_ids:

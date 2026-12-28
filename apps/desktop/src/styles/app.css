@@ -4320,3 +4320,138 @@ button {
   0%, 80%, 100% { opacity: 0.25; transform: scale(0.85); }
   40% { opacity: 1; transform: scale(1); }
 }
+
+/* ==========================================================================
+   Harnesses & Routing Studio (v1.1: Readiness, Dry-Run Pipeline, Pareto)
+   ========================================================================== */
+.readiness-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-muted);
+}
+
+.readiness-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.readiness-dot.ready {
+  background: var(--pass);
+}
+
+.readiness-dot.warn {
+  background: var(--warn);
+}
+
+.readiness-dot.blocked {
+  background: #e11d48;
+}
+
+.readiness-dot.muted {
+  background: var(--ink-muted);
+  opacity: 0.55;
+}
+
+.harness-telemetry-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border-hairline);
+  background: color-mix(in srgb, var(--bg-recessed) 78%, transparent);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-body);
+}
+
+.harness-telemetry-strip strong {
+  color: var(--ink-primary);
+  font-weight: 500;
+}
+
+.dryrun-pipeline {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 1020px) {
+  .dryrun-pipeline {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.dryrun-step {
+  padding: 10px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-recessed);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.dryrun-step-label {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--ink-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.classifier-prob-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 2px;
+}
+
+.pareto-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  justify-content: center;
+  font-size: 11px;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+}
+
+.pareto-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pareto-swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  display: inline-block;
+}
+
+.pareto-swatch.frontier {
+  background: var(--pass);
+}
+
+.pareto-swatch.dominated {
+  background: var(--bg-surface);
+  border: 1.5px solid var(--ink-muted);
+}
+
+.pareto-callout {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-recessed);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}

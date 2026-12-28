@@ -3,12 +3,17 @@ import type {
   BootstrapPayload,
   CapabilityLevel,
   ChatTurn,
+  ClassifierEngine,
+  ClassifierFallbackReason,
+  ClassifierMode,
+  ClassifierStatusCode,
   ConnectorItem,
   EffortLevel,
   EvalSuiteVersion,
   LiveMemoryFact,
   LiveMemorySnapshot,
   LiveRefinementEntry,
+  ModelReadiness,
   PersistedChatThread,
   QuietInboxEntry,
   RealmId,
@@ -332,6 +337,242 @@ export interface McpCallResult {
   truncated?: boolean;
   latencyMs?: number;
   note: string;
+}
+
+export interface ClassifierBaseResponse {
+  ok: boolean;
+  realm: RealmId;
+  workspaceId: string;
+  status: ClassifierStatusCode;
+  reason: string | null;
+  taskId: string | null;
+  taskRev: number | null;
+}
+
+export interface ClassifierCounts {
+  rawN: number;
+  excludedN: number;
+  trainN: number;
+  calibrationN: number;
+  auditN: number;
+  byClass: Record<string, number>;
+}
+
+export interface CalibrationBin {
+  lower: number;
+  upper: number;
+  n: number;
+  meanConfidence: number | null;
+  accuracy: number | null;
+  sparse: boolean;
+}
+
+export interface ClassifierEconomics {
+  n: number;
+  knownCostN: number;
+  tier1N: number;
+  escalatedN: number;
+  escalationRate: number | null;
+  escalation95: [number, number] | null;
+  cashDeltaUsd: string | null;
+  lambdaUsdPerMs: string | null;
+  adjustedDeltaUsd: string | null;
+  adjustedDelta95: [string, string] | null;
+  costSource: string;
+  passed: boolean | null;
+}
+
+export interface ClassifierEngineInfo {
+  id: ClassifierEngine;
+  available: boolean;
+  modelTag: string | null;
+  reason: string | null;
+}
+
+export interface ClassifierStatus extends ClassifierBaseResponse {
+  engine: ClassifierEngine;
+  mode: ClassifierMode;
+  minConfidence: number;
+  minMargin: number;
+  engines: ClassifierEngineInfo[];
+  headId: string | null;
+  modelDigest: string | null;
+  labelOrder: string[];
+  suiteSha256: string | null;
+  trainedAt: number | null;
+  sampleCount: number;
+  requiredSampleCount: number;
+  counts: ClassifierCounts;
+  labelSources: Record<string, number>;
+  valBrier: number | null;
+  valEce: number | null;
+  valAccuracy: number | null;
+  keyBackend: 'macOS Keychain' | 'ephemeral';
+  invalidationReason: string | null;
+}
+
+export interface ClassifyResult extends ClassifierBaseResponse {
+  kind: 'choice' | 'score' | 'bool';
+  engine: ClassifierEngine;
+  headId: string | null;
+  modelDigest?: string | null;
+  value: string | boolean | null;
+  labelOrder: string[];
+  rawScores: number[] | null;
+  probs: number[] | null;
+  confidence: number | null;
+  margin: number | null;
+  pTrue: number | null;
+  expectedRank: number | null;
+  expectedValue: number | null;
+  calibrated: boolean;
+  abstained: boolean;
+  probabilityScope: 'task' | 'allowed_labels_only' | null;
+  fallbackUsed: boolean;
+  fallbackReason: ClassifierFallbackReason | null;
+  latencyMs: number;
+}
+
+export interface CalibrateResult extends ClassifierBaseResponse {
+  candidateId: string | null;
+  previousHeadId: string | null;
+  promoted: boolean;
+  counts: ClassifierCounts;
+  suiteSha256: string | null;
+  splitSha256: string | null;
+  thresholds: Record<string, number>;
+  valBrier: number | null;
+  valEce: number | null;
+  valAccuracy: number | null;
+  classwiseEce?: Record<string, number> | null;
+  p95LatencyMs?: number | null;
+  baselineBrier: number | null;
+  baselines: Array<{
+    name: string;
+    n: number;
+    brier: number | null;
+    deltaBrier: number | null;
+    delta95: [number, number] | null;
+  }>;
+  bins: CalibrationBin[];
+  coverage: number | null;
+  newFailureCount: number | null;
+  safetyRegressionCount: number | null;
+  economics: ClassifierEconomics | null;
+  p316ProjectedDeltaUsd: string | null;
+  failedGates: string[];
+}
+
+export interface ParetoPoint {
+  id: string;
+  label: string;
+  n: number;
+  passes: number;
+  quality: number | null;
+  quality95: [number, number] | null;
+  costUsd: string | null;
+  cost95: [string, string] | null;
+  knownCostN: number;
+  unknownCostCount: number;
+  costSource: string;
+  dominated: boolean | null;
+  status: 'frontier' | 'dominated' | 'insufficient_data' | 'unknown_cost' | 'missing_bounds';
+}
+
+export interface BenchmarkArm {
+  engine: string;
+  n: number;
+  predictedN: number;
+  acceptedN: number;
+  accuracy: number | null;
+  acceptedAccuracy: number | null;
+  brier: number | null;
+  ece: number | null;
+  bins: CalibrationBin[];
+  kappa: number | null;
+  kappaN: number;
+  latencyN: number;
+  medianLatencyMs: number | null;
+  economics: ClassifierEconomics | null;
+}
+
+export interface BenchmarkResult extends ClassifierBaseResponse {
+  cohortId: string | null;
+  counts: ClassifierCounts;
+  arms: BenchmarkArm[];
+  frontier: ParetoPoint[];
+  excludedCounts: Record<string, number>;
+}
+
+export interface DryRunRung {
+  role: 'primary' | 'backup' | 'arbiter';
+  modelId: string;
+  family: string;
+  readiness: ModelReadiness;
+  checkedAt: number | null;
+}
+
+export interface DryRunResult extends ClassifierBaseResponse {
+  hygiene: { status: 'clean' | 'medium' | 'quarantine'; codes: string[] };
+  rules: { harnessId: string; modelId: string; matchedRule: string };
+  classifier: ClassifyResult | null;
+  selected: {
+    harnessId: string;
+    modelId: string;
+    decidedBy: 'rules' | 'classifier' | 'user' | 'spend_cap' | 'undo';
+  } | null;
+  rungs: DryRunRung[];
+  preselectedFrontier: boolean;
+  wouldDispatch: boolean;
+  blockedBy: string[];
+  fallbackReason: ClassifierFallbackReason | null;
+  estimatedCostRangeUsd: [string, string] | null;
+  costSource: string | null;
+  priceRev: string | null;
+  tokenAssumptions: { inputTokens: number; outputTokens: [number, number] } | null;
+  rangeBasis: string | null;
+  policyRev: string;
+  routeLatencyMs: number;
+  classifierLatencyMs: number | null;
+}
+
+export interface HarnessTelemetryRow {
+  harnessId: string;
+  runs: number;
+  respondedN: number;
+  failedN: number;
+  interruptedN: number;
+  simulatedN: number;
+  localRespondedRate: number | null;
+  verifiedN: number;
+  localSolveRate: number | null;
+  preselectedFrontierN: number;
+  preselectedFrontierRate: number | null;
+  escalationN: number;
+  escalationDenominator: number;
+  escalationRate: number | null;
+  p50LatencyMs: number | null;
+  p95LatencyMs: number | null;
+  latencyN: number;
+  measuredUsd: string;
+  calculatedUsd?: string;
+  unknownCostCount: number;
+  p316: { advisory: boolean; threshold: number; n: number } | null;
+}
+
+export interface HarnessTelemetryResult extends ClassifierBaseResponse {
+  windowDays: number;
+  totalRuns: number;
+  harnesses: HarnessRowCompat[];
+}
+
+type HarnessRowCompat = HarnessTelemetryRow;
+
+export interface ParetoResult extends ClassifierBaseResponse {
+  cohortId: string | null;
+  windowDays: number;
+  points: ParetoPoint[];
+  unmatched: Array<{ id: string; n: number; reason: string }>;
 }
 
 interface RpcResponse<T> {
@@ -1392,6 +1633,7 @@ export class LiveRyleClient implements RyleTransport {
     prompt: string;
     verifierType: 'contains' | 'not_contains' | 'regex' | 'json_keys';
     verifierValue: string | string[];
+    sourceTurnId?: string;
   }): Promise<{ ok: boolean; caseId: string; caseCount: number }> {
     return this.rpc('evals.savePairedCase', params);
   }
@@ -1814,6 +2056,7 @@ export class LiveRyleClient implements RyleTransport {
     serverName: string;
     toolName: string;
     arguments?: Record<string, unknown>;
+    actionId?: string;
   }): Promise<McpCallResult> {
     if (!this._live) {
       return {
@@ -1824,12 +2067,14 @@ export class LiveRyleClient implements RyleTransport {
         note: 'Start ./ryle daemon to execute allowlisted MCP tools.',
       };
     }
-    return this.rpc<McpCallResult>('mcp.callTool', {
+    const payload: Record<string, unknown> = {
       workspaceId: params.workspaceId,
       serverName: params.serverName,
       toolName: params.toolName,
       arguments: params.arguments ?? {},
-    });
+    };
+    if (params.actionId) payload.actionId = params.actionId;
+    return this.rpc<McpCallResult>('mcp.callTool', payload);
   }
 
   async applyWorkspaceEdit(params: {
@@ -1984,6 +2229,270 @@ export class LiveRyleClient implements RyleTransport {
       return { ok: false, settings: { ...cur.settings, ...patch } };
     }
     return this.rpc('settings.save', { settings: patch });
+  }
+
+  private emptyCounts(): ClassifierCounts {
+    return { rawN: 0, excludedN: 0, trainN: 0, calibrationN: 0, auditN: 0, byClass: {} };
+  }
+
+  async classifierStatus(workspaceId: string): Promise<ClassifierStatus> {
+    const fallback = (reason: string): ClassifierStatus => ({
+      ok: false,
+      realm: this.realm,
+      workspaceId,
+      status: 'unavailable',
+      reason,
+      taskId: 'local_pass_v1',
+      taskRev: 1,
+      engine: 'off',
+      mode: 'shadow',
+      minConfidence: 0.7,
+      minMargin: 0.1,
+      engines: [
+        { id: 'off', available: true, modelTag: null, reason: null },
+        { id: 'embed-prototype', available: false, modelTag: 'nomic-embed-text', reason },
+        { id: 'qwen-single-token', available: false, modelTag: 'qwen2.5:0.5b', reason },
+        { id: 'jev-cloud', available: false, modelTag: null, reason: 'Optional cloud classifier not enabled' },
+      ],
+      headId: null,
+      modelDigest: null,
+      labelOrder: ['escalate', 'local_pass'],
+      suiteSha256: null,
+      trainedAt: null,
+      sampleCount: 0,
+      requiredSampleCount: 250,
+      counts: this.emptyCounts(),
+      labelSources: {},
+      valBrier: null,
+      valEce: null,
+      valAccuracy: null,
+      keyBackend: 'ephemeral',
+      invalidationReason: null,
+    });
+    if (!this._live) return fallback('Daemon offline');
+    try {
+      return await this.rpc<ClassifierStatus>('classifier.status', { workspaceId });
+    } catch (err) {
+      return fallback(err instanceof Error ? err.message : 'classifier.status unavailable');
+    }
+  }
+
+  async classifierClassify(params: {
+    workspaceId: string;
+    prompt: string;
+    kind: 'choice' | 'score' | 'bool';
+    question?: string;
+    options?: string[];
+    levels?: string[];
+    levelValues?: number[];
+    engine?: ClassifierEngine;
+  }): Promise<ClassifyResult> {
+    const fallback = (reason: string): ClassifyResult => ({
+      ok: false,
+      realm: this.realm,
+      workspaceId: params.workspaceId,
+      status: 'unavailable',
+      reason,
+      taskId: 'local_pass_v1',
+      taskRev: 1,
+      kind: params.kind,
+      engine: params.engine ?? 'off',
+      headId: null,
+      value: null,
+      labelOrder: params.options ?? ['false', 'true'],
+      rawScores: null,
+      probs: null,
+      confidence: null,
+      margin: null,
+      pTrue: null,
+      expectedRank: null,
+      expectedValue: null,
+      calibrated: false,
+      abstained: true,
+      probabilityScope: null,
+      fallbackUsed: true,
+      fallbackReason: 'engine_unavailable',
+      latencyMs: 0,
+    });
+    if (!this._live) return fallback('Daemon offline');
+    try {
+      return await this.rpc<ClassifyResult>('classifier.classify', params);
+    } catch (err) {
+      return fallback(err instanceof Error ? err.message : 'classifier.classify unavailable');
+    }
+  }
+
+  async classifierCalibrate(params: {
+    workspaceId: string;
+    windowDays?: number;
+    lambdaUsdPerMs?: string;
+    latencyBudgetMs?: number;
+  }): Promise<CalibrateResult> {
+    const fallback = (reason: string): CalibrateResult => ({
+      ok: false,
+      realm: this.realm,
+      workspaceId: params.workspaceId,
+      status: 'insufficient_data',
+      reason,
+      taskId: 'local_pass_v1',
+      taskRev: 1,
+      candidateId: null,
+      previousHeadId: null,
+      promoted: false,
+      counts: this.emptyCounts(),
+      suiteSha256: null,
+      splitSha256: null,
+      thresholds: { minConfidence: 0.7, minMargin: 0.1 },
+      valBrier: null,
+      valEce: null,
+      valAccuracy: null,
+      baselineBrier: null,
+      baselines: [],
+      bins: [],
+      coverage: null,
+      newFailureCount: null,
+      safetyRegressionCount: null,
+      economics: null,
+      p316ProjectedDeltaUsd: null,
+      failedGates: ['daemon_unavailable'],
+    });
+    if (!this._live) return fallback('Daemon offline');
+    try {
+      return await this.rpc<CalibrateResult>('classifier.calibrate', params);
+    } catch (err) {
+      return fallback(err instanceof Error ? err.message : 'classifier.calibrate unavailable');
+    }
+  }
+
+  async classifierBenchmark(params: {
+    workspaceId: string;
+    engines: Array<'rules-only' | ClassifierEngine>;
+    windowDays?: number;
+  }): Promise<BenchmarkResult> {
+    const fallback = (reason: string): BenchmarkResult => ({
+      ok: false,
+      realm: this.realm,
+      workspaceId: params.workspaceId,
+      status: 'insufficient_data',
+      reason,
+      taskId: 'local_pass_v1',
+      taskRev: 1,
+      cohortId: null,
+      counts: this.emptyCounts(),
+      arms: [],
+      frontier: [],
+      excludedCounts: {},
+    });
+    if (!this._live) return fallback('Daemon offline');
+    try {
+      return await this.rpc<BenchmarkResult>('classifier.benchmark', params);
+    } catch (err) {
+      return fallback(err instanceof Error ? err.message : 'classifier.benchmark unavailable');
+    }
+  }
+
+  async routingDryRun(params: {
+    workspaceId: string;
+    prompt: string;
+    modelMode?: 'auto' | 'manual';
+    modelId?: string;
+    fastLane?: boolean;
+    hasAttachment?: boolean;
+  }): Promise<DryRunResult> {
+    const fallback = (reason: string): DryRunResult => ({
+      ok: false,
+      realm: this.realm,
+      workspaceId: params.workspaceId,
+      status: 'unavailable',
+      reason,
+      taskId: 'local_pass_v1',
+      taskRev: 1,
+      hygiene: { status: 'clean', codes: [] },
+      rules: { harnessId: 'har-coder', modelId: 'local-ollama', matchedRule: 'offline-preview' },
+      classifier: null,
+      selected: null,
+      rungs: [
+        { role: 'primary', modelId: 'local-ollama', family: 'local', readiness: 'offline', checkedAt: null },
+        { role: 'backup', modelId: 'claude-opus-5-6', family: 'anthropic', readiness: 'offline', checkedAt: null },
+      ],
+      preselectedFrontier: false,
+      wouldDispatch: false,
+      blockedBy: ['daemon_offline'],
+      fallbackReason: 'engine_unavailable',
+      estimatedCostRangeUsd: null,
+      costSource: null,
+      priceRev: null,
+      tokenAssumptions: null,
+      rangeBasis: null,
+      policyRev: 'offline',
+      routeLatencyMs: 0,
+      classifierLatencyMs: null,
+    });
+    if (!this._live) return fallback('Daemon offline: start ./ryle daemon for live route dry-run');
+    try {
+      return await this.rpc<DryRunResult>('routing.dryRun', params);
+    } catch (err) {
+      return fallback(err instanceof Error ? err.message : 'routing.dryRun unavailable');
+    }
+  }
+
+  async routingHarnessTelemetry(params: {
+    workspaceId: string;
+    windowDays?: number;
+  }): Promise<HarnessTelemetryResult> {
+    const windowDays = params.windowDays ?? 30;
+    const fallback = (reason: string): HarnessTelemetryResult => ({
+      ok: false,
+      realm: this.realm,
+      workspaceId: params.workspaceId,
+      status: 'unavailable',
+      reason,
+      taskId: 'local_pass_v1',
+      taskRev: 1,
+      windowDays,
+      totalRuns: 0,
+      harnesses: [],
+    });
+    if (!this._live) return fallback('Daemon offline');
+    try {
+      return await this.rpc<HarnessTelemetryResult>('routing.harnessTelemetry', {
+        workspaceId: params.workspaceId,
+        windowDays,
+      });
+    } catch (err) {
+      return fallback(err instanceof Error ? err.message : 'routing.harnessTelemetry unavailable');
+    }
+  }
+
+  async routingParetoMap(params: {
+    workspaceId: string;
+    windowDays?: number;
+    groupBy?: 'model' | 'harness';
+  }): Promise<ParetoResult> {
+    const windowDays = params.windowDays ?? 30;
+    const fallback = (reason: string): ParetoResult => ({
+      ok: false,
+      realm: this.realm,
+      workspaceId: params.workspaceId,
+      status: 'insufficient_data',
+      reason,
+      taskId: 'local_pass_v1',
+      taskRev: 1,
+      cohortId: null,
+      windowDays,
+      points: [],
+      unmatched: [],
+    });
+    if (!this._live) return fallback('Daemon offline');
+    try {
+      return await this.rpc<ParetoResult>('routing.paretoMap', {
+        workspaceId: params.workspaceId,
+        windowDays,
+        groupBy: params.groupBy ?? 'model',
+      });
+    } catch (err) {
+      return fallback(err instanceof Error ? err.message : 'routing.paretoMap unavailable');
+    }
   }
 }
 

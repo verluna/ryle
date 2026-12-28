@@ -1201,3 +1201,205 @@ test('LiveRyleClient verifyMeshPeer and dispatchMeshWorker guard offline state a
     globalThis.fetch = origFetch;
   }
 });
+
+
+test('LiveRyleClient v1.1 classifier and routing RPCs return honest empty/unavailable fallbacks when offline', async () => {
+  const offline = new LiveRyleClient('http://127.0.0.1:1');
+
+  const st = await offline.classifierStatus('ws-acme');
+  assert.equal(st.ok, false);
+  assert.equal(st.status, 'unavailable');
+  assert.equal(st.mode, 'shadow');
+  assert.equal(st.sampleCount, 0);
+  assert.equal(st.requiredSampleCount, 250);
+  assert.equal(st.valBrier, null);
+  assert.equal(st.valEce, null);
+
+  const cls = await offline.classifierClassify({ workspaceId: 'ws-acme', prompt: 'test', kind: 'bool' });
+  assert.equal(cls.ok, false);
+  assert.equal(cls.abstained, true);
+  assert.equal(cls.value, null);
+  assert.equal(cls.probs, null);
+
+  const cal = await offline.classifierCalibrate({ workspaceId: 'ws-acme', windowDays: 30 });
+  assert.equal(cal.ok, false);
+  assert.equal(cal.promoted, false);
+  assert.equal(cal.status, 'insufficient_data');
+
+  const bench = await offline.classifierBenchmark({ workspaceId: 'ws-acme', engines: ['rules-only', 'embed-prototype'] });
+  assert.equal(bench.ok, false);
+  assert.equal(bench.status, 'insufficient_data');
+  assert.deepEqual(bench.arms, []);
+
+  const dry = await offline.routingDryRun({ workspaceId: 'ws-acme', prompt: 'audit sql lock' });
+  assert.equal(dry.ok, false);
+  assert.equal(dry.status, 'unavailable');
+  assert.equal(dry.wouldDispatch, false);
+  assert.equal(dry.estimatedCostRangeUsd, null);
+  assert.ok(dry.blockedBy.includes('daemon_offline'));
+
+  const tel = await offline.routingHarnessTelemetry({ workspaceId: 'ws-acme', windowDays: 30 });
+  assert.equal(tel.ok, false);
+  assert.equal(tel.totalRuns, 0);
+  assert.deepEqual(tel.harnesses, []);
+
+  const par = await offline.routingParetoMap({ workspaceId: 'ws-acme', windowDays: 30, groupBy: 'model' });
+  assert.equal(par.ok, false);
+  assert.equal(par.status, 'insufficient_data');
+  assert.deepEqual(par.points, []);
+});
+
+test('LiveRyleClient dispatches v1.1 classifier/routing RPCs and forwards actionId on callMcpTool', async () => {
+  const seen: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith('/health')) {
+      return new Response(
+        JSON.stringify({ ok: true, app: 'ryle-daemon', daemonId: 'd-v11', authRequired: true }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    const body = JSON.parse(String(init?.body || '{}')) as { method: string; params: Record<string, unknown> };
+    seen.push(body);
+    if (body.method === 'routing.dryRun') {
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          result: {
+            ok: true,
+            realm: 'personal',
+            workspaceId: 'ws-acme',
+            status: 'ready',
+            reason: null,
+            taskId: 'local_pass_v1',
+            taskRev: 1,
+            hygiene: { status: 'clean', codes: [] },
+            rules: { harnessId: 'har-coder', modelId: 'local-ollama', matchedRule: 'default-local' },
+            classifier: null,
+            selected: { harnessId: 'har-coder', modelId: 'local-ollama', decidedBy: 'rules' },
+            rungs: [{ role: 'primary', modelId: 'local-ollama', family: 'local', readiness: 'ready', checkedAt: 1735000000000 }],
+            preselectedFrontier: false,
+            wouldDispatch: true,
+            blockedBy: [],
+            fallbackReason: 'engine_off',
+            estimatedCostRangeUsd: ['0.0000', '0.0000'],
+            costSource: 'local_zero',
+            priceRev: 'v1',
+            tokenAssumptions: { inputTokens: 40, outputTokens: [100, 400] },
+            rangeBasis: 'card_estimate',
+            policyRev: 'p1',
+            routeLatencyMs: 4,
+            classifierLatencyMs: null,
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (body.method === 'mcp.callTool') {
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 2,
+          result: { ok: true, allowed: true, status: 'ok', output: 'done', note: 'verified' },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (body.method === 'session.bootstrap') {
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 3,
+          result: {
+            ollamaDetected: true,
+            ollamaModels: ['qwen2.5-coder:14b'],
+            traceChainVerified: true,
+            traceEntries: 5,
+            capabilities: {},
+            installedPacks: [],
+            routines: {},
+            secretKeys: [],
+            uiState: {
+              activeHarnesses: [
+                {
+                  id: 'har-custom-sql-1',
+                  name: 'SQL Migration Guard',
+                  category: 'Build',
+                  primaryId: 'local-ollama',
+                  backupId: 'claude-opus-5-6',
+                  arbiterId: 'gpt-6.3-astra',
+                  executionMode: 'cli-sub',
+                  triggers: ['migration', 'postgres'],
+                  workspaceScope: 'ws-acme',
+                  boundTools: [{ serverName: 'github', toolName: 'get_pull_request' }],
+                  circuitBreaker: {
+                    maxRetries: 1,
+                    fallbackOnTimeout: false,
+                    strictCrossFamily: true,
+                    allowCloudFallback: false,
+                  },
+                },
+              ],
+            },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(JSON.stringify({ jsonrpc: '2.0', id: 9, result: { ok: true } }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    const live = new LiveRyleClient('http://127.0.0.1:17420');
+    const boot = await live.bootstrap('personal');
+    assert.equal(boot.savedHarnesses?.length, 1);
+    assert.equal(boot.savedHarnesses?.[0].id, 'har-custom-sql-1');
+    assert.deepEqual(boot.savedHarnesses?.[0].triggers, ['migration', 'postgres']);
+    assert.deepEqual(boot.savedHarnesses?.[0].boundTools, [{ serverName: 'github', toolName: 'get_pull_request' }]);
+    assert.equal(boot.savedHarnesses?.[0].circuitBreaker?.allowCloudFallback, false);
+
+    const dry = await live.routingDryRun({ workspaceId: 'ws-acme', prompt: 'format readme' });
+    assert.equal(dry.ok, true);
+    assert.equal(dry.selected?.modelId, 'local-ollama');
+    assert.equal(dry.routeLatencyMs, 4);
+
+    const mcp = await live.callMcpTool({
+      workspaceId: 'ws-acme',
+      serverName: 'github',
+      toolName: 'get_pull_request',
+      arguments: { number: 42 },
+      actionId: 'act-prop-99',
+    });
+    assert.equal(mcp.ok, true);
+
+    const mcpCall = seen.find((s) => s.method === 'mcp.callTool');
+    assert.equal(mcpCall?.params.actionId, 'act-prop-99');
+
+    await live.savePairedEvalCase({
+      workspaceId: 'ws-acme',
+      prompt: 'Explain the race condition',
+      verifierType: 'not_contains',
+      verifierValue: 'Traceback',
+      sourceTurnId: 'u-turn-42',
+    });
+    const pairedCall = seen.find((s) => s.method === 'evals.savePairedCase');
+    assert.equal(pairedCall?.params.sourceTurnId, 'u-turn-42');
+
+    await live.classifierCalibrate({
+      workspaceId: 'ws-acme',
+      windowDays: 30,
+      lambdaUsdPerMs: '0',
+      latencyBudgetMs: 15000,
+    });
+    const calCall = seen.find((s) => s.method === 'classifier.calibrate');
+    assert.equal(calCall?.params.lambdaUsdPerMs, '0');
+    assert.equal(calCall?.params.latencyBudgetMs, 15000);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

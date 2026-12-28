@@ -39,7 +39,7 @@
       "params": { "realm": "personal | work", "workspaceId": "string", "turnId": "string" }
     },
     "state.save": {
-      "description": "Atomically persist a realm-scoped UI state slice (favicons, activeHarnesses, customRoutines, customConnectors, workspaces) under an exclusive realm file lock.",
+      "description": "Atomically persist a realm-scoped UI state slice (favicons, activeHarnesses, customRoutines, customConnectors, workspaces) under an exclusive realm file lock. activeHarnesses is validated and the whole save is rejected if any harness is invalid.",
       "params": { "realm": "personal | work", "key": "favicons | activeHarnesses | customRoutines | customConnectors | workspaces", "value": "any" }
     },
     "fs.list": {
@@ -128,7 +128,7 @@
     },
     "evals.savePairedCase": {
       "description": "Save a held-out verifiable case (prompt + observable verifierSpec) for paired live A/B shadow evaluation.",
-      "params": { "realm": "personal | work", "workspaceId": "string", "caseId": "string?", "prompt": "string", "verifierType": "contains | not_contains | regex | json_keys", "verifierValue": "any" }
+      "params": { "realm": "personal | work", "workspaceId": "string", "caseId": "string?", "prompt": "string", "verifierType": "contains | not_contains | regex | json_keys", "verifierValue": "any", "sourceTurnId": "string? (proves the case came from a real chat turn)" }
     },
     "evals.listPairedCases": {
       "description": "List held-out verifiable paired eval cases for a workspace.",
@@ -312,7 +312,7 @@
     },
     "mcp.callTool": {
       "description": "Execute a workspace-allowlisted stdio MCP tool under Ring-0 gating (capability != disabled, tool in allowedTools, sanitized child env, shared deadline, hygiene.py scan on arguments and untrusted output, trace-audit.jsonl receipt).",
-      "params": { "realm": "personal | work", "workspaceId": "string", "serverName": "string", "toolName": "string", "arguments": "object" }
+      "params": { "realm": "personal | work", "workspaceId": "string", "serverName": "string", "toolName": "string", "arguments": "object", "actionId": "string? (id of the chat-proposed action; single use)" }
     },
     "wallpapers.list": {
       "description": "List custom uploaded environment wallpapers persisted in ~/.ryle/profiles/<realm>/wallpapers/.",
@@ -373,6 +373,41 @@
     "settings.save": {
       "description": "Validate and atomically persist realm settings under exclusive flock and record a trace audit receipt.",
       "params": { "realm": "personal | work", "settings": "RealmSettings" }
+    },
+    "routing.dryRun": {
+      "description": "Simulate chat.send route selection with the same selector, readiness, spend and hygiene gates. Zero tokens, no telemetry or trace writes, no consumed state. status is blocked with blockedBy when chat would not run.",
+      "params": {"realm": "personal | work", "workspaceId": "string", "prompt": "string (1-8000)", "modelMode": "auto | manual", "modelId": "string?", "fastLane": "boolean?", "hasAttachment": "boolean?"},
+      "result": {"ok": "boolean", "realm": "string", "workspaceId": "string", "status": "ready | uncalibrated | insufficient_data | unavailable | blocked | failed", "reason": "string | null", "taskId": "string | null", "taskRev": "number | null", "hygiene": "{ status: clean | medium | quarantine, codes: string[] }", "rules": "{ harnessId, modelId, matchedRule }", "classifier": "ClassifyResult | null", "selected": "{ harnessId, modelId, decidedBy: rules | classifier | user | spend_cap | undo } | null", "rungs": "Array<{ role: primary | backup | arbiter, modelId, family, readiness: ready | not_installed | needs_sign_in | live_cli_disabled | blocked_by_spend_cap | offline | unknown, checkedAt: number | null }>", "preselectedFrontier": "boolean", "wouldDispatch": "boolean", "blockedBy": "string[]", "fallbackReason": "string | null", "estimatedCostRangeUsd": "[string, string] | null", "costSource": "string | null", "priceRev": "string | null", "tokenAssumptions": "{ inputTokens: number, outputTokens: [number, number] } | null", "rangeBasis": "string | null", "policyRev": "string", "routeLatencyMs": "number", "classifierLatencyMs": "number | null"}
+    },
+    "routing.harnessTelemetry": {
+      "description": "Per-harness counts, latency, spend and human-verified solve rate from request_telemetry. preselectedFrontier counts keyword picks; escalation counts local attempts that failed and fell back.",
+      "params": {"realm": "personal | work", "workspaceId": "string", "windowDays": "number (1-90, default 30)"},
+      "result": {"ok": "boolean", "realm": "string", "workspaceId": "string", "status": "ready | uncalibrated | insufficient_data | unavailable | blocked | failed", "reason": "string | null", "taskId": "string | null", "taskRev": "number | null", "windowDays": "number", "totalRuns": "number", "harnesses": "Array<{ harnessId, runs, respondedN, failedN, interruptedN, simulatedN, localRespondedRate: number | null, verifiedN, localSolveRate: number | null, preselectedFrontierN, preselectedFrontierRate: number | null, escalationN, escalationDenominator, escalationRate: number | null, p50LatencyMs: number | null, p95LatencyMs: number | null, latencyN, measuredUsd: string, calculatedUsd: string, unknownCostCount, p316: { advisory: boolean, threshold: number, n: number } | null }>"}
+    },
+    "routing.paretoMap": {
+      "description": "Cost versus verified pass rate over identical paired cases. Models without 5 shared cases are listed in unmatched; unknown cost is never plotted.",
+      "params": {"realm": "personal | work", "workspaceId": "string", "windowDays": "number (1-365, default 90)", "groupBy": "model"},
+      "result": {"ok": "boolean", "realm": "string", "workspaceId": "string", "status": "ready | uncalibrated | insufficient_data | unavailable | blocked | failed", "reason": "string | null", "taskId": "string | null", "taskRev": "number | null", "cohortId": "string | null", "windowDays": "number", "points": "Array<{ id, label, n, passes, quality: number | null, quality95: [number, number] | null, costUsd: string | null, cost95: [string, string] | null, knownCostN, unknownCostCount, costSource, dominated: boolean | null, status: frontier | dominated | insufficient_data | unknown_cost | missing_bounds }>", "unmatched": "Array<{ id, n, reason }>"}
+    },
+    "classifier.status": {
+      "description": "Engine availability, mode, promoted head metrics and progress toward the evidence floor for one workspace.",
+      "params": {"realm": "personal | work", "workspaceId": "string", "windowDays": "number?"},
+      "result": {"ok": "boolean", "realm": "string", "workspaceId": "string", "status": "ready | uncalibrated | insufficient_data | unavailable | blocked | failed", "reason": "string | null", "taskId": "string | null", "taskRev": "number | null", "engine": "off | embed-prototype | qwen-single-token | sidecar | jev-cloud", "mode": "shadow | active", "minConfidence": "number", "minMargin": "number", "engines": "Array<{ id, available: boolean, modelTag: string | null, reason: string | null }>", "headId": "string | null", "modelDigest": "string | null", "labelOrder": "string[]", "suiteSha256": "string | null", "trainedAt": "number | null", "sampleCount": "number", "requiredSampleCount": "number", "counts": "Counts", "labelSources": "{ traffic: number, curated: number }", "valBrier": "number | null", "valEce": "number | null", "valAccuracy": "number | null", "keyBackend": "macOS Keychain | ephemeral", "invalidationReason": "string | null"}
+    },
+    "classifier.classify": {
+      "description": "One typed local decision. Uncalibrated engines return a preview value with null probabilities; single-token engines return probabilities over the allowed labels only. A bool without a question answers the local-eligibility task.",
+      "params": {"realm": "personal | work", "workspaceId": "string", "prompt": "string (1-8000)", "kind": "choice | score | bool", "question": "string?", "options": "string[]? (choice, 2-16)", "levels": "string[]? (score, 2-10)", "levelValues": "number[]?", "engine": "string?"},
+      "result": {"ok": "boolean", "realm": "string", "workspaceId": "string", "status": "ready | uncalibrated | insufficient_data | unavailable | blocked | failed", "reason": "string | null", "taskId": "string | null", "taskRev": "number | null", "kind": "choice | score | bool", "engine": "string", "headId": "string | null", "modelDigest": "string | null", "value": "string | boolean | null", "labelOrder": "string[]", "rawScores": "number[] | null", "probs": "number[] | null", "confidence": "number | null", "margin": "number | null", "pTrue": "number | null", "expectedRank": "number | null", "expectedValue": "number | null", "calibrated": "boolean", "abstained": "boolean", "probabilityScope": "task | allowed_labels_only | null", "fallbackUsed": "boolean", "fallbackReason": "string | null", "latencyMs": "number"}
+    },
+    "classifier.calibrate": {
+      "description": "Fit on training groups, scale on calibration groups and judge once on a locked audit split. Promotes only if every gate passes; otherwise the live head is unchanged. Only real chat traffic is audited and each audit group is used once. lambdaUsdPerMs is required to promote; 0 states a cash-only comparison.",
+      "params": {"realm": "personal | work", "workspaceId": "string", "windowDays": "number?", "lambdaUsdPerMs": "decimal string?", "latencyBudgetMs": "number? (required when lambdaUsdPerMs is 0)"},
+      "result": {"ok": "boolean", "realm": "string", "workspaceId": "string", "status": "ready | uncalibrated | insufficient_data | unavailable | blocked | failed", "reason": "string | null", "taskId": "string | null", "taskRev": "number | null", "candidateId": "string | null", "previousHeadId": "string | null", "promoted": "boolean", "counts": "Counts", "suiteSha256": "string | null", "splitSha256": "string | null", "thresholds": "Record<string, number>", "valBrier": "number | null", "valEce": "number | null", "valAccuracy": "number | null", "classwiseEce": "Record<string, number> | null", "p95LatencyMs": "number | null", "baselineBrier": "number | null", "baselines": "Array<{ name, n, brier, deltaBrier, delta95 }>", "bins": "Bin[]", "coverage": "number | null", "newFailureCount": "number | null", "safetyRegressionCount": "number | null", "economics": "Economics | null", "p316ProjectedDeltaUsd": "string | null", "failedGates": "string[]"}
+    },
+    "classifier.benchmark": {
+      "description": "Compare engines on one shared set of stored labels. Groups the promoted head has already seen are excluded for every arm.",
+      "params": {"realm": "personal | work", "workspaceId": "string", "engines": "Array<rules-only | embed-prototype | qwen-single-token | sidecar | jev-cloud>", "windowDays": "number?"},
+      "result": {"ok": "boolean", "realm": "string", "workspaceId": "string", "status": "ready | uncalibrated | insufficient_data | unavailable | blocked | failed", "reason": "string | null", "taskId": "string | null", "taskRev": "number | null", "cohortId": "string | null", "counts": "Counts", "arms": "Array<{ engine, n, predictedN, acceptedN, accuracy, acceptedAccuracy, brier, ece, bins, kappa, kappaN, latencyN, medianLatencyMs, economics }>", "frontier": "ParetoPoint[]", "excludedCounts": "Record<string, number>"}
     }
   }
 }

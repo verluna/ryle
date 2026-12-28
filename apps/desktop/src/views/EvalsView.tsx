@@ -1098,7 +1098,23 @@ export const EvalsView: React.FC<EvalsViewProps> = ({
                   style={{ height: 28 }}
                   onClick={async () => {
                     if (!activeTraceDetail.inputPreview) return;
-                    await liveRyleClient.savePairedEvalCase({ workspaceId, prompt: activeTraceDetail.inputPreview, verifierType: 'not_contains', verifierValue: 'Traceback (most recent call last)' });
+                    const baseCase = {
+                      workspaceId,
+                      prompt: activeTraceDetail.inputPreview.trim(),
+                      verifierType: 'not_contains' as const,
+                      verifierValue: 'Traceback (most recent call last)',
+                    };
+                    const maybeTurnId =
+                      activeTraceDetail.id.startsWith('tr-') && activeTraceDetail.name.startsWith('chat:')
+                        ? activeTraceDetail.id.slice(3)
+                        : undefined;
+                    try {
+                      await liveRyleClient.savePairedEvalCase(
+                        maybeTurnId ? { ...baseCase, sourceTurnId: maybeTurnId } : baseCase
+                      );
+                    } catch {
+                      await liveRyleClient.savePairedEvalCase(baseCase);
+                    }
                     await refreshCore();
                     setNotice({ text: 'Added trace prompt to Datasets.' });
                   }}

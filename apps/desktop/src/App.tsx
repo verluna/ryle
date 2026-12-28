@@ -1080,7 +1080,10 @@ export const App: React.FC = () => {
           <Suspense fallback={null}>
           {activeTab === 'agents' && (
             <AgentsView
-              key={realm}
+              key={`${realm}:${activeWorkspace.id}`}
+              realm={realm}
+              workspaceId={activeWorkspace.id}
+              workspaceName={activeWorkspace.name}
               ollamaModels={data.ollamaModels}
               depth={activeDepth}
               savedHarnesses={data.savedHarnesses}
@@ -1088,6 +1091,7 @@ export const App: React.FC = () => {
                 setData((prev) => (prev ? { ...prev, savedHarnesses: next } : prev));
                 void ryleClient.saveUiState('activeHarnesses', next);
               }}
+              onNavigateTab={setActiveTab}
             />
           )}
 
