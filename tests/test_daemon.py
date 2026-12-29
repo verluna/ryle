@@ -6,10 +6,18 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from ryle import daemon
+from ryle import daemon, shadow_eval
 
 
 class TestRyleDaemon(unittest.TestCase):
+    def setUp(self) -> None:
+        for target, name, val in (
+            (shadow_eval, "_KEY", b"k" * 32), (shadow_eval, "_KEY_BACKEND", "macOS Keychain"), (daemon, "_keychain_status", lambda args: "missing"),
+        ):  # never the real Keychain
+            p = mock.patch.object(target, name, val)
+            p.start()
+            self.addCleanup(p.stop)
+
     def test_realm_isolation_and_traversal_guard(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
