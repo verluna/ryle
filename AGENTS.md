@@ -42,4 +42,5 @@ Apply Ponytail (`full` mode) on every code change in this repository (Python, Ty
 - Ship the smallest complete diff that solves the exact task; skip unasked options, wrappers, and "for later" abstractions.
 - Reuse existing codebase modules and platform/standard library features first; never add a third-party dependency for a few lines.
 - Every non-trivial change must leave at least one small deterministic test or self-check, and mark known shortcuts with `shortcut: <limit>, <when to upgrade>`.
+- Every new Market pack needs its own cover: follow [`.claude/skills/market-cover/SKILL.md`](./.claude/skills/market-cover/SKILL.md). A test fails without it.
 - Keep security, trust-boundary validation, and error handling intact; end replies with 1 to 2 lines noting what was skipped and any risk.
