@@ -30,10 +30,11 @@
         "modelId": "string",
         "effort": "low | med | high",
         "attachment": "{ name: string, topicName: string } | null",
-        "citations": "Array<{ docId: string, topicId: string, title: string, docRevision: string, page: number, startChar: number, endChar: number }>",
+        "citations": "Array<{ topicId: string, docId: string, docRevision: string, startChar: number, endChar: number }> (max 4; title, page and quote are ignored)",
         "fastLane": "boolean",
         "executeLiveCli": "boolean"
-      }
+      },
+      "result": {"includedCitations": "Array<{ topicId, docId, docRevision, startChar, endChar, title, page, verified: true, current: boolean, source: staged | harness }> (what the answering model really received)", "rejectedCitations": "Array<{ index: number, reason: invalid | not_found | snapshot_changed | blocked_by_hygiene | over_budget | model_has_tools }> (model_has_tools: this app cannot switch off its tools, so it never gets document text; today that is Codex)", "research": "{ status: off | used | no_relevant_match | withheld_from_cloud | unavailable, topicsSearched: string[], skippedTopics: Array<{ topicId, reason: topic_missing | unreadable }> }"}
     },
     "chat.undoHandover": {
       "description": "Record an immutable handover reversal receipt preserving historical model and spend, and route the next turn in this workspace local-only.",
@@ -41,7 +42,7 @@
     },
     "state.save": {
       "description": "Atomically persist a realm-scoped UI state slice under an exclusive realm file lock. activeHarnesses, repoGroups and the ids of workspaces are validated and the whole save is rejected if any entry is invalid. For activeHarnesses, send the expectedRevision from session.bootstrap or the last save: if the harnesses changed since, the save fails with REVISION_CONFLICT and nothing is written.",
-      "params": {"realm": "personal | work", "key": "favicons | activeHarnesses | customRoutines | customConnectors (deprecated: display labels only) | workspaces | repoGroups", "value": "any; HarnessConfig[] (max 40) for activeHarnesses; RepoGroup[] (max 40) for repoGroups", "expectedRevision": "number? (activeHarnesses only)"},
+      "params": {"realm": "personal | work", "key": "favicons | activeHarnesses | customRoutines | customConnectors (deprecated: display labels only) | workspaces | repoGroups", "value": "any; HarnessConfig[] (max 40) for activeHarnesses, with optional researchTopics: Array<{ workspaceId, topicId }> (max 20) and researchCloudAllowed: boolean (default false, refused with executionMode local); RepoGroup[] (max 40) for repoGroups", "expectedRevision": "number? (activeHarnesses only)"},
       "result": {"ok": "boolean", "key": "string", "activeHarnessesRevision": "number"},
       "types": {"HarnessConfig": "{ id, primaryId, backupId, arbiterId?: string | null, executionMode?: cli-sub | api-key | local, name?, category?, summary?, intentLabel?, baseId?, qualityCheckPreset?, enabled?: boolean (default true), workspaceScope?: all | <workspaceId>, workspaceScopes?: string[] (max 20; when non-empty it governs and workspaceScope is dropped), triggers?: string[] (custom harnesses only), boundTools?: Array<{ serverName, toolName }>, circuitBreaker?: { maxRetries?: 0-2, fallbackOnTimeout?, strictCrossFamily?, allowCloudFallback? } }", "RepoGroup": "{ id, name, workspaceIds: string[] (max 100) }; visual only, never grants access or affects routing"}
     },
@@ -120,17 +121,65 @@
       "params": {"realm": "personal | work (required)"},
       "result": {"ok": "boolean", "tools": "Array<{ id: poppler | agent-browser | local-voice | docling | blood, title, usedIn: chat | research, summary, install: string[] (commands to copy), note: string | null, license, repoUrl, found: boolean, missing: string | null, files: Array<{ name, found: boolean, path: string | null }> }>", "checkedAt": "number (ms)"}
     },
-    "research.ingestDocument": {
-      "description": "Sanitize and index an approved document into a realm- and workspace-scoped SQLite FTS5 TopicCorpusIndex.",
-      "params": { "realm": "personal | work", "workspaceId": "string", "topicId": "string", "docId": "string", "title": "string", "stratum": "string", "text": "string" }
+    "research.listTopics": {
+      "description": "List the topics of one workspace. All research.* calls refuse unknown fields, a missing realm or workspace, and a workspace that is not saved in that realm. Errors start with a code: WORKSPACE_NOT_SAVED, WORKSPACE_CASE_CONFLICT, TOPIC_NOT_FOUND, TOPIC_EXISTS, DOCUMENT_NOT_FOUND, INVALID_ID, CORPUS_UNREADABLE, EMBEDDING_FAILED, LIMIT_EXCEEDED, UPSTREAM_REDIRECT, UPSTREAM_TOO_LARGE, UPSTREAM_ERROR.",
+      "params": {"realm": "personal | work (required)", "workspaceId": "string (required, saved in this realm)"},
+      "result": {"ok": "boolean", "topics": "Array<{ topicId, name, createdAt: number | null, docCount, chunkCount, unembeddedChunks, pinnedEmbeddingModel: string | null, embeddingState: ready | keyword_only | incomplete | mismatch }>", "activeEmbeddingModel": "string | null"}
     },
-    "research.importPaper": {
-      "description": "Fetch paper metadata & abstract strictly from export.arxiv.org or api.crossref.org by ArXiv ID or DOI, run hygiene quarantine scan, and index into the workspace SQLite corpus with verbatim icm.py span verification.",
-      "params": { "realm": "personal | work", "workspaceId": "string", "topicId": "string", "identifier": "string" }
+    "research.createTopic": {
+      "description": "Create a topic. At most 100 per workspace.",
+      "params": {"realm": "personal | work (required)", "workspaceId": "string (required, saved in this realm)", "name": "string (1-80)", "topicId": "string? (letters, digits, dot, dash, underscore; max 64; not all; generated when missing)"},
+      "result": {"ok": "boolean", "topic": "{ topicId, name, createdAt: number | null, docCount, chunkCount, unembeddedChunks, pinnedEmbeddingModel: string | null, embeddingState: ready | keyword_only | incomplete | mismatch }"}
+    },
+    "research.renameTopic": {
+      "description": "Rename a topic. Its id and all links stay the same.",
+      "params": {"realm": "personal | work (required)", "workspaceId": "string (required, saved in this realm)", "topicId": "string", "name": "string (1-80)"},
+      "result": {"ok": "boolean", "topic": "{ topicId, name, createdAt: number | null, docCount, chunkCount, unembeddedChunks, pinnedEmbeddingModel: string | null, embeddingState: ready | keyword_only | incomplete | mismatch }"}
+    },
+    "research.deleteTopic": {
+      "description": "Remove the harness links to a topic, then its index, then its stored sources. Repeating the call finishes an interrupted one.",
+      "params": {"realm": "personal | work (required)", "workspaceId": "string (required, saved in this realm)", "topicId": "string"},
+      "result": {"ok": "boolean", "removedDocuments": "number", "unlinkedHarnessIds": "string[]", "activeHarnessesRevision": "number"}
+    },
+    "research.listDocuments": {
+      "description": "List indexed documents, newest first.",
+      "params": {"realm": "personal | work (required)", "workspaceId": "string (required, saved in this realm)", "topicId": "string?", "stratum": "your-docs | notebooklm | papers?"},
+      "result": {"ok": "boolean", "documents": "Array<{ topicId, docId, title, stratum: your-docs | notebooklm | papers, docRevision, chunkCount, pageCount: number | null, ocrEngine: string | null, partial: boolean, abstractOnly: boolean, indexedAt: number | null, preview }>"}
+    },
+    "research.getDocument": {
+      "description": "Read a piece of the stored source after checking its hash. An edited source returns verified false and no text. Offsets count Unicode characters, not JavaScript string units, so show span.before, quote and after instead of slicing.",
+      "params": {"realm": "personal | work (required)", "workspaceId": "string (required, saved in this realm)", "topicId": "string", "docId": "string", "docRevision": "string? (default: the current one)", "offset": "number? (default 0)", "limit": "number? (1-20000, default 20000)", "span": "{ startChar: number, endChar: number }?"},
+      "result": {"ok": "boolean", "document": "{ topicId, docId, title, stratum: your-docs | notebooklm | papers, docRevision, chunkCount, pageCount: number | null, ocrEngine: string | null, partial: boolean, abstractOnly: boolean, indexedAt: number | null, preview, current: boolean }", "verified": "boolean", "totalChars": "number", "offset": "number", "text": "string", "nextOffset": "number | null", "span": "{ before, quote, after, page } | null"}
+    },
+    "research.deleteDocument": {
+      "description": "Delete a document, all its revisions and every trace of its text in the database file.",
+      "params": {"realm": "personal | work (required)", "workspaceId": "string (required, saved in this realm)", "topicId": "string", "docId": "string"},
+      "result": {"ok": "boolean", "removedRevisions": "number"}
+    },
+    "research.reindexTopic": {
+      "description": "Embed a topic with the active embedding model for at most about 15 seconds. Repeat until done. Search uses the old index until the last step.",
+      "params": {"realm": "personal | work (required)", "workspaceId": "string (required, saved in this realm)", "topicId": "string"},
+      "result": {"ok": "boolean", "status": "done | in_progress | unavailable", "embeddedChunks": "number", "totalChunks": "number", "embeddingModel": "string | null"}
     },
     "research.queryTopic": {
-      "description": "Run Hybrid RAG (SQLite FTS5 BM25 + optional local Ollama embeddings) scoped to a Topic Cluster and verify every citation span.",
-      "params": { "realm": "personal | work", "workspaceId": "string", "topicId": "string", "query": "string", "retrievalMode": "hybrid | intent | keyword" }
+      "description": "Search one topic or all topics of a workspace. Results of several topics are merged by their place in each topic. unconfigured means that this workspace has no topics yet.",
+      "params": {"realm": "personal | work (required)", "workspaceId": "string (required, saved in this realm)", "topicId": "string | all", "query": "string (1-1000)", "retrievalMode": "hybrid | intent | keyword?", "topK": "number? (1-20, default 5)"},
+      "result": {"ok": "boolean", "status": "ok | empty | unconfigured | unavailable | embedding_mismatch", "reason": "string | null", "hits": "Array<{ topicId, docId, docRevision, title, stratum, page, text, startChar, endChar, rank (1 is best), matchedBy: Array<keyword | meaning>, verified: boolean, partial: boolean, ocrEngine: string | null }> (start_char, end_char and relevanceScore are deprecated)", "topics": "Array<{ topicId, modeUsed: hybrid | intent | keyword | skipped, embeddingState }>", "modeUsed": "string? (deprecated: use topics)", "embeddingsConfigured": "boolean (deprecated: use topics)", "embeddingModel": "string | null (deprecated: use topics)", "pinnedEmbeddingModel": "string? | null (deprecated: use listTopics)", "embeddingMismatch": "boolean? (deprecated: use topics)", "source": "daemon", "realm": "string"}
+    },
+    "research.ingestDocument": {
+      "description": "Check, index and store pasted text in an existing topic. A failure leaves nothing behind.",
+      "params": {"realm": "personal | work (required)", "workspaceId": "string (required, saved in this realm)", "topicId": "string", "text": "string (max 2000000 characters)", "docId": "string? (an existing id gets a new revision)", "title": "string? (max 300)", "stratum": "your-docs | notebooklm | papers?"},
+      "result": {"status": "indexed | quarantined", "docId": "string", "topicId": "string", "docRevision": "string | null (first 12 hex digits of the SHA-256 of the text)", "chunkCount": "number", "unembeddedChunks": "number? (above 0: re-index to find this document by meaning)", "codes": "string[]? (why it was blocked)", "embeddingModel": "string | null", "source": "daemon", "realm": "string", "workspaceId": "string"}
+    },
+    "research.ingestFile": {
+      "description": "Read text from a PDF, DOCX, image or text file on this Mac, then check, index and store it. Max 10 MB.",
+      "params": {"realm": "personal | work (required)", "workspaceId": "string (required, saved in this realm)", "topicId": "string", "fileName": "string", "fileBase64": "string (plain or data URL)", "docId": "string?", "title": "string?", "stratum": "your-docs | notebooklm | papers?"},
+      "result": {"status": "indexed | quarantined", "docId": "string", "topicId": "string", "docRevision": "string | null (first 12 hex digits of the SHA-256 of the text)", "chunkCount": "number", "unembeddedChunks": "number? (above 0: re-index to find this document by meaning)", "codes": "string[]? (why it was blocked)", "embeddingModel": "string | null", "source": "daemon", "realm": "string", "workspaceId": "string", "fileName": "string", "pageCount": "number", "ocrEngine": "string", "partial": "boolean", "preview": "string"}
+    },
+    "research.importPaper": {
+      "description": "Fetch title, authors and abstract by arXiv ID or DOI from export.arxiv.org or api.crossref.org. Redirects are refused, and the full paper is never downloaded.",
+      "params": {"realm": "personal | work (required)", "workspaceId": "string (required, saved in this realm)", "topicId": "string", "identifier": "string"},
+      "result": {"status": "indexed | quarantined", "docId": "string", "topicId": "string", "docRevision": "string | null (first 12 hex digits of the SHA-256 of the text)", "chunkCount": "number", "unembeddedChunks": "number? (above 0: re-index to find this document by meaning)", "codes": "string[]? (why it was blocked)", "embeddingModel": "string | null", "source": "daemon", "realm": "string", "workspaceId": "string", "kind": "arxiv | doi", "identifier": "string", "abstractOnly": "true", "title": "string", "authors": "string[]", "year": "string", "url": "string", "preview": "string"}
     },
     "memory.list": {
       "description": "List realm-isolated refine.py refinements, temporal Memory Vault facts, and exact MEMORY.md byte budget (8,192 B cap).",
@@ -318,10 +367,6 @@
       "description": "Return structured SQLite request telemetry summaries (counts, median latency, escalation numerator/denominator, known spend, unknown cost count, and last route) for the active realm.",
       "params": { "realm": "personal | work", "workspaceId": "string", "windowDays": "number" }
     },
-    "research.ingestFile": {
-      "description": "Locally extract UTF-8 text and page boundaries from a PDF, DOCX, or text/markdown upload (base64, max 10 MB), scan with hygiene.py, and index into the realm/workspace/topic SQLite FTS5 + embedding corpus.",
-      "params": { "realm": "personal | work", "workspaceId": "string", "topicId": "string", "fileName": "string", "fileBase64": "string", "title": "string", "stratum": "string" }
-    },
     "mcp.listTools": {
       "description": "Start or contact an MCP server that has discovery consent, read its tool list and scan it with hygiene.py. This is the real connection test. Only the token key saved with the server is used.",
       "params": {"realm": "personal | work", "workspaceId": "string", "transport": "stdio | http", "endpoint": "string", "tokenSecretKey": "string? (http only)"}
@@ -411,7 +456,7 @@
     "routing.dryRun": {
       "description": "Simulate chat.send route selection with the same selector, readiness, spend and hygiene gates. Zero tokens, no telemetry or trace writes, no consumed state. status is blocked with blockedBy when chat would not run.",
       "params": {"realm": "personal | work", "workspaceId": "string", "prompt": "string (1-8000)", "modelMode": "auto | manual", "modelId": "string?", "fastLane": "boolean?", "hasAttachment": "boolean?"},
-      "result": {"ok": "boolean", "realm": "string", "workspaceId": "string", "status": "ready | uncalibrated | insufficient_data | unavailable | blocked | failed", "reason": "string | null (blockedBy[0], or all_harnesses_disabled_fallback | no_enabled_match when a switched-off harness sent the prompt to this Mac)", "taskId": "string | null", "taskRev": "number | null", "hygiene": "{ status: clean | medium | quarantine, codes: string[] }", "rules": "{ harnessId, modelId, matchedRule }", "classifier": "ClassifyResult | null", "selected": "{ harnessId, modelId, decidedBy: rules | classifier | user | spend_cap | undo } | null", "rungs": "Array<{ role: primary | backup | arbiter, modelId, family, readiness: ready | not_installed | needs_sign_in | live_cli_disabled | blocked_by_spend_cap | offline | unknown, checkedAt: number | null }>", "preselectedFrontier": "boolean", "wouldDispatch": "boolean", "blockedBy": "string[]", "fallbackReason": "string | null", "estimatedCostRangeUsd": "[string, string] | null", "costSource": "string | null", "priceRev": "string | null", "tokenAssumptions": "{ inputTokens: number, outputTokens: [number, number] } | null", "rangeBasis": "string | null", "policyRev": "string", "routeLatencyMs": "number", "classifierLatencyMs": "number | null", "matchedTrigger": "string | null", "familyChecks": "Array<{ fromRole, toRole, status: different | same | unknown }> (empty for a single model)", "activeBoundTools": "Array<{ serverName, toolName, safetyPosture: read_only | ask_before_write | full }>", "appliedSkills": "string[]", "skippedSkills": "Array<{ skillId, reason: missing | unreadable | too_long | blocked_by_hygiene }>", "disabledHarnessesSkipped": "string[]", "plainSummary": "string"}
+      "result": {"ok": "boolean", "realm": "string", "workspaceId": "string", "status": "ready | uncalibrated | insufficient_data | unavailable | blocked | failed", "reason": "string | null (blockedBy[0], or all_harnesses_disabled_fallback | no_enabled_match when a switched-off harness sent the prompt to this Mac)", "taskId": "string | null", "taskRev": "number | null", "hygiene": "{ status: clean | medium | quarantine, codes: string[] }", "rules": "{ harnessId, modelId, matchedRule }", "classifier": "ClassifyResult | null", "selected": "{ harnessId, modelId, decidedBy: rules | classifier | user | spend_cap | undo } | null", "rungs": "Array<{ role: primary | backup | arbiter, modelId, family, readiness: ready | not_installed | needs_sign_in | live_cli_disabled | blocked_by_spend_cap | offline | unknown, checkedAt: number | null }>", "preselectedFrontier": "boolean", "wouldDispatch": "boolean", "blockedBy": "string[]", "fallbackReason": "string | null", "estimatedCostRangeUsd": "[string, string] | null", "costSource": "string | null", "priceRev": "string | null", "tokenAssumptions": "{ inputTokens: number, outputTokens: [number, number] } | null", "rangeBasis": "string | null", "policyRev": "string", "routeLatencyMs": "number", "classifierLatencyMs": "number | null", "matchedTrigger": "string | null", "familyChecks": "Array<{ fromRole, toRole, status: different | same | unknown }> (empty for a single model)", "activeBoundTools": "Array<{ serverName, toolName, safetyPosture: read_only | ask_before_write | full }>", "appliedSkills": "string[]", "skippedSkills": "Array<{ skillId, reason: missing | unreadable | too_long | blocked_by_hygiene }>", "research": "{ status: off | used | no_relevant_match | withheld_from_cloud | unavailable, topicsSearched: string[], skippedTopics: Array<{ topicId, reason: topic_missing | unreadable }>, wouldInclude: Array<{ topicId, docId, docRevision, startChar, endChar, title, page, verified: true, current: boolean, source: staged | harness }> }", "disabledHarnessesSkipped": "string[]", "plainSummary": "string"}
     },
     "routing.harnessTelemetry": {
       "description": "Per-harness counts, latency, spend and human-verified solve rate from request_telemetry. preselectedFrontier counts keyword picks; escalation counts local attempts that failed and fell back.",
