@@ -1,0 +1,62 @@
+{
+  "private-local": {
+    "kind": "harnesses",
+    "idea": "The content never leaves the box.",
+    "subject": "one low rectangular box of charred black cedar with thick walls and visible dovetail corners, no openings in its sides. Inside it sits one single cube of pale raw hinoki. A flat charred cedar lid is slid about three quarters of the way closed in its grooves, so the pale cube is still just visible in the remaining gap"
+  },
+  "careful-migrations": {
+    "kind": "harnesses",
+    "idea": "A heavy stack moves over one layer at a time, in order, with nothing dropped.",
+    "subject": "a stack being moved carefully from one stand to another. On the left, a low charred cedar stand carries two thick square slabs of charred cedar, neatly stacked. On the right, an identical low stand is still empty. Exactly halfway between them, one more identical thick slab with pale raw hinoki edges rests level on two slim matte black steel supports, in transit. Three slabs in total"
+  },
+  "quick-questions": {
+    "kind": "harnesses",
+    "idea": "A short crossing needs only a small plank. The big beam stays unused.",
+    "subject": "a tiny footbridge. Two low, wide charred cedar blocks stand side by side with an open gap between them. One short thin plank of pale raw hinoki lies flat across the top of both blocks and spans the gap. The pale plank is the brightest and most visible object in the picture. Far behind it in the shadow lies one massive, long, thick charred cedar beam, unused"
+  },
+  "review-and-ship-stack": {
+    "kind": "harnesses",
+    "idea": "The work passes two different inspectors before it leaves.",
+    "subject": "two upright square frames standing one after the other on the bench, seen from a three-quarter side view, with a wide empty space between them. The left frame is thick charred black cedar. The right frame has the same size and is dark blue-black gunblued steel. One straight square bar of pale raw hinoki lies level on two low matte black steel supports and passes through the middle of the left frame without touching it. The bar ends in the open space between the frames. It does not reach the right frame, whose opening is completely empty"
+  },
+  "small-diffs": {
+    "kind": "skills",
+    "idea": "One small piece changes. The rest of the beam is untouched.",
+    "subject": "one long, straight, perfect beam of charred black cedar lying across the bench. In its middle, one single small rectangular notch has been cut out. One small block of pale raw hinoki, exactly the size of the notch, is held a few millimeters above it on two hair-thin matte black steel supports, ready to go in. Everything else on the beam is untouched"
+  },
+  "show-your-checks": {
+    "kind": "skills",
+    "idea": "What was tested is seated. What is assumed lies beside it, loose.",
+    "subject": "one wide flat board of charred black cedar with one deep straight groove dividing it into a left half and a right half. On the left half, exactly three short round pegs of pale raw hinoki stand firmly seated in three holes in a row. On the right half, there are exactly two empty holes, and two identical pegs lie loose on their sides next to them"
+  },
+  "plain-writing": {
+    "kind": "skills",
+    "idea": "The filler is planed away. One clean line remains.",
+    "subject": "one single straight, slender, perfectly smooth batten of pale raw hinoki lying across a wide plank of charred black cedar. Next to it lies a small loose pile of thin, translucent, tightly curled hinoki wood shavings that were just planed off"
+  },
+  "blood-lang": {
+    "kind": "skills",
+    "idea": "Few parts, tightly locked. The red lacquer says: experimental.",
+    "subject": "one small, dense Japanese interlocking wooden burr puzzle made of six short square bars that lock together without glue, seen as one compact block. Five bars are charred black cedar with pale raw hinoki end faces. One bar is finished in deep, dark oxblood red urushi lacquer with a soft satin sheen and is pulled out halfway toward the viewer"
+  },
+  "review-and-ship": {
+    "kind": "skills",
+    "idea": "Everything has its place in the case. Nothing ships while one is empty.",
+    "subject": "one shallow open joiner's case of charred black cedar with five precisely fitted recesses, seen from slightly above. Four recesses each hold one different small hand tool or part made of pale raw hinoki: a square, a round disc, a long wedge, a small mallet. The fifth recess, on the right, is still empty. The flat lid of the case leans behind it"
+  },
+  "github-readonly": {
+    "kind": "plugins",
+    "idea": "A steel window to look through. It does not touch the wood.",
+    "subject": "on the left, a neat stack of five thin charred black cedar boards with pale raw hinoki edges, like a stack of files. In front of it and slightly to the right stands one slim upright square viewing frame of smooth gunblued blue-black machined steel with a bright milled edge, like a viewfinder, on its own small steel foot. The frame is empty, you look through it at the boards. A clear gap separates the steel from the wood, they do not touch"
+  },
+  "exact-answers": {
+    "kind": "evals",
+    "idea": "One socket, one shape that fits.",
+    "subject": "one low block of charred black cedar with one single triangular socket cut into its top, the inside of the socket is pale raw hinoki. Directly above the socket, one triangular peg of pale raw hinoki is held on one hair-thin matte black steel support, aligned and ready. In front of the block, one round peg and one square peg of the same pale wood lie on their sides, set aside because they do not fit"
+  },
+  "follow-the-format": {
+    "kind": "evals",
+    "idea": "The answer must match the outline, step for step.",
+    "subject": "two flat thick wooden pieces lying on the bench, facing each other. The left piece is charred black cedar and its right edge is cut into a precise staircase outline with exactly three square steps. The right piece is pale raw hinoki and its left edge is cut into exactly the matching staircase outline. The two outlines line up perfectly, with a narrow even gap between them"
+  }
+}

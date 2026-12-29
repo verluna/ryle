@@ -5778,7 +5778,7 @@ button {
 
 .mkt-card-art {
   position: relative;
-  height: 118px;
+  aspect-ratio: 21 / 9;
   overflow: hidden;
   border-bottom: 1px solid var(--border-hairline);
   background: var(--bg-recessed);
@@ -5804,7 +5804,16 @@ button {
   border: 1px solid rgba(255, 255, 255, 0.14);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
+  /* A barely visible halo in the color of the category. Light covers need more to show it at all */
+  box-shadow: 0 0 22px 3px rgb(var(--mkt-glow) / var(--mkt-glow-alpha, 0.2));
 }
+
+.mkt-card-art.light { --mkt-glow-alpha: 0.55; }
+
+.mkt-kind-badge.harnesses { --mkt-glow: 255 178 102; }
+.mkt-kind-badge.skills { --mkt-glow: 126 231 176; }
+.mkt-kind-badge.plugins { --mkt-glow: 110 178 255; }
+.mkt-kind-badge.evals { --mkt-glow: 190 150 255; }
 
 .mkt-card-body {
   padding: 13px 14px;

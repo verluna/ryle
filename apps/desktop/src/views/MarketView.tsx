@@ -37,9 +37,8 @@ const KIND_LABELS: Record<MarketPackKind, string> = {
   evals: 'Eval Pack',
 };
 
-function artPath(tone: 'dark' | 'light', kind: MarketPackKind | 'hero'): string {
-  const file = kind === 'plugins' ? 'mcp' : kind;
-  return `/art/market/${tone}/${file}.webp`;
+function coverPath(tone: 'dark' | 'light', packId: string): string {
+  return `/art/market/${tone}/packs/${packId}.webp`;
 }
 
 function DiamondMark({ state }: { state: 'on' | 'off' }) {
@@ -372,7 +371,7 @@ export const MarketView: React.FC<MarketViewProps> = ({
                 </div>
               </div>
               <div className="mkt-hero-art">
-                <img src={artPath(artTone, 'hero')} alt="Ryle Dry Fit five-part timber joinery" />
+                <img src={`/art/market/${artTone}/hero.webp`} alt="Ryle Dry Fit five-part timber joinery" />
               </div>
             </div>
 
@@ -449,9 +448,9 @@ export const MarketView: React.FC<MarketViewProps> = ({
                         setPendingConfirm(null);
                       }}
                     >
-                      <div className="mkt-card-art">
-                        <img src={artPath(artTone, pack.kind)} alt={`${pack.title} dry-fit diagram`} />
-                        <span className="mkt-kind-badge">{KIND_LABELS[pack.kind]}</span>
+                      <div className={`mkt-card-art ${artTone}`}>
+                        <img src={coverPath(artTone, pack.id)} alt="" />
+                        <span className={`mkt-kind-badge ${pack.kind}`}>{KIND_LABELS[pack.kind]}</span>
                       </div>
                       <div className="mkt-card-body">
                         <div className="mkt-card-head">
