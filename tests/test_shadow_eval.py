@@ -9,6 +9,10 @@ from ryle import shadow_eval as shadow
 
 class ShadowTests(unittest.TestCase):
     def setUp(self):
+        for name, val in (("_KEY", b"k" * 32), ("_KEY_BACKEND", "macOS Keychain")):  # never the real Keychain
+            p = patch.object(shadow, name, val)
+            p.start()
+            self.addCleanup(p.stop)
         self.ref = {"id": "ref1", "content": "Double the input."}
         self.scope = dict(ref_id="ref1", workspace_id="w",
                           content_sha256=hashlib.sha256(self.ref["content"].encode()).hexdigest())
@@ -119,6 +123,7 @@ class ShadowTests(unittest.TestCase):
             if argv == ["/usr/bin/security", "-i"]:
                 cmd = kwargs.get("input", "")
                 self.assertIn("add-generic-password", cmd)
+                self.assertNotIn("-U", cmd.split())  # -U would replace a key that is already there
                 # Extract -w value from shlex-quoted stdin command
                 parts = cmd.strip().split()
                 val = parts[parts.index("-w") + 1].strip("'\"")
@@ -150,3 +155,17 @@ class ShadowTests(unittest.TestCase):
                 self.assertFalse(self.verify({**receipt, "seal": "0" * 64}))
         finally:
             shadow._reset_signing_key_cache()
+
+    def test_a_key_that_cannot_be_read_is_never_replaced(self):
+        locked, denied, broken = (36, ""), (51, ""), (0, "not a key\n")
+        for code, out in (locked, denied, (1, ""), broken, (0, "z" * 64 + "\n")):
+            with (
+                self.subTest(code=code, out=out),
+                patch.dict(shadow.os.environ, {"RYLE_EPHEMERAL_HMAC": ""}),
+                patch.object(shadow.sys, "platform", "darwin"),
+                patch.object(shadow.Path, "exists", return_value=True),
+                patch.object(shadow.subprocess, "run", return_value=shadow.subprocess.CompletedProcess([], code, out, "")) as m_run,
+            ):
+                shadow._reset_signing_key_cache()
+                self.assertEqual(shadow.signing_key_backend(), "ephemeral")
+                self.assertEqual([c.args[0][1] for c in m_run.call_args_list], ["find-generic-password"])

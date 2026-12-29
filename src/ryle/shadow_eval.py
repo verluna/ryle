@@ -49,11 +49,12 @@ def _load_or_create_keychain_key() -> bytes | None:
         )
         if got.returncode == 0:
             raw_hex = (got.stdout or "").strip()
-            if len(raw_hex) == 64:
-                return bytes.fromhex(raw_hex)
+            return bytes.fromhex(raw_hex) if len(raw_hex) == 64 else None
+        if got.returncode != 44:  # only "item not found" allows a new key; a locked Keychain may still hold the old one
+            return None
         new_key = secrets.token_bytes(32)
         stdin_cmd = (
-            f"add-generic-password -U -a {shlex.quote(_KEYCHAIN_ACCOUNT)} "
+            f"add-generic-password -a {shlex.quote(_KEYCHAIN_ACCOUNT)} "
             f"-s {shlex.quote(_KEYCHAIN_SERVICE)} -w {shlex.quote(new_key.hex())}\n"
         )
         saved = subprocess.run(
