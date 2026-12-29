@@ -6753,7 +6753,8 @@ class RyleDaemonState:
         har_by_id = {h["id"]: h for h in harnesses}
         # Built-in rules apply even without a saved row, so switching one off must switch off its rule too
         off = self._disabled_harnesses(rstate, ws_id)
-        all_off = bool(off) and not harnesses
+        # har-coder answers every unmatched prompt, even unsaved. While it is on, one switched-off harness is not "everything off"
+        all_off = "har-coder" in off and not harnesses
         custom = [h for h in harnesses if h["id"] not in BUILTIN_HARNESS_IDS]
         custom.sort(key=lambda h: (_scope_size(h), h["id"]))
         fast_lane = bool(params.get("fastLane", False))

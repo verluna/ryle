@@ -492,6 +492,26 @@ class TestStudioV2(DaemonCase):
         self.save({**self.CODER, "enabled": False, "workspaceScopes": ["ws-2"]})
         self.assertEqual((self.dry("security audit")["selected"]["modelId"], self.dry("x")["disabledHarnessesSkipped"]), ("claude-opus-5-6", []))
 
+    def test_one_disabled_harness_does_not_switch_off_the_builtin_defaults(self) -> None:
+        def routes() -> list[tuple]:
+            out = []
+            for models in (["qwen2.5-coder:14b"], []):
+                self.models = models
+                for params, *_ in TestRouteSelection.CASES:
+                    dry = self.dry(**params)
+                    self.assertEqual(self.rpc("chat.send", **params)["modelId"], dry["selected"]["modelId"])
+                    out.append((dry["selected"], dry["rules"], dry["rungs"][0]["modelId"], dry["reason"]))
+            return out
+
+        fresh = routes()
+        self.save({**HARNESS, "triggers": ["zzz"], "enabled": False})
+        self.assertEqual(self.dry("x")["disabledHarnessesSkipped"], ["har-custom-sql"])
+        self.assertEqual(routes(), fresh)
+        # Switching off one built-in only affects its own rule
+        self.models = ["qwen2.5-coder:14b"]
+        self.save({"id": "har-reviewer", "primaryId": "gpt-6.3-astra", "backupId": "claude-opus-5-6", "enabled": False})
+        self.assertEqual([self.dry(p)["selected"]["harnessId"] for p in ("security audit", "hello", "statistical check")], ["har-coder:backup", "har-coder", "har-coder"])
+
     def test_active_classifier_never_widens_tools_or_revives_a_harness(self) -> None:
         reviewer = {"id": "har-reviewer", "primaryId": "gpt-6.3-astra", "backupId": "claude-opus-5-6", "boundTools": []}
         self.save({**self.CODER, "enabled": False}, reviewer)
@@ -575,7 +595,7 @@ class TestStudioV2(DaemonCase):
         self.assertEqual([r["modelId"] for r in dry["rungs"]], ["local-ollama"])
         self.models = []
         self.assertEqual(self.dry("go")["plainSummary"], "Would not run: Ollama is not running on this Mac.")
-        self.save({**HARNESS, "enabled": False})
+        self.save({**self.CODER, "enabled": False}, {**HARNESS, "enabled": False})
         self.models = ["qwen2.5-coder:14b"]
         for text in (self.dry("hello")["plainSummary"], dry["plainSummary"]):
             self.assertNotRegex(text, r"[a-z]_[a-z]")
