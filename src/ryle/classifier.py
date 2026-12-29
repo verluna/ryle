@@ -30,12 +30,13 @@ TASK_ID = "local-eligibility"  # would the local attempt pass the task verifier?
 TASK_REV = 1
 LABELS = ["false", "true"]
 FEATURE_REV = "cls1-2000"
+ELIGIBILITY_POLICY = "traffic_only_v2"  # raise this when the rules for counting evidence change: older heads then need a new calibration
 PROTOTYPE_REV = "p1"
 HEAD_DOMAIN = b"ryle.classifier-head.v1\0"
 CHAT_DEADLINE_S = 0.4
 MIN_MARGIN = 0.10
 MIN_AUDIT = 50
-REQUIRED_SAMPLES = 250  # a 1/5 audit split needs about this many independent groups to reach MIN_AUDIT
+REQUIRED_SAMPLES = 250  # independent traffic groups; a 1/5 audit split needs about this many to reach MIN_AUDIT
 THRESHOLDS = {"minTrainPerClass": 10, "minCalibrationPerClass": 5, "minAuditPerClass": 5, "minAudit": MIN_AUDIT,
               "maxEce": 0.15, "minCoverage": 0.50, "maxEscalationUpper95": 0.40}
 SWAPPABLE_RULES = {"keyword_frontier", "keyword_quant"}
@@ -319,6 +320,8 @@ def verify_head(head: dict[str, Any] | None, *, realm: str, workspace_id: str, d
             return "seal_invalid"
     except (TypeError, ValueError):
         return "seal_invalid"
+    if head.get("eligibilityPolicy") != ELIGIBILITY_POLICY:
+        return "eligibility_policy_changed"
     want = {"realm": realm, "workspaceId": workspace_id, "taskId": TASK_ID, "taskRev": TASK_REV, "labelOrder": LABELS, "featureRev": FEATURE_REV}
     if any(head.get(k) != v for k, v in want.items()):
         return "seal_invalid"
@@ -373,16 +376,16 @@ def merge_groups(examples: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def split_groups(examples: list[dict[str, Any]], audited: frozenset[str] = frozenset()) -> dict[str, list[dict[str, Any]]]:
     """One preselected case per group, then a deterministic audit, calibration and training split per class.
 
-    A group is audited at most once, so retrying cannot fish for a lucky pass, and only real traffic is audited.
+    A group is audited at most once, so retrying cannot fish for a lucky pass. Only real traffic takes part.
     """
     one: dict[str, dict[str, Any]] = {}
-    for ex in sorted(examples, key=lambda e: (e["groupId"], e["caseId"])):
+    for ex in sorted((e for e in examples if e["origin"] == "traffic"), key=lambda e: (e["groupId"], e["caseId"])):
         one.setdefault(ex["groupId"], ex)
     rng, out = Random(316), {"train": [], "calibration": [], "audit": []}
     for y in (0, 1):
         rows = [e for e in one.values() if e["y"] == y]
         rng.shuffle(rows)
-        audit = [e for e in rows if e["origin"] == "traffic" and audited.isdisjoint(e["members"])][: len(rows) // 5]
+        audit = [e for e in rows if audited.isdisjoint(e["members"])][: len(rows) // 5]
         spent = {e["groupId"] for e in audit}
         rest = [e for e in rows if e["groupId"] not in spent]
         c = len(rest) // 4
@@ -483,7 +486,7 @@ def calibrate(examples: list[dict[str, Any]], *, raw_n: int, scope: dict[str, An
               latency_budget_ms: int | None = None) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Fit on train, scale on calibration, judge once on audit. Returns (report, sealed head or None)."""
     try:
-        examples = merge_groups(examples)
+        examples = merge_groups([e for e in examples if e["origin"] == "traffic"])
     except ValueError:
         examples = []
     split = split_groups(examples, audited)
@@ -500,6 +503,9 @@ def calibrate(examples: list[dict[str, Any]], *, raw_n: int, scope: dict[str, An
     def _floor(part: str, need: int) -> bool:
         return all(sum(e["y"] == y for e in split[part]) >= need for y in (0, 1))
 
+    if len({e["groupId"] for e in examples}) < REQUIRED_SAMPLES:
+        report["reason"] = "needs_more_independent_groups"
+        return report, None
     if not (_floor("train", 10) and _floor("calibration", 5) and _floor("audit", 5) and len(split["audit"]) >= MIN_AUDIT):
         report["reason"] = "needs_fresh_audit_groups" if audited and len(split["train"]) >= REQUIRED_SAMPLES // 2 else "needs_more_independent_groups"
         return report, None
@@ -508,7 +514,7 @@ def calibrate(examples: list[dict[str, Any]], *, raw_n: int, scope: dict[str, An
         centers = cm.fit_centroid_calibrator([e["vector"] for e in train], [e["y"] for e in train], class_count=2)
         temp = cm.fit_logistic_calibrator([center_scores(e["vector"], centers) for e in calib], [e["y"] for e in calib])
         head = {
-            **scope, "schema": 1, "taskId": TASK_ID, "taskRev": TASK_REV, "labelOrder": LABELS, "featureRev": FEATURE_REV,
+            **scope, "schema": 1, "eligibilityPolicy": ELIGIBILITY_POLICY, "taskId": TASK_ID, "taskRev": TASK_REV, "labelOrder": LABELS, "featureRev": FEATURE_REV,
             "centers": centers, "temperature": temp, "minConfidence": min_confidence, "minMargin": MIN_MARGIN,
             "trainedAt": int(time.time() * 1000), "sampleCount": sum(map(len, split.values())), "counts": counts,
             "suiteSha256": suite, "splitSha256": split_sha, "seenGroups": sorted(g for v in split.values() for e in v for g in e["members"]),

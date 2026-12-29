@@ -93,7 +93,7 @@ class TestLocalVoice(unittest.TestCase):
 
     def test_timeout_is_a_clear_answer(self) -> None:
         self.install("parakeet-mlx", PARAKEET)
-        with mock.patch("ryle.daemon.subprocess.run", side_effect=subprocess.TimeoutExpired(["parakeet-mlx"], 30)):
+        with mock.patch("ryle.daemon._run_capped", side_effect=subprocess.TimeoutExpired(["parakeet-mlx"], 30)):
             res = self.say()
         self.assertEqual((res["ok"], res["status"]), (False, "error"))
         self.assertIn("downloads a speech model", res["note"])
