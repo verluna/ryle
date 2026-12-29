@@ -933,12 +933,22 @@ LOCAL_TOOLS: tuple[dict[str, Any], ...] = (
         "summary": "Reads scanned PDFs. Ryle tries the text inside the PDF first, then Docling, then image text recognition.",
         "install": ["uv tool install docling"], "note": "May download models on first use.", "license": "MIT", "repoUrl": "https://github.com/docling-project/docling",
     },
+    {
+        "id": "blood", "title": "Blood Compiler (Experimental)", "usedIn": "chat", "needs": [["blood"]],
+        "summary": "Pre-alpha native and WebAssembly language with fast incremental checks and built-in property tests. Side experiments only.",
+        "install": ["curl -fsSL https://blood-lang.org/install.sh | sh", "export PATH=\"$HOME/.blood/bin:$PATH\""],
+        "note": "Pre-alpha (breaking changes before 1.0, unaudited crypto/TLS). Also checked at ~/.blood/bin/blood so it stays opt-in.",
+        "license": "MIT", "repoUrl": "https://github.com/anomalyco/blood",
+    },
 )
 
 
 def _find_local_file(name: str, skip: tuple[str, ...]) -> str | None:
     """Find an executable on PATH by reading file details only. Nothing is started, and only fixed local folders are searched."""
-    for entry in os.environ.get("PATH", "").split(os.pathsep):
+    entries = os.environ.get("PATH", "").split(os.pathsep)
+    if name == "blood":
+        entries = [*entries, str(Path.home() / ".blood" / "bin")]
+    for entry in entries:
         path = os.path.join(entry, name)
         real = _resolve_local(path, skip)
         if real is None:

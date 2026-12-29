@@ -118,7 +118,7 @@
     "localTools.list": {
       "description": "Look for the optional tools Ryle can use, by file name on PATH. Starts nothing and opens no connection. Relative paths, network folders, external drives and workspace folders are skipped before any lookup. Found means the files are there, not that the tool works.",
       "params": {"realm": "personal | work (required)"},
-      "result": {"ok": "boolean", "tools": "Array<{ id: poppler | agent-browser | local-voice | docling, title, usedIn: chat | research, summary, install: string[] (commands to copy), note: string | null, license, repoUrl, found: boolean, missing: string | null, files: Array<{ name, found: boolean, path: string | null }> }>", "checkedAt": "number (ms)"}
+      "result": {"ok": "boolean", "tools": "Array<{ id: poppler | agent-browser | local-voice | docling | blood, title, usedIn: chat | research, summary, install: string[] (commands to copy), note: string | null, license, repoUrl, found: boolean, missing: string | null, files: Array<{ name, found: boolean, path: string | null }> }>", "checkedAt": "number (ms)"}
     },
     "research.ingestDocument": {
       "description": "Sanitize and index an approved document into a realm- and workspace-scoped SQLite FTS5 TopicCorpusIndex.",

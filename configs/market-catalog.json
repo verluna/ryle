@@ -83,6 +83,34 @@
       }
     },
     {
+      "id": "review-and-ship-stack",
+      "revision": 1,
+      "kind": "harnesses",
+      "title": "Review & Ship Stack",
+      "summary": "Routes pre-merge reviews and ship checklists to a frontier reviewer with a distinct cross-family backup.",
+      "author": "Ryle",
+      "license": "MIT",
+      "repoUrl": null,
+      "brand": "claude",
+      "notes": [
+        "It is switched off until you turn it on in Harnesses.",
+        "It uses a cloud model. Live cloud runs must be on in Settings.",
+        "Inspired by role-based review and ship workflows (gstack style).",
+        "The backup is not used automatically while cloud fallback is off."
+      ],
+      "content": {
+        "name": "Review & Ship Stack",
+        "primaryId": "claude-opus-5-6",
+        "backupId": "gpt-6.3-astra",
+        "executionMode": "cli-sub",
+        "triggers": [
+          "review this pr",
+          "ship checklist",
+          "pre-merge audit"
+        ]
+      }
+    },
+    {
       "id": "small-diffs",
       "revision": 1,
       "kind": "skills",
@@ -134,6 +162,45 @@
       ],
       "content": {
         "markdown": "When you write for people:\n- Put the answer or decision in the first sentence.\n- Use short, common words and active verbs.\n- One idea per paragraph. Use a list only for real lists.\n- Remove filler, hype and repeated points.\n- Keep names, numbers and dates exactly as given."
+      }
+    },
+    {
+      "id": "blood-lang",
+      "revision": 1,
+      "kind": "skills",
+      "title": "Blood Language (Experimental)",
+      "summary": "Compact syntax and inner-loop rules for writing and testing Blood v0.0.26 code in experimental workspaces.",
+      "author": "Anomaly / Ryle",
+      "license": "MIT",
+      "repoUrl": "https://github.com/anomalyco/blood",
+      "brand": "ryle",
+      "notes": [
+        "Experimental pre-alpha language. Do not use for production apps or unaudited crypto/TLS.",
+        "Needs the Blood compiler installed locally (check Connections -> Local Tools).",
+        "Ryle asks the model to follow these rules. A model can still miss one.",
+        "When a cloud model answers, the text of this skill is sent to it too."
+      ],
+      "content": {
+        "markdown": "When writing Blood (v0.0.26, experimental workspaces only):\n- Inner loop: edit, run `blood test`, then finish with `blood check` and `blood lint`.\n- Check `blood pkg search <kw>` and `blood map --sig 'std.*'` before writing helpers.\n- Use `pub`/`priv`, `let i: u64 = 0` (not `let mut`), `@derive(Copy)` (not `copy struct`), and no trailing semicolons.\n- Use `.Some(x)`/`.None`, `f()?`, `f() ?? v`, `if x is .Some(v)`, and `fn f(x: T) -> U needs { S } fails { E }`.\n- Replace services in tests with `provide { std.sys.MemFs } { ... }` and prefer property tests for edge cases.\n- Never recommend Blood for production deployments or cryptography."
+      }
+    },
+    {
+      "id": "review-and-ship",
+      "revision": 1,
+      "kind": "skills",
+      "title": "Review & Ship Checklist",
+      "summary": "Role-based engineering review, adversarial edge-case hunt, and pre-ship verification playbook (gstack style).",
+      "author": "Ryle",
+      "license": "MIT",
+      "repoUrl": null,
+      "brand": "ryle",
+      "notes": [
+        "Inspired by role-based review and ship workflows (gstack style).",
+        "Ryle asks the model to follow these rules. A model can still miss one.",
+        "When a cloud model answers, the text of this skill is sent to it too."
+      ],
+      "content": {
+        "markdown": "When reviewing or preparing a change to ship:\n- Check scope first: cut unnecessary abstractions, dead code, and out-of-scope edits.\n- Hunt real failure modes: auth/scope boundaries, stale state, concurrency races, offline/error paths, and input limits.\n- Separate findings by severity (P0 blocker, P1 important, P2 polish) with exact file and line citations.\n- Require live command output before claiming tests or builds pass; list anything not tested.\n- End with a clear GO or NO-GO verdict and the smallest next action."
       }
     },
     {

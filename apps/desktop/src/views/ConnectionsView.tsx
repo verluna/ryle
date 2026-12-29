@@ -699,7 +699,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                 { id: 'models', num: '1', label: 'Models & CLIs', meta: `${RUNTIMES.length}` },
                 { id: 'mcp', num: '2', label: 'MCP Servers', meta: grantsState === 'ready' ? `${grants.length}` : '-' },
                 { id: 'secrets', num: '3', label: 'Secrets', meta: secretsState === 'ready' ? `${secrets.length}` : '-' },
-                { id: 'tools', num: '4', label: 'Local Tools', meta: toolsState === 'ready' ? `${localTools.filter((t) => t.found).length}/${localTools.length}` : '4' },
+                { id: 'tools', num: '4', label: 'Local Tools', meta: toolsState === 'ready' ? `${localTools.filter((t) => t.found).length}/${localTools.length}` : '5' },
               ] as const
             ).map((item) => (
               <button
