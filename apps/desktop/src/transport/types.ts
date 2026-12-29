@@ -384,7 +384,7 @@ export interface LocalToolFile {
 }
 
 export interface LocalToolInfo {
-  id: 'poppler' | 'agent-browser' | 'local-voice' | 'docling';
+  id: 'poppler' | 'agent-browser' | 'local-voice' | 'docling' | 'blood';
   title: string;
   usedIn: 'chat' | 'research';
   summary: string;

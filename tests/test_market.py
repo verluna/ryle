@@ -21,8 +21,8 @@ from ryle import classifier, daemon
 from tests.test_classifier import ClassifierDaemonCase, examples
 from tests.test_routing_daemon import TestRouteSelection
 
-HARNESSES = ("private-local", "careful-migrations", "quick-questions")
-SKILLS = ("small-diffs", "show-your-checks", "plain-writing")
+HARNESSES = ("private-local", "careful-migrations", "quick-questions", "review-and-ship-stack")
+SKILLS = ("small-diffs", "show-your-checks", "plain-writing", "blood-lang", "review-and-ship")
 EVALS = ("exact-answers", "follow-the-format")
 GITHUB = "https://api.githubcopilot.com/mcp/readonly"
 CATALOG = json.loads(daemon.MARKET_CATALOG_PATH.read_text(encoding="utf-8"))
@@ -163,7 +163,7 @@ class TestCatalog(MarketCase):
     def test_browsing_shows_the_exact_content_and_opens_no_connection(self) -> None:
         packs = {p["id"]: p for p in self.rpc("market.catalog", workspaceId="ws-a")["packs"]}
         self.dns.assert_not_called()
-        self.assertEqual({pid: packs[pid]["preview"]["answersWith"] for pid in HARNESSES}, {"private-local": "local-ollama", "careful-migrations": "claude-opus-5-6", "quick-questions": "local-ollama"})
+        self.assertEqual({pid: packs[pid]["preview"]["answersWith"] for pid in HARNESSES}, {"private-local": "local-ollama", "careful-migrations": "claude-opus-5-6", "quick-questions": "local-ollama", "review-and-ship-stack": "claude-opus-5-6"})
         self.assertIn("online", " ".join(packs["github-readonly"]["notes"]))
         for pid in SKILLS:
             self.assertIn("cloud model", " ".join(packs[pid]["notes"]))
@@ -201,12 +201,12 @@ class TestScope(MarketCase):
     def test_installs_stay_in_their_workspace_and_realm(self) -> None:
         for p in CATALOG["packs"]:
             self.assertTrue(self.install(p["id"], realm="work")["ok"], p["id"])
-        self.assertEqual(len(self.installed(realm="work")), 9)
+        self.assertEqual(len(self.installed(realm="work")), 12)
         self.assertEqual((self.installed("ws-b", realm="work"), self.installed(), self.installed("ws-b")), ({}, {}, {}))
         for p in CATALOG["packs"]:
             self.assertTrue(self.install(p["id"], "ws-b", realm="work")["changed"])
         rows = self.st.load_realm_state("work")["uiState"]["activeHarnesses"]
-        self.assertEqual(len({h["id"] for h in rows}), 6)
+        self.assertEqual(len({h["id"] for h in rows}), 8)
         rows[0]["enabled"] = True
         self.rpc("state.save", realm="work", key="activeHarnesses", value=rows)
         self.assertEqual((self.installed(realm="work")["private-local"]["enabled"], self.installed("ws-b", realm="work")["private-local"]["enabled"]), (True, False))
@@ -1043,14 +1043,18 @@ class TestLocalTools(MarketCase):
             return {t["id"]: t for t in self.rpc("localTools.list")["tools"]}
 
     def test_finds_tools_without_starting_anything(self) -> None:
-        self.assertEqual({k: (t["found"], t["missing"]) for k, t in self.tools().items()}, {k: (False, None) for k in ("poppler", "agent-browser", "local-voice", "docling")})
+        self.assertEqual({k: (t["found"], t["missing"]) for k, t in self.tools().items()}, {k: (False, None) for k in ("poppler", "agent-browser", "local-voice", "docling", "blood")})
         self.put("pdftotext")
         self.assertEqual((self.tools()["poppler"]["found"], self.tools()["poppler"]["missing"]), (False, "Needs pdftoppm"))
         for name in ("pdftoppm", "docling", "agent-browser"):
             self.put(name)
+        blood_dir = self.base / ".blood" / "bin"
+        blood_dir.mkdir(parents=True)
+        self.put("blood", blood_dir)
         found = self.tools()
-        self.assertEqual({k for k, t in found.items() if t["found"]}, {"poppler", "agent-browser", "docling"})
+        self.assertEqual({k for k, t in found.items() if t["found"]}, {"poppler", "agent-browser", "docling", "blood"})
         self.assertEqual(found["poppler"]["files"][0], {"name": "pdftotext", "found": True, "path": str(self.bin / "pdftotext")})
+        self.assertEqual(found["blood"]["files"][0], {"name": "blood", "found": True, "path": str(blood_dir / "blood")})
         with self.assertRaises(ValueError):
             self.rpc("localTools.list", path="/tmp")
 
