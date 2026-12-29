@@ -92,7 +92,24 @@ export function isPassingTurnStatus(status?: ChatTurn['executionStatus']): boole
   return status === 'completed' || status === 'responded';
 }
 
-export interface StagedCitation {
+export interface ChatCitationRef {
+  topicId: string;
+  docId: string;
+  docRevision: string;
+  startChar: number;
+  endChar: number;
+}
+
+export interface StagedCitation extends ChatCitationRef {
+  title: string;
+  page: number;
+  quote: string;
+  verified: boolean;
+  partial?: boolean;
+  ocrEngine?: string | null;
+}
+
+export interface IncludedCitation {
   docId: string;
   topicId: string;
   title: string;
@@ -100,10 +117,20 @@ export interface StagedCitation {
   page: number;
   startChar: number;
   endChar: number;
-  quote: string;
   verified: boolean;
-  partial?: boolean;
-  ocrEngine?: string | null;
+  current?: boolean;
+  source?: 'staged' | 'harness';
+}
+
+export interface RejectedCitation {
+  index: number;
+  reason: 'invalid' | 'not_found' | 'snapshot_changed' | 'blocked_by_hygiene' | 'over_budget' | 'model_has_tools';
+}
+
+export interface ChatResearchInfo {
+  status: 'off' | 'used' | 'no_relevant_match' | 'withheld_from_cloud' | 'unavailable';
+  topicsSearched: string[];
+  skippedTopics: Array<{ topicId: string; reason: 'topic_missing' | 'unreadable' }>;
 }
 
 export interface ProposedAction {
@@ -137,16 +164,9 @@ export interface ChatTurn {
   content: string;
   timestamp: string;
   attachment?: { name: string; topicName: string };
-  includedCitations?: Array<{
-    docId: string;
-    topicId: string;
-    title: string;
-    docRevision: string;
-    page: number;
-    startChar: number;
-    endChar: number;
-    verified: boolean;
-  }>;
+  includedCitations?: IncludedCitation[];
+  rejectedCitations?: RejectedCitation[];
+  research?: ChatResearchInfo;
   proposedActions?: ProposedAction[];
   modelId?: string;
   modelName?: string;
@@ -213,11 +233,56 @@ export interface EvalSuiteVersion {
   shieldChecks: ShieldCheck[];
 }
 
+export interface ResearchTopicItem {
+  topicId: string;
+  name: string;
+  createdAt: number | null;
+  docCount: number;
+  chunkCount: number;
+  unembeddedChunks: number;
+  pinnedEmbeddingModel: string | null;
+  embeddingState: 'ready' | 'keyword_only' | 'incomplete' | 'mismatch';
+}
+
+export interface ResearchDocumentItem {
+  topicId: string;
+  docId: string;
+  title: string;
+  stratum: 'your-docs' | 'notebooklm' | 'papers';
+  docRevision: string;
+  chunkCount: number;
+  pageCount: number | null;
+  ocrEngine: string | null;
+  partial: boolean;
+  abstractOnly: boolean;
+  indexedAt: number | null;
+  preview: string;
+  current?: boolean;
+}
+
+export interface ResearchDocumentDetail {
+  ok: boolean;
+  document: ResearchDocumentItem;
+  verified: boolean;
+  totalChars: number;
+  offset: number;
+  text: string;
+  nextOffset: number | null;
+  span: { before: string; quote: string; after: string; page: number } | null;
+}
+
+export interface ResearchQueryTopicStatus {
+  topicId: string;
+  modeUsed: 'hybrid' | 'intent' | 'keyword' | 'skipped';
+  embeddingState: string;
+}
+
 export interface ResearchQueryResult {
-  status: 'ok' | 'unconfigured' | 'unavailable' | 'demo' | 'embedding_mismatch';
+  status: 'ok' | 'empty' | 'unconfigured' | 'unavailable' | 'demo' | 'embedding_mismatch';
   source: 'daemon' | 'demo';
   reason?: string;
   modeUsed?: string;
+  topics?: ResearchQueryTopicStatus[];
   embeddingsConfigured?: boolean;
   embeddingModel?: string | null;
   pinnedEmbeddingModel?: string | null;
@@ -443,12 +508,15 @@ export interface ResearchDoc {
   verifiedQuote: string;
   citationRef: string;
   relevanceScore: number;
+  rank?: number;
+  matchedBy?: Array<'keyword' | 'meaning'>;
   verified?: boolean;
   docRevision?: string;
   page?: number;
   startChar?: number;
   endChar?: number;
   partial?: boolean;
+  abstractOnly?: boolean;
   ocrEngine?: string | null;
   compiledRule?: string;
 }
@@ -522,6 +590,8 @@ export interface SavedHarnessConfig {
   boundTools?: HarnessBoundTool[];
   qualityCheckPreset?: string;
   circuitBreaker?: HarnessCircuitBreaker;
+  researchTopics?: Array<{ workspaceId: string; topicId: string }>;
+  researchCloudAllowed?: boolean;
 }
 
 export type ClassifierStatusCode =

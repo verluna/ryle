@@ -1996,6 +1996,214 @@ button {
   padding-left: 14px;
   border-left: 2px solid var(--accent);
   margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.research-inline-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  margin-bottom: 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-recessed);
+}
+
+.research-topic-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  cursor: default;
+}
+
+.research-topic-btn {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+}
+
+.research-topic-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-muted);
+}
+
+.research-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--ink-muted);
+}
+
+.research-dot.pass {
+  background: var(--pass);
+}
+
+.research-dot.warn {
+  background: var(--warn);
+}
+
+.research-topic-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-hairline);
+  font-size: 11px;
+}
+
+.research-rail-card {
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-hairline);
+  background: color-mix(in srgb, var(--bg-surface) 72%, transparent);
+}
+
+.research-harness-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.research-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-recessed);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-primary);
+}
+
+.research-banner.pass {
+  border-color: color-mix(in srgb, var(--pass) 45%, var(--border-hairline));
+}
+
+.research-banner.warn {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--border-hairline));
+}
+
+.research-banner.error {
+  border-color: color-mix(in srgb, #e5484d 50%, var(--border-hairline));
+}
+
+.research-add-panel {
+  padding: 14px 16px;
+}
+
+.research-dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 18px 16px;
+  text-align: center;
+  border-radius: var(--radius-control);
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-recessed);
+  cursor: pointer;
+}
+
+.research-dropzone:hover {
+  border-color: var(--accent);
+}
+
+.research-list-row {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+}
+
+.research-list-row.active {
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+}
+
+.research-empty-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 10px;
+  padding: 36px 24px;
+}
+
+.research-empty-hint {
+  font-size: 12px;
+  color: var(--ink-muted);
+  line-height: 1.5;
+  padding: 6px 4px;
+}
+
+.research-reader-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 400;
+  color: var(--ink-primary);
+  line-height: 1.25;
+}
+
+.research-reader-body {
+  max-height: 46vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.research-plain-text {
+  margin: 0;
+  font-family: var(--font-body);
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--ink-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.research-quote-mark {
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
+  color: var(--ink-primary);
+  border-radius: 3px;
+  padding: 1px 3px;
+}
+
+.research-drawer-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-recessed);
+}
+
+.research-danger-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-hairline);
 }
 
 /* Memory Studio 3-Zone (Lock #7B) */

@@ -2,6 +2,7 @@ import { MockRyleClient } from './mockClient.ts';
 import type {
   BootstrapPayload,
   CapabilityLevel,
+  ChatCitationRef,
   ChatTurn,
   ClassifierEngine,
   ClassifierFallbackReason,
@@ -24,7 +25,11 @@ import type {
   RealmSettings,
   RepoGroup,
   ResearchDoc,
+  ResearchDocumentDetail,
+  ResearchDocumentItem,
   ResearchQueryResult,
+  ResearchQueryTopicStatus,
+  ResearchTopicItem,
   RoutineItem,
   RyleTransport,
   SafetyPosture,
@@ -828,6 +833,8 @@ export class LiveRyleClient implements RyleTransport {
           live.capabilities?.[c.id] ? { ...c, capability: live.capabilities[c.id] } : c
         ),
         marketPacks: [],
+        researchTopics: [],
+        researchDocs: [],
         routines: [...extraRoutines, ...base.routines].map((r) =>
           typeof live.routines?.[r.id] === 'boolean' ? { ...r, enabled: live.routines[r.id] } : r
         ),
@@ -880,7 +887,16 @@ export class LiveRyleClient implements RyleTransport {
       return this.fallback.sendChat(params);
     }
     try {
-      return await this.rpc<ChatTurn>('chat.send', params, params.realm);
+      const wireCitations: ChatCitationRef[] | undefined = params.citations?.length
+        ? params.citations.map((c) => ({
+            topicId: c.topicId,
+            docId: c.docId,
+            docRevision: c.docRevision,
+            startChar: c.startChar,
+            endChar: c.endChar,
+          }))
+        : undefined;
+      return await this.rpc<ChatTurn>('chat.send', { ...params, citations: wireCitations }, params.realm);
     } catch (err) {
       // CAX-001 / CAX-027: distinguish pre-dispatch health/auth failure from ambiguous post-dispatch failure
       const msg = err instanceof Error ? err.message : 'Daemon unreachable';
@@ -965,11 +981,20 @@ export class LiveRyleClient implements RyleTransport {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (token) headers.Authorization = `Bearer ${token}`;
       const targetRealm = params.realm ?? this.realm;
+      const wireCitations: ChatCitationRef[] | undefined = params.citations?.length
+        ? params.citations.map((c) => ({
+            topicId: c.topicId,
+            docId: c.docId,
+            docRevision: c.docRevision,
+            startChar: c.startChar,
+            endChar: c.endChar,
+          }))
+        : undefined;
       requestSent = true;
       const res = await fetch(`${url}/stream`, {
         method: 'POST',
         headers,
-        body: JSON.stringify({ ...params, realm: targetRealm }),
+        body: JSON.stringify({ ...params, citations: wireCitations, realm: targetRealm }),
         signal,
       });
       if (res.status === 401) {
@@ -1586,21 +1611,129 @@ export class LiveRyleClient implements RyleTransport {
     }
   }
 
+  async listResearchTopics(workspaceId: string): Promise<{
+    ok: boolean;
+    topics: ResearchTopicItem[];
+    activeEmbeddingModel: string | null;
+    error?: string;
+  }> {
+    if (!this._live) {
+      return { ok: false, topics: [], activeEmbeddingModel: null, error: 'Daemon offline' };
+    }
+    try {
+      return await this.rpc('research.listTopics', { workspaceId });
+    } catch (err) {
+      return { ok: false, topics: [], activeEmbeddingModel: null, error: err instanceof Error ? err.message : 'Failed to load topics' };
+    }
+  }
+
+  async createResearchTopic(
+    workspaceId: string,
+    name: string,
+    topicId?: string
+  ): Promise<{ ok: boolean; topic?: ResearchTopicItem; error?: string }> {
+    if (!this._live) return { ok: false, error: 'Daemon offline' };
+    const payload: Record<string, unknown> = { workspaceId, name };
+    if (topicId) payload.topicId = topicId;
+    return this.rpc('research.createTopic', payload);
+  }
+
+  async renameResearchTopic(
+    workspaceId: string,
+    topicId: string,
+    name: string
+  ): Promise<{ ok: boolean; topic?: ResearchTopicItem; error?: string }> {
+    if (!this._live) return { ok: false, error: 'Daemon offline' };
+    return this.rpc('research.renameTopic', { workspaceId, topicId, name });
+  }
+
+  async deleteResearchTopic(
+    workspaceId: string,
+    topicId: string
+  ): Promise<{ ok: boolean; removedDocuments: number; unlinkedHarnessIds: string[]; activeHarnessesRevision: number }> {
+    if (!this._live) {
+      return { ok: false, removedDocuments: 0, unlinkedHarnessIds: [], activeHarnessesRevision: 0 };
+    }
+    return this.rpc('research.deleteTopic', { workspaceId, topicId });
+  }
+
+  async listResearchDocuments(
+    workspaceId: string,
+    opts?: { topicId?: string; stratum?: 'your-docs' | 'notebooklm' | 'papers' }
+  ): Promise<{ ok: boolean; documents: ResearchDocumentItem[]; error?: string }> {
+    if (!this._live) return { ok: false, documents: [], error: 'Daemon offline' };
+    const payload: Record<string, unknown> = { workspaceId };
+    if (opts?.topicId && opts.topicId !== 'all') payload.topicId = opts.topicId;
+    if (opts?.stratum) payload.stratum = opts.stratum;
+    try {
+      return await this.rpc('research.listDocuments', payload);
+    } catch (err) {
+      return { ok: false, documents: [], error: err instanceof Error ? err.message : 'Failed to list documents' };
+    }
+  }
+
+  async getResearchDocument(
+    workspaceId: string,
+    topicId: string,
+    docId: string,
+    opts?: { docRevision?: string; offset?: number; limit?: number; span?: { startChar: number; endChar: number } }
+  ): Promise<ResearchDocumentDetail> {
+    if (!this._live) {
+      throw new Error('Daemon offline');
+    }
+    const payload: Record<string, unknown> = { workspaceId, topicId, docId };
+    if (opts?.docRevision) payload.docRevision = opts.docRevision;
+    if (typeof opts?.offset === 'number') payload.offset = opts.offset;
+    if (typeof opts?.limit === 'number') payload.limit = opts.limit;
+    if (opts?.span) payload.span = opts.span;
+    return this.rpc<ResearchDocumentDetail>('research.getDocument', payload);
+  }
+
+  async deleteResearchDocument(
+    workspaceId: string,
+    topicId: string,
+    docId: string
+  ): Promise<{ ok: boolean; removedRevisions: number }> {
+    if (!this._live) return { ok: false, removedRevisions: 0 };
+    return this.rpc('research.deleteDocument', { workspaceId, topicId, docId });
+  }
+
+  async reindexResearchTopic(
+    workspaceId: string,
+    topicId: string
+  ): Promise<{
+    ok: boolean;
+    status: 'done' | 'in_progress' | 'unavailable';
+    embeddedChunks: number;
+    totalChunks: number;
+    embeddingModel: string | null;
+  }> {
+    if (!this._live) {
+      return { ok: false, status: 'unavailable', embeddedChunks: 0, totalChunks: 0, embeddingModel: null };
+    }
+    return this.rpc('research.reindexTopic', { workspaceId, topicId });
+  }
+
   async importResearchPaper(
     workspaceId: string,
     topicId: string,
     identifier: string
   ): Promise<{
     status: string;
+    docId?: string;
+    topicId?: string;
     kind?: string;
     identifier?: string;
+    abstractOnly?: boolean;
     title?: string;
     authors?: string[];
     year?: string;
     url?: string;
     preview?: string;
     chunkCount?: number;
-    docRevision?: string;
+    unembeddedChunks?: number;
+    docRevision?: string | null;
+    codes?: string[];
     reason?: string;
   }> {
     if (!this._live) return { status: 'offline', reason: 'Start ./ryle daemon to fetch ArXiv / DOI papers.' };
@@ -1669,11 +1802,20 @@ export class LiveRyleClient implements RyleTransport {
   async ingestResearchDocument(params: {
     workspaceId: string;
     topicId: string;
-    docId: string;
-    title: string;
-    stratum: string;
+    docId?: string;
+    title?: string;
+    stratum?: string;
     text: string;
-  }): Promise<{ status: string; chunkCount?: number; codes?: string[]; embeddingModel?: string | null; source: 'daemon' | 'demo' }> {
+  }): Promise<{
+    status: string;
+    docId?: string;
+    docRevision?: string | null;
+    chunkCount?: number;
+    unembeddedChunks?: number;
+    codes?: string[];
+    embeddingModel?: string | null;
+    source: 'daemon' | 'demo';
+  }> {
     if (!this._live) return { status: 'demo', chunkCount: 1, source: 'demo' };
     return this.rpc('research.ingestDocument', params);
   }
@@ -1683,12 +1825,15 @@ export class LiveRyleClient implements RyleTransport {
     topicId: string;
     fileName: string;
     fileBase64: string;
+    docId?: string;
     title?: string;
     stratum?: string;
   }): Promise<{
     status: string;
     docId?: string;
+    docRevision?: string | null;
     chunkCount?: number;
+    unembeddedChunks?: number;
     pageCount?: number;
     ocrEngine?: string;
     partial?: boolean;
@@ -1707,7 +1852,8 @@ export class LiveRyleClient implements RyleTransport {
     workspaceId: string,
     topicId: string,
     query: string,
-    retrievalMode: 'hybrid' | 'intent' | 'keyword'
+    retrievalMode: 'hybrid' | 'intent' | 'keyword',
+    topK = 10
   ): Promise<ResearchQueryResult> {
     if (!this._live && !this._wasEverLive) {
       const demoHits = await this.fallback.queryResearchTopic(topicId, query, retrievalMode);
@@ -1715,9 +1861,10 @@ export class LiveRyleClient implements RyleTransport {
     }
     try {
       const res = await this.rpc<{
-        status: 'ok' | 'unconfigured' | 'unavailable' | 'embedding_mismatch';
-        reason?: string;
+        status: 'ok' | 'empty' | 'unconfigured' | 'unavailable' | 'embedding_mismatch';
+        reason?: string | null;
         modeUsed?: string;
+        topics?: ResearchQueryTopicStatus[];
         embeddingsConfigured?: boolean;
         embeddingModel?: string | null;
         pinnedEmbeddingModel?: string | null;
@@ -1729,57 +1876,69 @@ export class LiveRyleClient implements RyleTransport {
           title: string;
           stratum: ResearchDoc['stratum'];
           page: number;
-          start_char: number;
-          end_char: number;
+          startChar?: number;
+          endChar?: number;
+          start_char?: number;
+          end_char?: number;
+          rank?: number;
+          matchedBy?: Array<'keyword' | 'meaning'>;
           text: string;
-          relevanceScore: number;
+          relevanceScore?: number;
           verified?: boolean;
           docRevision?: string;
           partial?: boolean;
           ocrEngine?: string | null;
         }>;
-      }>('research.queryTopic', { workspaceId, topicId, query, retrievalMode });
+      }>('research.queryTopic', { workspaceId, topicId, query, retrievalMode, topK });
 
       const fallbackReason =
         res.reason ||
         (res.embeddingMismatch
-          ? `Embedding revision mismatch (pinned ${res.pinnedEmbeddingModel ?? 'unknown'}, active ${res.embeddingModel ?? 'unknown'}); fell back to keyword search.`
+          ? `Embedding mismatch (pinned ${res.pinnedEmbeddingModel ?? 'unknown'}, active ${res.embeddingModel ?? 'unknown'}); fell back to keyword search.`
           : undefined);
 
       return {
         status: res.status,
         source: 'daemon',
-        reason: fallbackReason,
+        reason: fallbackReason ?? undefined,
         modeUsed: res.modeUsed,
+        topics: res.topics,
         embeddingsConfigured: res.embeddingsConfigured,
         embeddingModel: res.embeddingModel,
         pinnedEmbeddingModel: res.pinnedEmbeddingModel,
         embeddingMismatch: Boolean(res.embeddingMismatch),
         realm: res.realm ?? this.realm,
-        hits: (res.hits ?? []).map((h) => ({
-          id: `${h.docId}:${h.docRevision ?? 'cur'}:${h.start_char}`,
-          docId: h.docId,
-          title: h.title,
-          stratum: h.stratum,
-          topicId: h.topicId,
-          yearOrDate: `p.${h.page}`,
-          verifiedQuote: h.text,
-          citationRef: `Page ${h.page} [${h.start_char}:${h.end_char}]${h.docRevision ? ` · rev ${h.docRevision}` : ''} · ${h.verified ? 'Matches extracted text' : 'Unverified'}`,
-          relevanceScore: Math.min(1, Math.max(0.01, Number(h.relevanceScore) || 0.5)),
-          verified: Boolean(h.verified),
-          docRevision: h.docRevision,
-          page: h.page,
-          startChar: h.start_char,
-          endChar: h.end_char,
-          partial: Boolean(h.partial),
-          ocrEngine: h.ocrEngine ?? null,
-        })),
+        hits: (res.hits ?? []).map((h, idx) => {
+          const sChar = typeof h.startChar === 'number' ? h.startChar : (h.start_char ?? 0);
+          const eChar = typeof h.endChar === 'number' ? h.endChar : (h.end_char ?? sChar + h.text.length);
+          const rank = typeof h.rank === 'number' ? h.rank : idx + 1;
+          return {
+            id: `${h.topicId}:${h.docId}:${h.docRevision ?? 'cur'}:${sChar}:${idx}`,
+            docId: h.docId,
+            title: h.title,
+            stratum: h.stratum,
+            topicId: h.topicId,
+            yearOrDate: `p.${h.page}`,
+            verifiedQuote: h.text,
+            citationRef: `Page ${h.page} [${sChar}:${eChar}]${h.docRevision ? ` · rev ${h.docRevision}` : ''} · ${h.verified ? 'Matches extracted text' : 'Unverified'}`,
+            relevanceScore: Math.min(1, Math.max(0.01, Number(h.relevanceScore) || 0.5)),
+            rank,
+            matchedBy: h.matchedBy ?? [],
+            verified: Boolean(h.verified),
+            docRevision: h.docRevision,
+            page: h.page,
+            startChar: sChar,
+            endChar: eChar,
+            partial: Boolean(h.partial),
+            ocrEngine: h.ocrEngine ?? null,
+          };
+        }),
       };
-    } catch {
+    } catch (err) {
       return {
         status: 'unavailable',
         source: 'daemon',
-        reason: 'Daemon retrieval request failed.',
+        reason: err instanceof Error ? err.message : 'Daemon retrieval request failed.',
         realm: this.realm,
         hits: [],
       };

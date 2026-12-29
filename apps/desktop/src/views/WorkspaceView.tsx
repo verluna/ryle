@@ -149,8 +149,11 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
   const [selectedLaneId, setSelectedLaneId] = useState<string>(swarmLanes[0]?.id ?? 'lane-1');
   const [steerNote, setSteerNote] = useState('');
   const [attachOpen, setAttachOpen] = useState(false);
-  const [attachFileName, setAttachFileName] = useState('Q4 Revenue Review.pdf');
-  const [attachTopicId, setAttachTopicId] = useState(topics[0]?.id ?? 'top-1');
+  const [attachTopicId, setAttachTopicId] = useState('');
+  const [attachTopics, setAttachTopics] = useState<Array<{ topicId: string; name: string }>>([]);
+  const [attachQuickTopic, setAttachQuickTopic] = useState('');
+  const [attachBusy, setAttachBusy] = useState(false);
+  const [attachError, setAttachError] = useState<string | null>(null);
   const [pendingAttachment, setPendingAttachment] = useState<{ name: string; topicName: string } | null>(null);
   const [addingRepo, setAddingRepo] = useState(false);
   const [newRepoName, setNewRepoName] = useState('');
@@ -516,10 +519,51 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
     }
   };
 
-  const handleAttachConfirm = () => {
-    const topicName = topics.find((t) => t.id === attachTopicId)?.name ?? 'General Research';
-    setPendingAttachment({ name: attachFileName.trim() || 'Document.pdf', topicName });
-    setAttachOpen(false);
+  useEffect(() => {
+    if (!attachOpen) return;
+    setAttachError(null);
+    if (!liveRyleClient.isLive) {
+      const demo = topics.map((t) => ({ topicId: t.id, name: t.name }));
+      setAttachTopics(demo);
+      setAttachTopicId((prev) => (demo.some((t) => t.topicId === prev) ? prev : (demo[0]?.topicId ?? '')));
+      return;
+    }
+    let alive = true;
+    void liveRyleClient.listResearchTopics(activeWorkspace.id).then((res) => {
+      if (!alive) return;
+      if (!res.ok) {
+        setAttachError(res.error || 'Could not load Research topics.');
+        setAttachTopics([]);
+        return;
+      }
+      const list = res.topics.map((t) => ({ topicId: t.topicId, name: t.name }));
+      setAttachTopics(list);
+      setAttachTopicId((prev) => (list.some((t) => t.topicId === prev) ? prev : (list[0]?.topicId ?? '')));
+    });
+    return () => {
+      alive = false;
+    };
+  }, [attachOpen, activeWorkspace.id, topics]);
+
+  const handleCreateAttachTopic = async () => {
+    const trimmed = attachQuickTopic.trim();
+    if (!trimmed) return;
+    setAttachBusy(true);
+    setAttachError(null);
+    try {
+      const res = await liveRyleClient.createResearchTopic(activeWorkspace.id, trimmed);
+      if (!res.ok || !res.topic) {
+        setAttachError(res.error || 'Could not create topic.');
+        return;
+      }
+      setAttachTopics((prev) => [...prev, { topicId: res.topic!.topicId, name: res.topic!.name }]);
+      setAttachTopicId(res.topic.topicId);
+      setAttachQuickTopic('');
+    } catch (err) {
+      setAttachError(err instanceof Error ? err.message : 'Could not create topic.');
+    } finally {
+      setAttachBusy(false);
+    }
   };
 
   const handleCreateWorkspace = (e: React.FormEvent) => {
@@ -1259,6 +1303,45 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                       </div>
                     )}
 
+                    {turn.includedCitations && turn.includedCitations.length > 0 && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 8 }}>
+                        {turn.includedCitations.map((c, idx) => (
+                          <span
+                            key={`${c.docId}:${c.docRevision}:${c.startChar}:${idx}`}
+                            className="mono-tag pass"
+                            title={`${c.title} · rev ${c.docRevision} · p.${c.page} [${c.startChar}:${c.endChar}]`}
+                          >
+                            {c.source === 'harness' ? 'Auto' : 'Cited'}: {c.title} p.{c.page}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {turn.research?.status === 'withheld_from_cloud' && (
+                      <div className="handover-detail" style={{ marginTop: 8 }}>
+                        Answered without linked Research topics (cloud grounding is off or blocked for this model).
+                      </div>
+                    )}
+
+                    {turn.rejectedCitations && turn.rejectedCitations.length > 0 && (
+                      <div className="handover-detail" style={{ marginTop: 8 }}>
+                        {turn.rejectedCitations.map((r) => (
+                          <div key={`${r.index}:${r.reason}`}>
+                            Quote #{r.index + 1} withheld ({r.reason}):{' '}
+                            {r.reason === 'model_has_tools'
+                              ? 'Codex keeps shell tools enabled and cannot read document text. Switch to Claude, Gemini, or Local Ollama.'
+                              : r.reason === 'snapshot_changed'
+                                ? 'Stored file changed on disk since staging.'
+                                : r.reason === 'blocked_by_hygiene'
+                                  ? 'Blocked by hygiene scan.'
+                                  : r.reason === 'over_budget'
+                                    ? 'Exceeded the 4 excerpt / 4,000 char budget.'
+                                    : 'Citation could not be verified on disk.'}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
                     {inspectTurnId === turn.id && (
                       <div className="handover-detail" style={{ marginTop: 8 }}>
                         <div>model: {turn.modelId || turn.modelName || 'auto'}</div>
@@ -1578,68 +1661,102 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
               <div
                 style={{
                   display: 'flex',
-                  alignItems: 'center',
+                  flexDirection: 'column',
                   gap: 8,
-                  padding: 8,
+                  padding: 10,
                   borderRadius: 'var(--radius-control)',
                   background: 'var(--bg-recessed)',
                   border: '1px solid var(--border-hairline)',
-                  flexWrap: 'wrap',
                 }}
               >
-                <span style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>Auto-ingest to Research:</span>
-                <label className="mini-btn" style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center' }}>
-                  Choose File
-                  <input
-                    type="file"
-                    accept=".pdf,.docx,.txt,.md,.markdown,.csv,.json,.png,.jpg,.jpeg,.webp"
-                    style={{ display: 'none' }}
-                    onChange={async (ev) => {
-                      const f = ev.target.files?.[0];
-                      ev.target.value = '';
-                      if (!f) return;
-                      setAttachFileName(f.name);
-                      const topicName = topics.find((t) => t.id === attachTopicId)?.name ?? 'General Research';
-                      const dataUrl = await new Promise<string>((resolve) => {
-                        const r = new FileReader();
-                        r.onload = () => resolve(String(r.result || ''));
-                        r.readAsDataURL(f);
-                      });
-                      await liveRyleClient
-                        .ingestResearchFile({
-                          workspaceId: activeWorkspace.id,
-                          topicId: attachTopicId,
-                          fileName: f.name,
-                          fileBase64: dataUrl,
-                          stratum: 'your-docs',
-                        })
-                        .catch(() => {});
-                      setPendingAttachment({ name: f.name, topicName });
-                      setAttachOpen(false);
-                    }}
-                  />
-                </label>
-                <input
-                  className="input-field"
-                  style={{ height: 26, width: 150 }}
-                  value={attachFileName}
-                  onChange={(e) => setAttachFileName(e.target.value)}
-                />
-                <select
-                  className="select-field"
-                  style={{ height: 26 }}
-                  value={attachTopicId}
-                  onChange={(e) => setAttachTopicId(e.target.value)}
-                >
-                  {topics.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      Topic: {t.name}
-                    </option>
-                  ))}
-                </select>
-                <button type="button" className="mini-btn primary" onClick={handleAttachConfirm}>
-                  Attach &amp; Index
-                </button>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>Index a file into a Research topic:</span>
+                  <button type="button" className="text-link-btn" onClick={() => setAttachOpen(false)}>
+                    Close
+                  </button>
+                </div>
+
+                {attachTopics.length === 0 ? (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <input
+                      className="input-field"
+                      style={{ height: 28, flex: 1, minWidth: 160 }}
+                      placeholder="Create a topic first (e.g. Project Docs)"
+                      maxLength={80}
+                      value={attachQuickTopic}
+                      onChange={(e) => setAttachQuickTopic(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="mini-btn primary"
+                      disabled={attachBusy || !attachQuickTopic.trim()}
+                      onClick={() => void handleCreateAttachTopic()}
+                    >
+                      {attachBusy ? 'Creating...' : 'Create Topic'}
+                    </button>
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <select
+                      className="select-field"
+                      style={{ height: 28 }}
+                      value={attachTopicId}
+                      onChange={(e) => setAttachTopicId(e.target.value)}
+                    >
+                      {attachTopics.map((t) => (
+                        <option key={t.topicId} value={t.topicId}>
+                          Topic: {t.name}
+                        </option>
+                      ))}
+                    </select>
+                    <label className="mini-btn primary" style={{ cursor: attachBusy ? 'wait' : 'pointer', display: 'inline-flex', alignItems: 'center', height: 28 }}>
+                      {attachBusy ? 'Indexing...' : 'Choose File & Index'}
+                      <input
+                        type="file"
+                        accept=".pdf,.docx,.txt,.md,.markdown,.csv,.json,.png,.jpg,.jpeg,.webp"
+                        style={{ display: 'none' }}
+                        disabled={attachBusy || !attachTopicId}
+                        onChange={async (ev) => {
+                          const f = ev.target.files?.[0];
+                          ev.target.value = '';
+                          if (!f || !attachTopicId) return;
+                          setAttachBusy(true);
+                          setAttachError(null);
+                          try {
+                            const topicName = attachTopics.find((t) => t.topicId === attachTopicId)?.name ?? attachTopicId;
+                            const dataUrl = await new Promise<string>((resolve, reject) => {
+                              const r = new FileReader();
+                              r.onload = () => resolve(String(r.result || ''));
+                              r.onerror = () => reject(new Error('Could not read file from disk.'));
+                              r.readAsDataURL(f);
+                            });
+                            const res = await liveRyleClient.ingestResearchFile({
+                              workspaceId: activeWorkspace.id,
+                              topicId: attachTopicId,
+                              fileName: f.name,
+                              fileBase64: dataUrl,
+                              stratum: 'your-docs',
+                            });
+                            if (res.status === 'quarantined') {
+                              setAttachError(`Blocked by hygiene check (${(res.codes ?? []).join(', ')}).`);
+                              return;
+                            }
+                            setPendingAttachment({ name: f.name, topicName });
+                            setAttachOpen(false);
+                          } catch (err) {
+                            setAttachError(err instanceof Error ? err.message : 'File indexing failed.');
+                          } finally {
+                            setAttachBusy(false);
+                          }
+                        }}
+                      />
+                    </label>
+                  </div>
+                )}
+
+                {attachError && (
+                  <div style={{ fontSize: 11.5, color: 'var(--danger, #e5484d)' }}>{attachError}</div>
+                )}
               </div>
             )}
 

@@ -216,6 +216,10 @@ function hydrateHarnesses(saved?: SavedHarnessConfig[]): SavedHarnessConfig[] {
         boundTools: h.boundTools,
         triggers: h.triggers,
         circuitBreaker: cb,
+        researchTopics: Array.isArray(h.researchTopics)
+          ? h.researchTopics.filter((rt) => rt && typeof rt.workspaceId === 'string' && typeof rt.topicId === 'string')
+          : undefined,
+        researchCloudAllowed: h.executionMode === 'local' ? false : Boolean(h.researchCloudAllowed),
       };
       savedById.set(row.id, row);
       return row;
@@ -257,6 +261,15 @@ function serializeHarnesses(list: SavedHarnessConfig[]): SavedHarnessConfig[] {
     }
     if (h.boundTools !== undefined) {
       out.boundTools = h.boundTools.map((t) => ({ serverName: t.serverName, toolName: t.toolName }));
+    }
+    if (Array.isArray(h.researchTopics) && h.researchTopics.length > 0) {
+      out.researchTopics = h.researchTopics
+        .filter((rt) => rt && rt.workspaceId && rt.topicId)
+        .slice(0, 20)
+        .map((rt) => ({ workspaceId: rt.workspaceId, topicId: rt.topicId }));
+    }
+    if (out.executionMode !== 'local' && h.researchCloudAllowed === true) {
+      out.researchCloudAllowed = true;
     }
     return out;
   });
@@ -389,6 +402,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
   const [mcpGrants, setMcpGrants] = useState<McpGrantInfo[]>([]);
   const [builtIns, setBuiltIns] = useState<BuiltInCapabilityInfo[]>([]);
   const [grantsLoaded, setGrantsLoaded] = useState(false);
+  const [workspaceTopics, setWorkspaceTopics] = useState<Array<{ topicId: string; name: string; docCount: number }>>([]);
 
   // Dry-run tracer
   const [dryPrompt, setDryPrompt] = useState('');
@@ -464,13 +478,14 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
   }, [mcpGrants]);
 
   const refreshLive = useCallback(async () => {
-    const [cls, par, tel, st, probes, grantsRes] = await Promise.all([
+    const [cls, par, tel, st, probes, grantsRes, topicsRes] = await Promise.all([
       liveRyleClient.classifierStatus(workspaceId),
       liveRyleClient.routingParetoMap({ workspaceId, windowDays: 90, groupBy: 'model' }),
       liveRyleClient.routingHarnessTelemetry({ workspaceId, windowDays: 30 }),
       liveRyleClient.getSettings().catch(() => null),
       liveRyleClient.probeClis().catch(() => null),
       liveRyleClient.listMcpGrants(workspaceId),
+      liveRyleClient.listResearchTopics(workspaceId).catch(() => ({ ok: false, topics: [], activeEmbeddingModel: null })),
     ]);
     setClassifierStatus(cls);
     setParetoData(par);
@@ -480,6 +495,9 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
     setMcpGrants(grantsRes.grants ?? []);
     setBuiltIns(grantsRes.builtInCapabilities ?? []);
     setGrantsLoaded(grantsRes.ok);
+    setWorkspaceTopics(
+      topicsRes.ok ? topicsRes.topics.map((t) => ({ topicId: t.topicId, name: t.name, docCount: t.docCount })) : []
+    );
   }, [workspaceId]);
 
   useEffect(() => {
@@ -1153,6 +1171,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
                                             {
                                               executionMode: 'local',
                                               primaryId: 'local-ollama',
+                                              researchCloudAllowed: false,
                                               circuitBreaker: { ...(h.circuitBreaker ?? DEFAULT_BREAKER), allowCloudFallback: false },
                                             },
                                             `${h.name || h.id} set to Local Only.`
@@ -1288,6 +1307,89 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
                                           onChange={(e) => setTriggerDraft(e.target.value)}
                                         />
                                       </form>
+                                    </div>
+                                  )}
+                                </div>
+
+                                {/* Linked Research Topics */}
+                                <div className="sv2-field-group">
+                                  <div className="sv2-field-head">
+                                    <span className="sv2-label">Research Topics ({workspaceName})</span>
+                                    <span className="sv2-hint">Auto-attach verified excerpts when relevant</span>
+                                  </div>
+                                  {workspaceTopics.length > 0 ? (
+                                    <div className="sv2-chip-row">
+                                      {workspaceTopics.map((tp) => {
+                                        const linked = (h.researchTopics ?? []).some(
+                                          (rt) => rt.workspaceId === workspaceId && rt.topicId === tp.topicId
+                                        );
+                                        return (
+                                          <button
+                                            key={tp.topicId}
+                                            type="button"
+                                            className={`sv2-chip ${linked ? 'active' : ''}`}
+                                            onClick={() => {
+                                              const existing = h.researchTopics ?? [];
+                                              const nextLinks = linked
+                                                ? existing.filter((rt) => !(rt.workspaceId === workspaceId && rt.topicId === tp.topicId))
+                                                : [...existing, { workspaceId, topicId: tp.topicId }].slice(0, 20);
+                                              updateHarness(
+                                                h.id,
+                                                { researchTopics: nextLinks },
+                                                `${linked ? 'Unlinked' : 'Linked'} Research topic "${tp.name}".`
+                                              );
+                                            }}
+                                          >
+                                            {tp.name} ({tp.docCount})
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  ) : (
+                                    <div className="sv2-field-row">
+                                      <span className="sv2-muted-note">No Research topics in {workspaceName} yet.</span>
+                                      {onNavigateTab && (
+                                        <button
+                                          type="button"
+                                          className="sv2-secondary-btn"
+                                          onClick={() => onNavigateTab('research')}
+                                        >
+                                          Open Research
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
+
+                                  <div className="sv2-field-row" style={{ marginTop: 8 }}>
+                                    <label className="sv2-toggle-inline">
+                                      <span>Allow Cloud Research Excerpts</span>
+                                      <button
+                                        type="button"
+                                        role="switch"
+                                        aria-checked={Boolean(h.researchCloudAllowed && h.executionMode !== 'local')}
+                                        className={`sv2-switch sm ${h.researchCloudAllowed && h.executionMode !== 'local' ? 'on' : ''}`}
+                                        disabled={h.executionMode === 'local'}
+                                        onClick={() =>
+                                          updateHarness(
+                                            h.id,
+                                            { researchCloudAllowed: !h.researchCloudAllowed },
+                                            `Cloud research excerpts ${!h.researchCloudAllowed ? 'enabled' : 'disabled'} for ${h.name || h.id}.`
+                                          )
+                                        }
+                                      />
+                                    </label>
+                                    <span className="sv2-hint">
+                                      {h.executionMode === 'local'
+                                        ? 'Stays on this Mac (Local Only)'
+                                        : h.researchCloudAllowed
+                                          ? 'Claude and Gemini may read excerpts without tools'
+                                          : 'Withheld from cloud models'}
+                                    </span>
+                                  </div>
+
+                                  {(h.primaryId.startsWith('gpt-') || h.primaryId.startsWith('codex') || h.backupId.startsWith('gpt-') || h.backupId.startsWith('codex')) && (
+                                    <div className="sv2-muted-note" style={{ marginTop: 6 }}>
+                                      Note: Codex cannot receive document excerpts because its shell tools stay enabled. Use Local Ollama, Claude, or Gemini for grounded answers.
                                     </div>
                                   )}
                                 </div>

@@ -9,6 +9,16 @@ from unittest import mock
 from ryle import daemon, shadow_eval
 
 
+def _research_setup(st, realm: str, ws_id: str, *topic_ids: str) -> None:
+    """Research needs a saved workspace and existing topics. Adds both without touching what a test already saved."""
+    saved = (st.load_realm_state(realm).get("uiState") or {}).get("workspaces") or []
+    if not any(w.get("id") == ws_id for w in saved):
+        st.handle_rpc("state.save", {"realm": realm, "key": "workspaces", "value": [*saved, {"id": ws_id, "realm": realm}]})
+    for topic_id in topic_ids:
+        st.handle_rpc("research.createTopic", {"realm": realm, "workspaceId": ws_id, "name": topic_id, "topicId": topic_id})
+
+
+
 class TestRyleDaemon(unittest.TestCase):
     def setUp(self) -> None:
         for target, name, val in (
@@ -123,6 +133,8 @@ class TestRyleDaemon(unittest.TestCase):
             self.assertIn("bootstrap95", ev)
             self.assertIn("costDeltaUsd", ev)
 
+            _research_setup(st, "personal", "ws-acme", "top-1", "top-2")
+            _research_setup(st, "work", "ws-acme")
             ing = st.handle_rpc(
                 "research.ingestDocument",
                 {
@@ -539,6 +551,7 @@ class TestRyleDaemon(unittest.TestCase):
             self.assertIn("improved", ev["discordantPairs"])
             self.assertIn("regressed", ev["discordantPairs"])
 
+            _research_setup(st, "personal", "ws-rag", "top-a", "top-b")
             # CAX-015: duplicate docId across two topics + CRLF newlines verify exact slices independently
             st.handle_rpc(
                 "research.ingestDocument",
@@ -641,6 +654,7 @@ class TestRyleDaemon(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
 
+            _research_setup(st, "personal", "ws-docs", "top-fin")
             # 2. Local DOCX + multi-page text extraction -> SQLite FTS5 + exact icm.py span verification
             buf = io.BytesIO()
             with zipfile.ZipFile(buf, "w") as zf:
@@ -775,6 +789,7 @@ class TestRyleDaemon(unittest.TestCase):
         # 2. Image OCR routes through local Ollama VLM when available and verifies exact RAG span
         with tempfile.TemporaryDirectory() as td:
             st = daemon.RyleDaemonState(base_dir=Path(td), live_dispatch=True)
+            _research_setup(st, "personal", "ws-ocr", "top-scan")
             with (
                 mock.patch("ryle.daemon.detect_ollama", return_value=(True, ["glm-ocr:latest"])),
                 mock.patch("ryle.daemon._ocr_image_ollama", return_value="| Metric | Value |\n| Margin | 22.8% |"),
@@ -1202,6 +1217,7 @@ class TestRyleDaemon(unittest.TestCase):
             self.assertFalse(leg["ok"])
             self.assertFalse(leg["supported"])
 
+            _research_setup(st, "personal", "ws-rev", "t1")
             # CAX-039: Immutable revisioned source snapshot written on ingest
             ing = st.handle_rpc(
                 "research.ingestDocument",
@@ -1325,6 +1341,7 @@ class TestRyleDaemon(unittest.TestCase):
             still_there = st.handle_rpc("chats.list", {"realm": "personal", "workspaceId": "ws-del"})["threads"]
             self.assertEqual(len(still_there), 1)
 
+            _research_setup(st, "personal", "ws-emb", "t-emb")
             # CAX-037: Query-time embedding model mismatch blocks intent and falls back to keyword on hybrid
             st_live = daemon.RyleDaemonState(base_dir=base, live_dispatch=True)
             with (
@@ -1352,6 +1369,7 @@ class TestRyleDaemon(unittest.TestCase):
             self.assertEqual(q_hybrid["modeUsed"], "keyword")
             self.assertTrue(q_hybrid["embeddingMismatch"])
 
+            _research_setup(st, "personal", "ws-imm", "t-imm")
             # CAX-039: Re-ingestion preserves old immutable revision snapshot and verifies strictly against revision file
             ing1 = st.handle_rpc(
                 "research.ingestDocument",
@@ -1438,6 +1456,7 @@ class TestRyleDaemon(unittest.TestCase):
             self.assertEqual(pages_14, 12)
             self.assertTrue(part_14)
 
+            _research_setup(st, "personal", "ws-dig", "t-dig")
             # CAX-037: Same mutable Ollama tag with a different digest triggers embedding_mismatch
             st_live = daemon.RyleDaemonState(base_dir=base, live_dispatch=True)
             with (
@@ -1467,6 +1486,7 @@ class TestRyleDaemon(unittest.TestCase):
             self.assertTrue(q_dig_hybrid["embeddingMismatch"])
             self.assertEqual(q_dig_hybrid["modeUsed"], "keyword")
 
+            _research_setup(st, "personal", "ws-pub", "t-pub")
             # CAX-039: Interrupted publication preserves prior indexed chunks + chunk-bound docRevision verifies even without revisions.json
             first_ing = st.handle_rpc(
                 "research.ingestDocument",
@@ -1497,6 +1517,7 @@ class TestRyleDaemon(unittest.TestCase):
             base = Path(td)
             st = daemon.RyleDaemonState(base_dir=base, live_dispatch=False)
 
+            _research_setup(st, "personal", "ws-q52", "t-q52")
             # CAX-052: Quarantined document writes zero .bin files, zero chunks, and zero metadata
             q_init = st.handle_rpc(
                 "research.ingestDocument",
@@ -1553,6 +1574,7 @@ class TestRyleDaemon(unittest.TestCase):
             self.assertEqual(len(q_check["hits"]), 1)
             self.assertTrue(q_check["hits"][0]["verified"])
 
+            _research_setup(st, "personal", "ws-r3upg")
             # CAX-039: Legacy 8-column R3 FTS5 table upgrades atomically on replacement and preserves chunk docRevision
             db_path = rag_dir / "ws-r3upg.sqlite"
             db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1602,6 +1624,7 @@ class TestRyleDaemon(unittest.TestCase):
                 blank_res = daemon._ocr_image_ollama("glm-ocr:latest", tiny_png)
             self.assertEqual(blank_res, "")
 
+            _research_setup(st, "personal", "ws-nodig", "t-nodig")
             # CAX-037: Missing digest falls back to keyword-only and never pins a bare mutable tag
             fn_none, id_none = daemon._ollama_embed_fn(["nomic-embed-text:latest"], digests={})
             self.assertIsNone(fn_none)
@@ -1689,6 +1712,7 @@ class TestRyleDaemon(unittest.TestCase):
             base = Path(td)
             st = daemon.RyleDaemonState(base_dir=base, live_dispatch=False)
 
+            _research_setup(st, "work", "ws-ref", "t-policy")
             # 1. Ingest with partial=True & ocrEngine='apple-vision' -> persisted per revision in coverage.json
             ing = st._ingest_research_text(
                 "work",
@@ -2630,6 +2654,7 @@ class TestRyleDaemon(unittest.TestCase):
             self.assertNotIn("small-diffs", realm_state["marketInstalls"]["ws-br"])
             self.assertEqual(realm_state.get("capabilities") or {}, {})
 
+            _research_setup(st, "work", "ws-pap", "t1")
             # RYL-T6: ArXiv/DOI importer rejects arbitrary URLs (SSRF guard), quarantines poisoned abstracts, and indexes clean papers with verified icm.py spans
             with self.assertRaises(ValueError):
                 st.handle_rpc("research.importPaper", {"realm": "work", "workspaceId": "ws-pap", "topicId": "t1", "identifier": "https://evil.example/secret"})

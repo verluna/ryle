@@ -26,7 +26,6 @@ import type {
   NavTab,
   PackId,
   RealmId,
-  ResearchDoc,
   StagedCitation,
   Workspace,
 } from './transport/types';
@@ -1169,34 +1168,17 @@ export const App: React.FC = () => {
 
           {activeTab === 'research' && (
             <ResearchView
+              key={`${realm}:${activeWorkspace.id}`}
               workspaceId={activeWorkspace.id}
+              workspaceName={activeWorkspace.name}
               realm={realm}
               topics={data.researchTopics}
               docs={data.researchDocs}
-              onAddDoc={(title, stratum, topicId, text) => {
-                const newDoc: ResearchDoc = {
-                  id: `doc-${Date.now()}`,
-                  title,
-                  stratum,
-                  topicId,
-                  yearOrDate: 'Just indexed',
-                  verifiedQuote:
-                    text?.slice(0, 260) ||
-                    `Indexed "${title}" into local SQLite topic cluster. Ready for verbatim span verification.`,
-                  citationRef: 'Chunk #1 · icm.py verified',
-                  relevanceScore: 0.93,
-                };
-                setData((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        researchDocs: [newDoc, ...prev.researchDocs],
-                        researchTopics: prev.researchTopics.map((t) =>
-                          t.id === topicId ? { ...t, docCount: t.docCount + 1 } : t
-                        ),
-                      }
-                    : prev
-                );
+              savedHarnesses={data.savedHarnesses}
+              onNavigateTab={(tab) => setActiveTab(tab)}
+              onHarnessesRevisionBump={(nextRev) => {
+                setData((prev) => (prev ? { ...prev, activeHarnessesRevision: nextRev } : prev));
+                void refreshBootstrap(realm);
               }}
               onCiteInChat={(citation) => {
                 const wsId = activeWorkspace.id;
@@ -1210,26 +1192,6 @@ export const App: React.FC = () => {
                   return { ...prev, [sk]: exists ? cur : [...cur, citation].slice(-4) };
                 });
                 setActiveTab('workspaces');
-              }}
-              onCompileToShadowRule={(doc) => {
-                setData((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        memoryLessons: [
-                          {
-                            id: `ml-${Date.now()}`,
-                            zone: 'shadow-z1',
-                            title: `Enforce evidence rule from ${doc.title}`,
-                            evidence: doc.verifiedQuote.slice(0, 96),
-                            sizeBytes: 148,
-                            status: 'pending',
-                          },
-                          ...prev.memoryLessons,
-                        ],
-                      }
-                    : prev
-                );
               }}
             />
           )}
