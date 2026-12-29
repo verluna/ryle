@@ -5650,3 +5650,378 @@ button {
     grid-template-columns: 1fr;
   }
 }
+
+/* ==========================================================================
+   Ryle Market Option B (Dry Fit Joinery Storefront + Sticky Part Inspector)
+   ========================================================================== */
+.mkt-left {
+  width: 60%;
+}
+
+.mkt-inspector {
+  width: 40%;
+  border-left: 1px solid var(--border-hairline);
+}
+
+.mkt-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-top: 14px;
+}
+
+.mkt-inspector-scroll {
+  padding-top: 14px;
+}
+
+.mkt-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+  min-height: 204px;
+}
+
+.mkt-hero-copy {
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 9px;
+}
+
+.mkt-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  color: var(--ink-muted);
+}
+
+.mkt-hero-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 24px;
+  font-weight: 500;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+  color: var(--ink-primary);
+}
+
+.mkt-hero-sub {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ink-body);
+}
+
+.mkt-hero-sub strong {
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+.mkt-legend {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding-top: 4px;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.mkt-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mkt-hero-art {
+  position: relative;
+  min-height: 204px;
+  overflow: hidden;
+  border-left: 1px solid var(--border-hairline);
+  background: var(--bg-recessed);
+}
+
+.mkt-hero-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.mkt-filter-nav {
+  margin: 0;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.mkt-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.mkt-card {
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mkt-card:hover {
+  border-color: var(--border-strong);
+}
+
+.mkt-card-art {
+  position: relative;
+  height: 118px;
+  overflow: hidden;
+  border-bottom: 1px solid var(--border-hairline);
+  background: var(--bg-recessed);
+}
+
+.mkt-card-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.mkt-kind-badge {
+  position: absolute;
+  top: 9px;
+  left: 9px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  background: rgba(10, 12, 14, 0.72);
+  color: #f2f4f6;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+.mkt-card-body {
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  flex: 1;
+}
+
+.mkt-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mkt-card-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  color: var(--ink-primary);
+  font-size: 13px;
+}
+
+.mkt-card-brand strong {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mkt-card-summary {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-body);
+}
+
+.mkt-card-foot {
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-hairline);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.mkt-diamond {
+  width: 8px;
+  height: 8px;
+  display: inline-block;
+  transform: rotate(45deg);
+  border-radius: 1px;
+  flex-shrink: 0;
+}
+
+.mkt-diamond.off {
+  border: 1.5px solid var(--ink-muted);
+  background: transparent;
+}
+
+.mkt-diamond.on {
+  border: 1.5px solid var(--pass);
+  background: var(--pass);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--pass) 55%, transparent);
+}
+
+.mkt-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-hairline);
+  background: color-mix(in srgb, var(--bg-recessed) 72%, transparent);
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.mkt-status-pill.on {
+  border-color: color-mix(in srgb, var(--pass) 45%, transparent);
+  color: var(--ink-primary);
+}
+
+.mkt-status-pill.off {
+  color: var(--ink-body);
+}
+
+.mkt-inspector-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ink-body);
+}
+
+.mkt-source-line {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  word-break: break-all;
+}
+
+.mkt-source-line code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-body);
+}
+
+.mkt-preview-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-hairline);
+  background: color-mix(in srgb, var(--bg-recessed) 66%, transparent);
+}
+
+.mkt-kv {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.mkt-kv span:first-child {
+  color: var(--ink-muted);
+  flex-shrink: 0;
+}
+
+.mkt-kv code,
+.mkt-kv span:last-child {
+  color: var(--ink-primary);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  text-align: right;
+  word-break: break-word;
+}
+
+.mkt-setup-steps {
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.mkt-setup-steps ol,
+.mkt-notes-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-body);
+}
+
+.mkt-code-preview {
+  margin: 0;
+  padding: 11px 12px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-hairline);
+  background: color-mix(in srgb, var(--bg-recessed) 72%, transparent);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ink-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.mkt-eval-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.mkt-eval-item {
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-hairline);
+  background: color-mix(in srgb, var(--bg-recessed) 66%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mkt-eval-prompt {
+  font-size: 12px;
+  color: var(--ink-primary);
+  line-height: 1.4;
+}
+
+.mkt-eval-check {
+  font-size: 11px;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+}
+
+@media (max-width: 1080px) {
+  .mkt-hero {
+    grid-template-columns: 1fr;
+  }
+  .mkt-hero-art {
+    border-left: none;
+    border-top: 1px solid var(--border-hairline);
+    height: 170px;
+    min-height: 170px;
+  }
+  .mkt-grid {
+    grid-template-columns: 1fr;
+  }
+}

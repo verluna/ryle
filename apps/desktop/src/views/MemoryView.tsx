@@ -765,7 +765,7 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
             <div className="hairline-panel" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
                 <strong style={{ color: 'var(--ink-primary)', fontSize: 14, fontWeight: 500 }}>
-                  Active Context Budget (MEMORY.md · Hard 8 KB Cap · Applies to new chats in {realm === 'personal' ? 'Individual' : 'Work'})
+                  Active Context Budget (MEMORY.md · Hard 8 KB Cap · Applies to new chats in {realm === 'personal' ? 'Personal' : 'Work'})
                 </strong>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                   <span style={{ fontFamily: 'var(--font-mono)', fontSize: 12, color: 'var(--ink-primary)' }}>

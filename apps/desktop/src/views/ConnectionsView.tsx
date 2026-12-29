@@ -7,9 +7,9 @@ import {
   type McpGrantInfo,
   type SecretEntryInfo,
 } from '../transport/liveClient';
-import type { NavTab, RealmId, RealmSettings, SavedHarnessConfig } from '../transport/types';
+import type { LocalToolInfo, NavTab, RealmId, RealmSettings, SavedHarnessConfig } from '../transport/types';
 
-type ConnSection = 'models' | 'mcp' | 'secrets';
+export type ConnSection = 'models' | 'mcp' | 'secrets' | 'tools';
 
 interface RuntimeMeta {
   id: 'ollama' | 'claude' | 'agy' | 'codex';
@@ -103,6 +103,7 @@ export interface ConnectionsViewProps {
   workspaceName: string;
   ollamaModels: string[];
   savedHarnesses: SavedHarnessConfig[];
+  initialSection?: ConnSection;
   onNavigateTab: (tab: NavTab) => void;
 }
 
@@ -112,14 +113,24 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
   workspaceName,
   ollamaModels,
   savedHarnesses,
+  initialSection = 'models',
   onNavigateTab,
 }) => {
-  const [section, setSection] = useState<ConnSection>('models');
+  const [section, setSection] = useState<ConnSection>(initialSection);
   const [splitPct, setSplitPct] = useState(52);
   const [notice, setNotice] = useState<{ text: string; isError?: boolean } | null>(null);
 
   // Generation guard: discard late replies after workspace/realm switch
   const genRef = useRef(0);
+  const probedOnceRef = useRef(false);
+
+  // 4. Local Tools state (non-executing PATH lookup only)
+  const [localTools, setLocalTools] = useState<LocalToolInfo[]>([]);
+  const [toolsState, setToolsState] = useState<'idle' | 'loading' | 'ready' | 'offline' | 'error'>('idle');
+  const [toolsError, setToolsError] = useState<string | null>(null);
+  const [toolsCheckedAt, setToolsCheckedAt] = useState<number | null>(null);
+  const [selectedToolId, setSelectedToolId] = useState<LocalToolInfo['id']>('poppler');
+  const [copiedToolCmd, setCopiedToolCmd] = useState<string | null>(null);
 
   // 1. Models & CLIs state
   const [selectedRuntimeId, setSelectedRuntimeId] = useState<RuntimeMeta['id']>('ollama');
@@ -232,9 +243,26 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
     setCheckedAt(res.checkedAt);
   }, []);
 
+  const loadLocalTools = useCallback(async (gen?: number) => {
+    const activeGen = gen ?? genRef.current;
+    setToolsState('loading');
+    setToolsError(null);
+    const res = await liveRyleClient.listLocalTools(realm);
+    if (activeGen !== genRef.current) return;
+    if (!res.ok) {
+      setToolsState(liveRyleClient.isLive ? 'error' : 'offline');
+      setToolsError(res.error || 'Could not check local tools on PATH.');
+      return;
+    }
+    setLocalTools(res.tools);
+    setToolsCheckedAt(res.checkedAt);
+    setToolsState('ready');
+    setSelectedToolId((prev) => (res.tools.some((t) => t.id === prev) ? prev : res.tools[0]?.id ?? 'poppler'));
+  }, [realm]);
+
   useEffect(() => {
     const gen = ++genRef.current;
-    void runCliProbe(gen);
+    probedOnceRef.current = false;
     void loadGrants(gen);
     void loadSecrets(gen);
     void liveRyleClient.getSettings().then((st) => {
@@ -243,9 +271,20 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
     return () => {
       genRef.current += 1;
     };
-  }, [realm, workspaceId, runCliProbe, loadGrants, loadSecrets]);
+  }, [realm, workspaceId, loadGrants, loadSecrets]);
 
-  // Keyboard shortcuts 1-3
+  // Gate CLI probe strictly to Models tab so opening Local Tools executes zero processes
+  useEffect(() => {
+    const gen = genRef.current;
+    if (section === 'models' && !probedOnceRef.current) {
+      probedOnceRef.current = true;
+      void runCliProbe(gen);
+    } else if (section === 'tools') {
+      void loadLocalTools(gen);
+    }
+  }, [section, realm, workspaceId, runCliProbe, loadLocalTools]);
+
+  // Keyboard shortcuts 1-4
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -253,6 +292,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
       if (e.key === '1') setSection('models');
       else if (e.key === '2') setSection('mcp');
       else if (e.key === '3') setSection('secrets');
+      else if (e.key === '4') setSection('tools');
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -651,14 +691,15 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
       )}
 
       <div className="sv2-split">
-        {/* LEFT PANE: 3 CLEAN SECTIONS */}
+        {/* LEFT PANE: 4 CLEAN SECTIONS */}
         <section className="sv2-left" style={{ width: `${splitPct}%` }}>
-          <nav className="sv2-step-nav" style={{ gridTemplateColumns: 'repeat(3, 1fr)' }} aria-label="Connections sections">
+          <nav className="sv2-step-nav" style={{ gridTemplateColumns: 'repeat(4, 1fr)' }} aria-label="Connections sections">
             {(
               [
                 { id: 'models', num: '1', label: 'Models & CLIs', meta: `${RUNTIMES.length}` },
-                { id: 'mcp', num: '2', label: 'MCP Servers', meta: grantsState === 'ready' ? `${grants.length}` : '–' },
-                { id: 'secrets', num: '3', label: 'Secrets', meta: secretsState === 'ready' ? `${secrets.length}` : '–' },
+                { id: 'mcp', num: '2', label: 'MCP Servers', meta: grantsState === 'ready' ? `${grants.length}` : '-' },
+                { id: 'secrets', num: '3', label: 'Secrets', meta: secretsState === 'ready' ? `${secrets.length}` : '-' },
+                { id: 'tools', num: '4', label: 'Local Tools', meta: toolsState === 'ready' ? `${localTools.filter((t) => t.found).length}/${localTools.length}` : '4' },
               ] as const
             ).map((item) => (
               <button
@@ -981,6 +1022,60 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                 )}
               </div>
             )}
+
+            {/* 4. LOCAL TOOLS (Non-Executing PATH Discovery) */}
+            {section === 'tools' && (
+              <div className="sv2-section">
+                <div className="sv2-sec-head">
+                  <div>
+                    <h3>Local Tools</h3>
+                    <p>Optional command-line tools Ryle looks up on your Mac PATH. Checking starts nothing and never installs packages.</p>
+                  </div>
+                  <button
+                    type="button"
+                    className="sv2-secondary-btn sm"
+                    onClick={() => void loadLocalTools()}
+                  >
+                    {toolsState === 'loading' ? 'Checking...' : 'Recheck PATH'}
+                  </button>
+                </div>
+
+                {toolsState === 'offline' || toolsState === 'error' ? (
+                  <div className="sv2-empty">
+                    <p>{toolsError || 'Could not inspect local tools on PATH.'}</p>
+                  </div>
+                ) : (
+                  <div className="sv2-list">
+                    {localTools.map((tool) => {
+                      const isSel = selectedToolId === tool.id;
+                      return (
+                        <div
+                          key={tool.id}
+                          className={`sv2-card ${isSel ? 'selected' : ''}`}
+                          onClick={() => setSelectedToolId(tool.id)}
+                        >
+                          <div className="sv2-card-row clickable">
+                            <div className="sv2-card-main">
+                              <div className="sv2-card-title">
+                                <span>{tool.title}</span>
+                                <span className="sv2-tag">{tool.usedIn === 'research' ? 'Research' : 'Chat'}</span>
+                                <span className={`sv2-tag ${tool.found ? 'tone-pass' : ''}`}>
+                                  {tool.found ? 'Found' : 'Not found'}
+                                </span>
+                              </div>
+                              <div className="sv2-card-sub">
+                                {tool.missing ? tool.missing : tool.summary}
+                              </div>
+                            </div>
+                            <span className="sv2-hint">Inspect</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </section>
 
@@ -990,8 +1085,19 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
         <section className="sv2-right" style={{ width: `${100 - splitPct}%` }}>
           <div className="sv2-right-head">
             <span className="sv2-label">
-              {section === 'models' ? 'Model Inspector' : section === 'mcp' ? (creatingMcp ? 'New MCP Server' : 'MCP Server Inspector') : 'Secret Inspector'}
+              {section === 'models'
+                ? 'Model Inspector'
+                : section === 'mcp'
+                  ? creatingMcp
+                    ? 'New MCP Server'
+                    : 'MCP Server Inspector'
+                  : section === 'secrets'
+                    ? 'Secret Inspector'
+                    : 'Local Tool Inspector'}
             </span>
+            {section === 'tools' && toolsCheckedAt && (
+              <span className="sv2-hint">Checked {formatCheckedAgo(toolsCheckedAt)}</span>
+            )}
           </div>
 
           <div className="sv2-left-scroll" style={{ paddingTop: 14 }}>
@@ -1441,6 +1547,90 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                 )}
               </div>
             )}
+
+            {/* RIGHT: LOCAL TOOL INSPECTOR */}
+            {section === 'tools' && (() => {
+              const selectedTool = localTools.find((t) => t.id === selectedToolId) ?? localTools[0] ?? null;
+              if (!selectedTool) {
+                return (
+                  <div className="sv2-empty">
+                    <p>{toolsError || 'Select a local tool on the left to see its PATH files and copyable install commands.'}</p>
+                  </div>
+                );
+              }
+              return (
+                <div className="sv2-section">
+                  <div className="sv2-card">
+                    <div className="sv2-card-row">
+                      <div>
+                        <div className="sv2-card-title">{selectedTool.title}</div>
+                        <div className="sv2-card-sub">
+                          Used in {selectedTool.usedIn} · {selectedTool.license}
+                        </div>
+                      </div>
+                      <span className={`sv2-tag ${selectedTool.found ? 'tone-pass' : ''}`}>
+                        {selectedTool.found ? 'Found on daemon PATH' : 'Not found on daemon PATH'}
+                      </span>
+                    </div>
+
+                    <p style={{ margin: 0, fontSize: 12.5, color: 'var(--ink-body)', lineHeight: 1.5 }}>
+                      {selectedTool.summary}
+                    </p>
+
+                    {selectedTool.missing && (
+                      <div className="sv2-confirm-strip">
+                        <div>
+                          <strong>Missing component</strong>
+                          <p>{selectedTool.missing}</p>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="sv2-editor">
+                      <div className="sv2-field-group">
+                        <span className="sv2-label">Checked binaries (no execution)</span>
+                        {selectedTool.files.map((f) => (
+                          <div key={f.name} className="sv2-field-row">
+                            <span style={{ fontFamily: 'var(--font-mono)', fontSize: 12, color: 'var(--ink-primary)' }}>{f.name}</span>
+                            <span className="sv2-hint" style={{ fontFamily: 'var(--font-mono)' }}>
+                              {f.found ? f.path : 'Not found'}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="sv2-field-group">
+                        <span className="sv2-label">Install manually in Terminal (Ryle never runs these)</span>
+                        {selectedTool.install.map((cmd) => (
+                          <div key={cmd} className="sv2-field-row">
+                            <code className="sv2-tag" style={{ fontFamily: 'var(--font-mono)', wordBreak: 'break-all' }}>{cmd}</code>
+                            <button
+                              type="button"
+                              className="sv2-secondary-btn sm"
+                              onClick={() => {
+                                void navigator.clipboard?.writeText(cmd);
+                                setCopiedToolCmd(cmd);
+                                window.setTimeout(() => setCopiedToolCmd((cur) => (cur === cmd ? null : cur)), 1800);
+                              }}
+                            >
+                              {copiedToolCmd === cmd ? 'Copied' : 'Copy'}
+                            </button>
+                          </div>
+                        ))}
+                        {selectedTool.note && <div className="sv2-muted-note">{selectedTool.note}</div>}
+                      </div>
+
+                      <div className="sv2-field-group">
+                        <span className="sv2-label">Upstream</span>
+                        <div className="sv2-muted-note" style={{ fontFamily: 'var(--font-mono)', wordBreak: 'break-all' }}>
+                          {selectedTool.repoUrl}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </section>
       </div>

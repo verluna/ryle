@@ -184,10 +184,11 @@ function modelInfo(id: string | null | undefined): ModelOption {
 }
 
 function hydrateHarnesses(saved?: SavedHarnessConfig[]): SavedHarnessConfig[] {
-  if (saved === undefined) return makeDefaultHarnesses();
-  if (saved.length === 0) return [];
-  const defaultsById = new Map(makeDefaultHarnesses().map((d) => [d.id, d]));
-  return saved
+  const defaults = makeDefaultHarnesses();
+  if (saved === undefined || saved.length === 0) return defaults;
+  const defaultsById = new Map(defaults.map((d) => [d.id, d]));
+  const savedById = new Map<string, SavedHarnessConfig>();
+  const normalizedSaved = saved
     .filter((h) => h && typeof h.id === 'string' && h.id !== 'har-writing' && h.id !== 'har-ops')
     .map((h) => {
       const def = defaultsById.get(h.id);
@@ -200,7 +201,7 @@ function hydrateHarnesses(saved?: SavedHarnessConfig[]): SavedHarnessConfig[] {
         strictCrossFamily: sameFam ? false : (h.circuitBreaker?.strictCrossFamily ?? def?.circuitBreaker?.strictCrossFamily ?? false),
         allowCloudFallback: h.circuitBreaker?.allowCloudFallback ?? def?.circuitBreaker?.allowCloudFallback ?? false,
       };
-      return {
+      const row: SavedHarnessConfig = {
         ...def,
         ...h,
         name: h.name || def?.name || h.id,
@@ -216,7 +217,12 @@ function hydrateHarnesses(saved?: SavedHarnessConfig[]): SavedHarnessConfig[] {
         triggers: h.triggers,
         circuitBreaker: cb,
       };
+      savedById.set(row.id, row);
+      return row;
     });
+  // B6: Keep implicit built-in defaults visible when only Market/custom rows were saved
+  const missingBuiltins = defaults.filter((d) => !savedById.has(d.id));
+  return [...missingBuiltins, ...normalizedSaved];
 }
 
 function serializeHarnesses(list: SavedHarnessConfig[]): SavedHarnessConfig[] {
@@ -319,9 +325,11 @@ export interface AgentsViewProps {
   ollamaModels: string[];
   depth: DepthMode;
   savedHarnesses?: SavedHarnessConfig[];
+  activeHarnessesRevision?: number;
   repoGroups?: RepoGroup[];
   workspaces?: Workspace[];
-  onSaveHarnesses?: (next: SavedHarnessConfig[]) => Promise<{ ok: boolean; error?: string }> | void;
+  onSaveHarnesses?: (next: SavedHarnessConfig[], expectedRevision?: number) => Promise<{ ok: boolean; activeHarnessesRevision?: number; error?: string }> | void;
+  onReloadHarnesses?: () => Promise<void>;
   onSaveRepoGroups?: (next: RepoGroup[]) => Promise<{ ok: boolean; error?: string }> | void;
   onSelectWorkspace?: (workspaceId: string) => void;
   realm?: RealmId;
@@ -333,9 +341,11 @@ export interface AgentsViewProps {
 export const AgentsView: React.FC<AgentsViewProps> = ({
   ollamaModels,
   savedHarnesses,
+  activeHarnessesRevision = 0,
   repoGroups = [],
   workspaces = [],
   onSaveHarnesses,
+  onReloadHarnesses,
   onSaveRepoGroups,
   onSelectWorkspace,
   realm = 'personal',
@@ -525,6 +535,11 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [newModalOpen]);
 
+  // Sync local list whenever Market installs/uninstalls bump activeHarnessesRevision (B7)
+  useEffect(() => {
+    setHarnesses(hydrateHarnesses(savedHarnesses));
+  }, [savedHarnesses, activeHarnessesRevision]);
+
   const commitHarnesses = useCallback(
     async (next: SavedHarnessConfig[], label: string) => {
       const prev = harnesses;
@@ -532,9 +547,18 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
       setSaving(true);
       try {
         if (onSaveHarnesses) {
-          const res = await onSaveHarnesses(serialized);
+          const res = await onSaveHarnesses(serialized, activeHarnessesRevision);
           if (res && !res.ok) {
-            setNotice({ text: res.error || 'Daemon rejected this change. Kept last saved state.', isError: true });
+            const isConflict = Boolean(res.error && res.error.includes('REVISION_CONFLICT'));
+            setNotice({
+              text: isConflict
+                ? 'Harnesses changed in Market or another view. Reloaded the latest list so nothing was overwritten.'
+                : res.error || 'Daemon rejected this change. Kept last saved state.',
+              isError: true,
+            });
+            if (isConflict && onReloadHarnesses) {
+              await onReloadHarnesses();
+            }
             return false;
           }
         }
@@ -551,7 +575,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
         setSaving(false);
       }
     },
-    [harnesses, onSaveHarnesses, dryPrompt, runDry]
+    [harnesses, activeHarnessesRevision, onSaveHarnesses, onReloadHarnesses, dryPrompt, runDry]
   );
 
   const commitGroups = useCallback(
@@ -929,7 +953,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
                 [
                   { id: 'repos', num: '1', label: 'Repos', meta: `${effectiveWorkspaces.length}` },
                   { id: 'harnesses', num: '2', label: 'Harnesses', meta: `${harnesses.filter((h) => h.enabled !== false).length}/${harnesses.length}` },
-                  { id: 'skills', num: '3', label: 'Skills', meta: `${allWorkspaceTools.length}` },
+                  { id: 'skills', num: '3', label: 'Tools', meta: `${allWorkspaceTools.length}` },
                   { id: 'router', num: '4', label: 'Smart Router', meta: routerModeLabel.split(' ')[0] },
                 ] as const
               ).map((item) => (

@@ -1,333 +1,746 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BrandLogo } from '../components/icons/BrandLogos';
-import { IconShield } from '../components/icons/UiIcons';
-import type { MarketPack } from '../transport/types';
+import { liveRyleClient } from '../transport/liveClient';
+import type {
+  MarketPackKind,
+  MarketStorePack,
+  NavTab,
+  PackId,
+  RealmId,
+  SkillItemInfo,
+  Workspace,
+} from '../transport/types';
 
 interface MarketViewProps {
-  packs: MarketPack[];
-  onInstallPack: (
-    pack: MarketPack
-  ) => Promise<{
-    sha256Verified: boolean;
-    hygienePassed: boolean;
-    sha256?: string;
-    publisherStatus?: string;
-    enabled?: boolean;
-    receiptPath?: string | null;
-  }>;
-  onUninstallPack?: (pack: MarketPack) => Promise<void>;
+  realm: RealmId;
+  workspaceId: string;
+  workspaceName: string;
+  workspaces: Workspace[];
+  activePack: PackId;
+  onNavigateTab: (tab: NavTab) => void;
+  onOpenLocalTools?: () => void;
+  onRefreshState: () => Promise<void>;
 }
 
-export const MarketView: React.FC<MarketViewProps> = ({ packs, onInstallPack, onUninstallPack }) => {
-  const [filter, setFilter] = useState<'all' | 'plugins' | 'skills' | 'evals'>('all');
-  const [search, setSearch] = useState('');
-  const [selectedPackId, setSelectedPackId] = useState<string | null>(packs[1]?.id ?? packs[0]?.id ?? null);
-  const [installingId, setInstallingId] = useState<string | null>(null);
-  const [receipt, setReceipt] = useState<string | null>(null);
+const KIND_FILTERS: Array<{ id: 'all' | MarketPackKind; label: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'harnesses', label: 'Harnesses' },
+  { id: 'skills', label: 'Skills' },
+  { id: 'plugins', label: 'MCP Plugins' },
+  { id: 'evals', label: 'Eval Packs' },
+];
 
-  const q = search.trim().toLowerCase();
-  const visible = packs.filter((p) => {
-    if (filter !== 'all' && p.kind !== filter) return false;
-    if (!q) return true;
-    return `${p.title} ${p.summary} ${p.author} ${p.kind}`.toLowerCase().includes(q);
-  });
-  const heroPack = filter === 'all' && !q ? visible[0] ?? null : null;
-  const gridPacks = heroPack ? visible.filter((p) => p.id !== heroPack.id) : visible;
-  const selectedPack = packs.find((p) => p.id === selectedPackId) ?? null;
+const KIND_LABELS: Record<MarketPackKind, string> = {
+  harnesses: 'Harness',
+  skills: 'Skill',
+  plugins: 'MCP Plugin',
+  evals: 'Eval Pack',
+};
 
-  const handleInstall = async (pack: MarketPack) => {
-    setInstallingId(pack.id);
-    setReceipt(null);
-    try {
-      const res = await onInstallPack(pack);
-      const shortSha = res.sha256 ? res.sha256.slice(0, 12) : pack.sha256Short;
-      if (!res.hygienePassed || !res.sha256Verified) {
-        setReceipt(`Blocked "${pack.title}": sha256=${res.sha256Verified}, hygiene=${res.hygienePassed}`);
-      } else if (res.publisherStatus !== 'verified_publisher' || !res.enabled) {
-        setReceipt(
-          `SHA-256 (${shortSha}) + hygiene clean · Unverified publisher (kept disabled until publisher signature + smoke check pass)`
-        );
-      } else {
-        setReceipt(
-          `Verified publisher + SHA-256 (${shortSha}) + smoke check -> Enabled "${pack.title}"`
-        );
-      }
-    } finally {
-      setInstallingId(null);
+function artPath(tone: 'dark' | 'light', kind: MarketPackKind | 'hero'): string {
+  const file = kind === 'plugins' ? 'mcp' : kind;
+  return `/art/market/${tone}/${file}.webp`;
+}
+
+function DiamondMark({ state }: { state: 'on' | 'off' }) {
+  return (
+    <span
+      className={`mkt-diamond ${state}`}
+      aria-hidden="true"
+      title={state === 'on' ? 'Active in this workspace' : 'Installed, switched off'}
+    />
+  );
+}
+
+export const MarketView: React.FC<MarketViewProps> = ({
+  realm,
+  workspaceId,
+  workspaceName,
+  workspaces,
+  activePack,
+  onNavigateTab,
+  onOpenLocalTools,
+  onRefreshState,
+}) => {
+  const [filter, setFilter] = useState<'all' | MarketPackKind>('all');
+  const [packs, setPacks] = useState<MarketStorePack[]>([]);
+  const [skillsById, setSkillsById] = useState<Record<string, SkillItemInfo>>({});
+  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'offline' | 'workspace_not_saved' | 'error'>('loading');
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [savingWs, setSavingWs] = useState(false);
+  const [notice, setNotice] = useState<{ text: string; isError?: boolean; openIn?: NavTab } | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    packId: string;
+    modified: string[];
+    confirmToken: string;
+    note: string;
+  } | null>(null);
+
+  const genRef = useRef(0);
+  const realmLabel = realm === 'work' ? 'Work' : 'Personal';
+  const artTone: 'dark' | 'light' =
+    activePack === 'alabaster-bloom' || activePack === 'sumi-bone' ? 'light' : 'dark';
+
+  const loadCatalog = useCallback(async (gen: number, targetRealm: RealmId, targetWs: string) => {
+    setLoadState('loading');
+    setLoadError(null);
+    const [catRes, skillsRes] = await Promise.all([
+      liveRyleClient.listMarketCatalog(targetWs, targetRealm),
+      liveRyleClient.listSkills(targetWs, targetRealm),
+    ]);
+    if (gen !== genRef.current) return;
+
+    if (skillsRes.ok) {
+      const map: Record<string, SkillItemInfo> = {};
+      for (const s of skillsRes.skills) map[s.skillId] = s;
+      setSkillsById(map);
+    } else {
+      setSkillsById({});
     }
+
+    if (!catRes.ok) {
+      setPacks([]);
+      setLoadState(catRes.code === 'offline' ? 'offline' : catRes.code === 'workspace_not_saved' ? 'workspace_not_saved' : 'error');
+      setLoadError(catRes.error || 'Could not load Ryle Market catalog.');
+      return;
+    }
+
+    setPacks(catRes.packs);
+    setLoadState('ready');
+    setSelectedId((prev) => {
+      if (prev && catRes.packs.some((p) => p.id === prev)) return prev;
+      return catRes.packs[0]?.id ?? null;
+    });
+  }, []);
+
+  useEffect(() => {
+    const gen = ++genRef.current;
+    setPendingConfirm(null);
+    setNotice(null);
+    void loadCatalog(gen, realm, workspaceId);
+    return () => {
+      genRef.current += 1;
+    };
+  }, [realm, workspaceId, loadCatalog]);
+
+  const counts = useMemo(() => {
+    const c: Record<'all' | MarketPackKind, number> = {
+      all: packs.length,
+      harnesses: 0,
+      skills: 0,
+      plugins: 0,
+      evals: 0,
+    };
+    for (const p of packs) c[p.kind] += 1;
+    return c;
+  }, [packs]);
+
+  const visiblePacks = useMemo(
+    () => (filter === 'all' ? packs : packs.filter((p) => p.kind === filter)),
+    [packs, filter]
+  );
+
+  const selectedPack = useMemo(
+    () => packs.find((p) => p.id === selectedId) ?? visiblePacks[0] ?? null,
+    [packs, visiblePacks, selectedId]
+  );
+
+  const selectedSkillInfo = selectedPack?.kind === 'skills' ? skillsById[selectedPack.id] ?? null : null;
+
+  const packVisualState = (pack: MarketStorePack): { mark: 'on' | 'off' | 'none'; label: string } => {
+    if (!pack.install) return { mark: 'none', label: 'Not installed' };
+    if (pack.kind === 'evals') return { mark: 'none', label: 'Added' };
+    if (pack.kind === 'skills') {
+      const sk = skillsById[pack.id];
+      if (sk?.status === 'modified_needs_reapproval') {
+        return { mark: 'off', label: 'Needs re-approval' };
+      }
+      if (pack.install.enabled) return { mark: 'on', label: 'On' };
+      return { mark: 'off', label: 'Installed, off' };
+    }
+    if (pack.install.enabled) return { mark: 'on', label: 'On' };
+    return { mark: 'off', label: 'Installed, off' };
+  };
+
+  const handleSaveDefaultWorkspaces = async () => {
+    const reqGen = genRef.current;
+    const reqRealm = realm;
+    const reqWs = workspaceId;
+    setSavingWs(true);
+    setNotice(null);
+    const realmRows = workspaces.filter((w) => w.realm === reqRealm);
+    const res = await liveRyleClient.saveUiState('workspaces', realmRows, { realm: reqRealm });
+    if (reqGen !== genRef.current) return;
+    setSavingWs(false);
+    if (!res.ok) {
+      setNotice({ text: res.error || 'Could not save workspaces to this profile.', isError: true });
+      return;
+    }
+    await loadCatalog(reqGen, reqRealm, reqWs);
+  };
+
+  const handleInstall = async (pack: MarketStorePack) => {
+    const reqGen = genRef.current;
+    const reqRealm = realm;
+    const reqWs = workspaceId;
+    setBusyId(pack.id);
+    setPendingConfirm(null);
+    setNotice(null);
+    const res = await liveRyleClient.installMarketStorePack(reqWs, pack.id, reqRealm);
+    if (reqGen !== genRef.current) return;
+    setBusyId(null);
+
+    if (!res.ok) {
+      setNotice({ text: res.note || `Could not install ${pack.title}.`, isError: true });
+      await loadCatalog(reqGen, reqRealm, reqWs);
+      return;
+    }
+
+    const openTab: NavTab | undefined =
+      res.openIn === 'harnesses'
+        ? 'agents'
+        : res.openIn === 'connections'
+          ? 'connections'
+          : res.openIn === 'evals'
+            ? 'evals'
+            : undefined;
+
+    setNotice({
+      text: res.changed
+        ? `Installed "${pack.title}" into ${realmLabel} / ${workspaceName} (switched off).`
+        : `"${pack.title}" is already installed in ${realmLabel} / ${workspaceName}.`,
+      openIn: openTab,
+    });
+    await loadCatalog(reqGen, reqRealm, reqWs);
+    await onRefreshState();
+  };
+
+  const handleUninstall = async (pack: MarketStorePack, confirm?: { confirmToken: string }) => {
+    const reqGen = genRef.current;
+    const reqRealm = realm;
+    const reqWs = workspaceId;
+    setBusyId(pack.id);
+    setNotice(null);
+    const res = await liveRyleClient.uninstallMarketPack(reqWs, pack.id, {
+      realm: reqRealm,
+      ...(confirm ? { confirmModified: true, confirmToken: confirm.confirmToken } : {}),
+    });
+    if (reqGen !== genRef.current) return;
+    setBusyId(null);
+
+    if (!res.ok) {
+      if (res.status === 'modified' && res.confirmToken) {
+        setPendingConfirm({
+          packId: pack.id,
+          modified: res.modified ?? [],
+          confirmToken: res.confirmToken,
+          note: res.note,
+        });
+        return;
+      }
+      setNotice({ text: res.note || `Could not remove ${pack.title}.`, isError: true });
+      return;
+    }
+
+    setPendingConfirm(null);
+    if (res.removed && res.deletedCount === 0 && res.kept.length > 0) {
+      setNotice({
+        text: `Retired "${pack.title}" from ${realmLabel} / ${workspaceName}. Kept all ${res.kept.length} edited eval case(s) in Evals.`,
+      });
+    } else if (res.removed && res.kept.length > 0) {
+      setNotice({
+        text: `Removed ${res.deletedCount} unchanged item(s) from "${pack.title}". Kept ${res.kept.length} edited case(s) in Evals.`,
+      });
+    } else if (res.removed) {
+      setNotice({ text: `Removed "${pack.title}" from ${realmLabel} / ${workspaceName}.` });
+    } else {
+      setNotice({ text: `"${pack.title}" was already absent in ${realmLabel} / ${workspaceName}.` });
+    }
+    await loadCatalog(reqGen, reqRealm, reqWs);
+    await onRefreshState();
+  };
+
+  const handleToggleSkill = async (pack: MarketStorePack, nextEnabled: boolean) => {
+    const reqGen = genRef.current;
+    const reqRealm = realm;
+    const reqWs = workspaceId;
+    const expectedSha256 = nextEnabled ? skillsById[pack.id]?.contentSha256 ?? null : null;
+    setBusyId(pack.id);
+    setNotice(null);
+    const res = await liveRyleClient.setSkillEnabled(reqWs, pack.id, nextEnabled, {
+      realm: reqRealm,
+      expectedSha256,
+    });
+    if (reqGen !== genRef.current) return;
+    setBusyId(null);
+
+    if (!res.ok) {
+      setNotice({ text: res.note || `Could not update skill "${pack.title}".`, isError: true });
+      await loadCatalog(reqGen, reqRealm, reqWs);
+      return;
+    }
+
+    setNotice({
+      text: nextEnabled
+        ? `Switched on "${pack.title}" for ${realmLabel} / ${workspaceName}. Ryle asks the model to follow these rules in chat.`
+        : `Switched off "${pack.title}" for ${realmLabel} / ${workspaceName}.`,
+    });
+    await loadCatalog(reqGen, reqRealm, reqWs);
   };
 
   return (
-    <div className="market-shell">
-      <div className="scroll-col page-frame">
-        <div className="page-narrow">
-          <div className="page-header">
-            <div>
-              <h1 className="page-title">Ryle Market</h1>
-              <p className="page-subtitle">
-                Click any plugin, skill, eval suite, or CLI-Anything pack to inspect permissions, commands, and SHA-256 verification on the right.
-              </p>
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <input
-                className="input-field"
-                style={{ height: 30, width: 190, fontSize: 12 }}
-                placeholder="Filter packs..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
-              <div className="seg-group">
-                {(['all', 'plugins', 'skills', 'evals'] as const).map((k) => (
-                  <button
-                    key={k}
-                    type="button"
-                    className={`seg-btn ${filter === k ? 'active' : ''}`}
-                    onClick={() => setFilter(k)}
-                    style={{ textTransform: 'capitalize' }}
-                  >
-                    {k}
-                  </button>
-                ))}
+    <div className="sv2-root mkt-root">
+      <header className="sv2-topbar">
+        <div className="sv2-top-title">
+          <strong>Ryle Market</strong>
+          <span className="sv2-top-scope">
+            {realmLabel} / {workspaceName}
+          </span>
+        </div>
+        <div className="sv2-notice-actions" style={{ marginLeft: 'auto' }}>
+          <button
+            type="button"
+            className="sv2-secondary-btn"
+            onClick={() => void loadCatalog(++genRef.current, realm, workspaceId)}
+          >
+            Refresh
+          </button>
+          <button
+            type="button"
+            className="sv2-secondary-btn"
+            onClick={() => (onOpenLocalTools ? onOpenLocalTools() : onNavigateTab('connections'))}
+          >
+            Local Tools
+          </button>
+        </div>
+      </header>
+
+      {notice && (
+        <div className={`sv2-notice ${notice.isError ? 'error' : ''}`}>
+          <span>{notice.text}</span>
+          <div className="sv2-notice-actions">
+            {notice.openIn && (
+              <button
+                type="button"
+                className="sv2-link-btn"
+                onClick={() => onNavigateTab(notice.openIn!)}
+              >
+                Open in {notice.openIn === 'agents' ? 'Harnesses' : notice.openIn === 'connections' ? 'Connections' : 'Evals'}
+              </button>
+            )}
+            <button type="button" className="sv2-link-btn" onClick={() => setNotice(null)}>
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="sv2-split">
+        <section className="sv2-left mkt-left">
+          <div className="sv2-left-scroll mkt-scroll">
+            {/* Dry Fit Editorial Hero */}
+            <div className="mkt-hero sv2-card">
+              <div className="mkt-hero-copy">
+                <div className="mkt-eyebrow">
+                  <DiamondMark state="off" />
+                  <span>DRY FIT · CURATED BY RYLE</span>
+                </div>
+                <h1 className="mkt-hero-title">Nothing locks until you say so.</h1>
+                <p className="mkt-hero-sub">
+                  Look at every part first. Every pack installs switched off into{' '}
+                  <strong>
+                    {realmLabel} / {workspaceName}
+                  </strong>
+                  . You decide what becomes part of Ryle.
+                </p>
+                <div className="mkt-legend">
+                  <span className="mkt-legend-item">
+                    <DiamondMark state="off" /> Installed, off
+                  </span>
+                  <span className="mkt-legend-item">
+                    <DiamondMark state="on" /> On
+                  </span>
+                </div>
+              </div>
+              <div className="mkt-hero-art">
+                <img src={artPath(artTone, 'hero')} alt="Ryle Dry Fit five-part timber joinery" />
               </div>
             </div>
+
+            {/* 4-Kind Filter Bar */}
+            <nav className="sv2-step-nav mkt-filter-nav" aria-label="Market pack categories">
+              {KIND_FILTERS.map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  className={`sv2-step-pill ${filter === f.id ? 'active' : ''}`}
+                  onClick={() => setFilter(f.id)}
+                >
+                  <span>{f.label}</span>
+                  <span className="sv2-step-meta">{counts[f.id]}</span>
+                </button>
+              ))}
+            </nav>
+
+            {/* Honest Offline / Unsaved Workspace / Error States */}
+            {loadState === 'loading' && (
+              <div className="sv2-empty">
+                <p>Loading catalog for {realmLabel} / {workspaceName}...</p>
+              </div>
+            )}
+
+            {loadState === 'offline' && (
+              <div className="sv2-empty">
+                <p>{loadError || 'Daemon offline. Start `./ryle daemon` to browse and install real packs.'}</p>
+              </div>
+            )}
+
+            {loadState === 'workspace_not_saved' && (
+              <div className="sv2-empty">
+                <p>
+                  This workspace ({realmLabel} / {workspaceName}) has not been saved to your local profile yet. Save your workspaces first so Market installs attach to a real workspace record.
+                </p>
+                <button
+                  type="button"
+                  className="sv2-primary-btn sm"
+                  disabled={savingWs}
+                  onClick={() => void handleSaveDefaultWorkspaces()}
+                >
+                  {savingWs ? 'Saving workspace...' : `Save ${workspaceName} to ${realmLabel}`}
+                </button>
+              </div>
+            )}
+
+            {loadState === 'error' && (
+              <div className="sv2-empty">
+                <p>{loadError || 'Could not load catalog.'}</p>
+                <button
+                  type="button"
+                  className="sv2-secondary-btn sm"
+                  onClick={() => void loadCatalog(++genRef.current, realm, workspaceId)}
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+
+            {/* Dry Fit Pack Grid */}
+            {loadState === 'ready' && (
+              <div className="mkt-grid">
+                {visiblePacks.map((pack) => {
+                  const isSel = selectedPack?.id === pack.id;
+                  const st = packVisualState(pack);
+                  return (
+                    <button
+                      key={pack.id}
+                      type="button"
+                      className={`sv2-card mkt-card ${isSel ? 'selected' : ''}`}
+                      onClick={() => {
+                        setSelectedId(pack.id);
+                        setPendingConfirm(null);
+                      }}
+                    >
+                      <div className="mkt-card-art">
+                        <img src={artPath(artTone, pack.kind)} alt={`${pack.title} dry-fit diagram`} />
+                        <span className="mkt-kind-badge">{KIND_LABELS[pack.kind]}</span>
+                      </div>
+                      <div className="mkt-card-body">
+                        <div className="mkt-card-head">
+                          <span className="mkt-card-brand">
+                            <BrandLogo brand={pack.brand} size={15} />
+                            <strong>{pack.title}</strong>
+                          </span>
+                          <span className={`mkt-status-pill ${st.mark}`}>
+                            {st.mark !== 'none' && <DiamondMark state={st.mark} />}
+                            <span>{st.label}</span>
+                          </span>
+                        </div>
+                        <p className="mkt-card-summary">{pack.summary}</p>
+                        <div className="mkt-card-foot">
+                          <span>{pack.installs}</span>
+                          {pack.install && pack.install.modified.length > 0 && (
+                            <span className="sv2-tag tone-warn">Edited</span>
+                          )}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Sticky Right Inspector */}
+        <aside className="sv2-right mkt-inspector">
+          <div className="sv2-right-head">
+            <span className="sv2-label">Part Inspector</span>
+            <span className="sv2-hint">
+              {realmLabel} / {workspaceName}
+            </span>
           </div>
 
-          {receipt && (
-            <div className="hairline-panel" style={{ padding: '10px 14px', borderColor: 'var(--pass)', display: 'flex', alignItems: 'center', gap: 10 }}>
-              <IconShield size={15} />
-              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 12, color: 'var(--pass)' }}>{receipt}</span>
-            </div>
-          )}
-
-          {/* Editorial Hero Card (Clickable to open right detail inspector) */}
-          {heroPack && (
-            <div
-              role="button"
-              tabIndex={0}
-              className="hairline-panel"
-              style={{
-                display: 'grid',
-                gridTemplateColumns: '1.15fr 1fr',
-                minHeight: 206,
-                cursor: 'pointer',
-                borderColor: selectedPackId === heroPack.id ? 'var(--accent)' : undefined,
-              }}
-              onClick={() => setSelectedPackId(heroPack.id)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') setSelectedPackId(heroPack.id);
-              }}
-            >
-              <div style={{ padding: 22, display: 'flex', flexDirection: 'column', gap: 10, justifyContent: 'center' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                  <BrandLogo brand={heroPack.brand} size={18} />
-                  <span className="mono-tag">{heroPack.author} · {heroPack.version}</span>
-                  <span className="mono-tag pass">SHA-256 {heroPack.sha256Short}</span>
-                </div>
-                <h2 style={{ margin: 0, fontFamily: 'var(--font-display)', fontSize: 26, fontWeight: 400, color: 'var(--ink-primary)' }}>
-                  {heroPack.title}
-                </h2>
-                <p style={{ margin: 0, fontSize: 13, color: 'var(--ink-body)' }}>{heroPack.summary}</p>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 4 }}>
-                  <button
-                    type="button"
-                    className={`mini-btn ${heroPack.installed ? '' : 'primary'}`}
-                    style={{ height: 28, padding: '0 12px' }}
-                    disabled={heroPack.installed || installingId === heroPack.id}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void handleInstall(heroPack);
-                    }}
-                  >
-                    {heroPack.installed ? 'Installed (disabled)' : installingId === heroPack.id ? 'Verifying...' : '+ Install'}
-                  </button>
-                  <span className="text-link-btn">Inspect details -&gt;</span>
-                </div>
+          {!selectedPack ? (
+            <div className="sv2-left-scroll">
+              <div className="sv2-empty">
+                <p>Select a pack on the left to inspect its exact payload, notes, and scope before installing.</p>
               </div>
-              <div style={{ position: 'relative', minHeight: 196, overflow: 'hidden', borderLeft: '1px solid var(--border-hairline)' }}>
-                <img
-                  src={heroPack.heroImage || '/art/market-hero-collage.png'}
-                  alt={heroPack.title}
-                  style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
-                />
-              </div>
-            </div>
-          )}
-
-          {/* Pack Grid (Every card clickable to inspect in the right panel) */}
-          {gridPacks.length === 0 && !heroPack ? (
-            <div className="hairline-panel" style={{ padding: 22, textAlign: 'center', color: 'var(--ink-muted)', fontSize: 12.5 }}>
-              No packs match "{search || filter}".
             </div>
           ) : (
-            <div className="two-col-grid">
-              {gridPacks.map((pack) => {
-              const selected = selectedPackId === pack.id;
-              return (
-                <div
-                  key={pack.id}
-                  role="button"
-                  tabIndex={0}
-                  className="hairline-panel"
-                  style={{
-                    display: 'flex',
-                    flexDirection: 'column',
-                    cursor: 'pointer',
-                    borderColor: selected ? 'var(--accent)' : undefined,
-                    boxShadow: selected ? 'inset 0 0 0 1px var(--accent)' : undefined,
-                  }}
-                  onClick={() => setSelectedPackId(pack.id)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') setSelectedPackId(pack.id);
-                  }}
-                >
-                  {pack.heroImage && (
-                    <div style={{ height: 124, overflow: 'hidden', borderBottom: '1px solid var(--border-hairline)' }}>
-                      <img src={pack.heroImage} alt={pack.title} style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
-                    </div>
-                  )}
-                  <div style={{ padding: 15, display: 'flex', flexDirection: 'column', gap: 9, flex: 1 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                        <BrandLogo brand={pack.brand} size={17} />
-                        <span style={{ color: 'var(--ink-primary)', fontWeight: 500, fontSize: 14, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {pack.title}
-                        </span>
+            <div className="sv2-left-scroll mkt-inspector-scroll">
+              <div className="sv2-card">
+                <div className="sv2-card-row">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                    <span className="apple-icon-well">
+                      <BrandLogo brand={selectedPack.brand} size={18} />
+                    </span>
+                    <div className="sv2-card-main">
+                      <div className="sv2-card-title">{selectedPack.title}</div>
+                      <div className="sv2-card-sub">
+                        {selectedPack.author} · {selectedPack.license} · rev {selectedPack.revision}
                       </div>
-                      <span className="mono-tag" style={{ fontSize: 10 }}>{pack.kind}</span>
                     </div>
-                    <div style={{ fontSize: 12.5, color: 'var(--ink-body)' }}>{pack.summary}</div>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 'auto', paddingTop: 10, borderTop: '1px solid var(--border-hairline)' }}>
-                      <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5, color: 'var(--ink-muted)' }}>
-                        {pack.author} · {pack.version}
+                  </div>
+                  {(() => {
+                    const st = packVisualState(selectedPack);
+                    return (
+                      <span className={`mkt-status-pill ${st.mark}`}>
+                        {st.mark !== 'none' && <DiamondMark state={st.mark} />}
+                        <span>{st.label}</span>
                       </span>
+                    );
+                  })()}
+                </div>
+
+                <p className="mkt-inspector-desc">{selectedPack.summary}</p>
+
+                <div className="sv2-chip-row">
+                  <span className="sv2-tag">{KIND_LABELS[selectedPack.kind]}</span>
+                  <span className="sv2-tag">{selectedPack.installs}</span>
+                  <span className="sv2-tag">Target: {realmLabel} / {workspaceName}</span>
+                </div>
+
+                {selectedPack.repoUrl && (
+                  <div className="mkt-source-line">
+                    Source: <code>{selectedPack.repoUrl}</code>
+                  </div>
+                )}
+
+                {/* Skill On/Off Switch right inside Inspector once installed */}
+                {selectedPack.kind === 'skills' && selectedPack.install && (
+                  <div className="sv2-field-group">
+                    <div className="sv2-card-row">
+                      <div>
+                        <div className="sv2-card-title">Use in {workspaceName} chats</div>
+                        <div className="sv2-card-sub">
+                          {selectedSkillInfo?.status === 'modified_needs_reapproval'
+                            ? 'SKILL.md changed on disk. Review the updated text below and re-approve before chat uses it.'
+                            : 'Ryle asks the model to follow these rules. Enabled skill text is also sent to cloud models when one answers.'}
+                        </div>
+                      </div>
                       <button
                         type="button"
-                        className={`mini-btn ${pack.installed ? '' : 'primary'}`}
-                        disabled={pack.installed || installingId === pack.id}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void handleInstall(pack);
-                        }}
+                        role="switch"
+                        aria-checked={Boolean(selectedPack.install.enabled)}
+                        aria-label={`Toggle ${selectedPack.title}`}
+                        className={`sv2-switch ${selectedPack.install.enabled ? 'on' : ''}`}
+                        disabled={busyId === selectedPack.id}
+                        onClick={() => void handleToggleSkill(selectedPack, !selectedPack.install?.enabled)}
+                      />
+                    </div>
+                    {selectedSkillInfo?.status === 'modified_needs_reapproval' && (
+                      <div className="sv2-confirm-strip">
+                        <div>
+                          <strong>File changed on disk</strong>
+                          <p>Skipped in chat until you approve the updated text.</p>
+                        </div>
+                        <button
+                          type="button"
+                          className="sv2-primary-btn sm"
+                          disabled={busyId === selectedPack.id}
+                          onClick={() => void handleToggleSkill(selectedPack, true)}
+                        >
+                          Approve updated text
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Exact Payload Preview BEFORE Install */}
+                <div className="sv2-field-group">
+                  <span className="sv2-label">Exact payload</span>
+                  {selectedPack.preview.kind === 'harnesses' && (
+                    <div className="mkt-preview-box">
+                      <div className="mkt-kv">
+                        <span>Answers with</span>
+                        <code>{selectedPack.preview.answersWith}</code>
+                      </div>
+                      <div className="mkt-kv">
+                        <span>Execution mode</span>
+                        <code>{selectedPack.preview.executionMode}</code>
+                      </div>
+                      <div className="mkt-kv">
+                        <span>Cloud fallback</span>
+                        <code>Off (manual choice only)</code>
+                      </div>
+                      <div className="mkt-kv">
+                        <span>Triggers</span>
+                        <span>{selectedPack.preview.triggers.join(', ')}</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {selectedPack.preview.kind === 'skills' && (
+                    <pre className="mkt-code-preview">
+                      {selectedSkillInfo?.markdown ?? selectedPack.preview.markdown}
+                    </pre>
+                  )}
+
+                  {selectedPack.preview.kind === 'plugins' && (
+                    <div className="mkt-preview-box">
+                      <div className="mkt-kv">
+                        <span>Server name</span>
+                        <code>{selectedPack.preview.serverName}</code>
+                      </div>
+                      <div className="mkt-kv">
+                        <span>Transport</span>
+                        <code>Streamable HTTP</code>
+                      </div>
+                      <div className="mkt-kv">
+                        <span>Endpoint</span>
+                        <code>{selectedPack.preview.endpoint}</code>
+                      </div>
+                      <div className="mkt-setup-steps">
+                        <span className="sv2-label">Setup after install (in Connections)</span>
+                        <ol>
+                          {selectedPack.preview.setup.map((step, i) => (
+                            <li key={i}>{step}</li>
+                          ))}
+                        </ol>
+                      </div>
+                    </div>
+                  )}
+
+                  {selectedPack.preview.kind === 'evals' && (
+                    <div className="mkt-eval-list">
+                      {selectedPack.preview.cases.map((c, idx) => (
+                        <div key={idx} className="mkt-eval-item">
+                          <div className="mkt-eval-prompt">{c.prompt}</div>
+                          <div className="mkt-eval-check">
+                            <code>{c.verifierType}</code>:{' '}
+                            <code>{Array.isArray(c.verifierValue) ? c.verifierValue.join(', ') : c.verifierValue}</code>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Before-Install Notes */}
+                {selectedPack.notes.length > 0 && (
+                  <div className="sv2-field-group">
+                    <span className="sv2-label">Before you install</span>
+                    <ul className="mkt-notes-list">
+                      {selectedPack.notes.map((n, i) => (
+                        <li key={i}>{n}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {/* Revision-Bound Modified Uninstall Confirmation */}
+                {pendingConfirm && pendingConfirm.packId === selectedPack.id && (
+                  <div className="sv2-confirm-strip" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
+                    <div>
+                      <strong>Changes detected since install</strong>
+                      <p>{pendingConfirm.note}</p>
+                      {pendingConfirm.modified.length > 0 && (
+                        <p className="sv2-hint" style={{ marginTop: 4 }}>
+                          Changed: {pendingConfirm.modified.join(', ')}
+                        </p>
+                      )}
+                    </div>
+                    <div className="sv2-btn-row">
+                      <button
+                        type="button"
+                        className="sv2-danger-btn"
+                        disabled={busyId === selectedPack.id}
+                        onClick={() => void handleUninstall(selectedPack, { confirmToken: pendingConfirm.confirmToken })}
                       >
-                        {pack.installed ? 'Installed' : installingId === pack.id ? 'Scanning...' : '+ Install'}
+                        {selectedPack.kind === 'evals' ? 'Remove unchanged cases (keep edits)' : 'Confirm removal'}
+                      </button>
+                      <button
+                        type="button"
+                        className="sv2-secondary-btn sm"
+                        onClick={() => setPendingConfirm(null)}
+                      >
+                        Keep my changes
                       </button>
                     </div>
                   </div>
+                )}
+
+                {/* Primary Actions */}
+                <div className="sv2-btn-row" style={{ paddingTop: 4 }}>
+                  {!selectedPack.install ? (
+                    <button
+                      type="button"
+                      className="sv2-primary-btn"
+                      disabled={busyId === selectedPack.id}
+                      onClick={() => void handleInstall(selectedPack)}
+                    >
+                      {busyId === selectedPack.id
+                        ? 'Installing...'
+                        : `Install in ${realmLabel} / ${workspaceName}`}
+                    </button>
+                  ) : (
+                    <>
+                      {selectedPack.kind === 'harnesses' && (
+                        <button
+                          type="button"
+                          className="sv2-primary-btn sm"
+                          onClick={() => onNavigateTab('agents')}
+                        >
+                          Open in Harnesses
+                        </button>
+                      )}
+                      {selectedPack.kind === 'plugins' && (
+                        <button
+                          type="button"
+                          className="sv2-primary-btn sm"
+                          onClick={() => onNavigateTab('connections')}
+                        >
+                          Configure in Connections
+                        </button>
+                      )}
+                      {selectedPack.kind === 'evals' && (
+                        <button
+                          type="button"
+                          className="sv2-primary-btn sm"
+                          onClick={() => onNavigateTab('evals')}
+                        >
+                          Run in Evals
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="sv2-danger-btn"
+                        disabled={busyId === selectedPack.id}
+                        onClick={() => void handleUninstall(selectedPack)}
+                      >
+                        {busyId === selectedPack.id ? 'Removing...' : 'Uninstall'}
+                      </button>
+                    </>
+                  )}
                 </div>
-              );
-            })}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Right Detail Inspector Panel (Opens on any Market item click) */}
-      {selectedPack && (
-        <aside className="scroll-col market-detail-drawer">
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-            <span className="mono-tag" style={{ textTransform: 'capitalize' }}>{selectedPack.kind} Inspector</span>
-            <button type="button" className="mini-btn" onClick={() => setSelectedPackId(null)}>
-              Close
-            </button>
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: 11 }}>
-            <span className="apple-icon-well" style={{ width: 38, height: 38 }}>
-              <BrandLogo brand={selectedPack.brand} size={20} />
-            </span>
-            <div>
-              <h2 style={{ margin: 0, fontFamily: 'var(--font-display)', fontSize: 22, fontWeight: 400, color: 'var(--ink-primary)', lineHeight: 1.15 }}>
-                {selectedPack.title}
-              </h2>
-              <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--ink-muted)', marginTop: 3 }}>
-                {selectedPack.author} · {selectedPack.version}
-              </div>
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            <span className="mono-tag pass">SHA-256 {selectedPack.sha256Short}</span>
-            <span className="mono-tag pass">hygiene.py clean</span>
-            {selectedPack.license && <span className="mono-tag">{selectedPack.license}</span>}
-          </div>
-
-          {selectedPack.repoUrl && (
-            <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--ink-muted)', wordBreak: 'break-all' }}>
-              Upstream: {selectedPack.repoUrl}
-            </div>
-          )}
-
-          <div style={{ fontSize: 13, color: 'var(--ink-body)', lineHeight: 1.55 }}>
-            {selectedPack.details || selectedPack.summary}
-          </div>
-
-          {selectedPack.permissions && (
-            <div className="hairline-panel" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10, textTransform: 'uppercase', color: 'var(--ink-muted)' }}>
-                Security &amp; Permissions
-              </span>
-              <span style={{ fontSize: 12.5, color: 'var(--ink-primary)' }}>{selectedPack.permissions}</span>
-            </div>
-          )}
-
-          {selectedPack.commands && selectedPack.commands.length > 0 && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10, textTransform: 'uppercase', color: 'var(--ink-muted)' }}>
-                Included Commands / Modules
-              </span>
-              <div className="diff-block" style={{ fontSize: 11 }}>
-                {selectedPack.commands.map((cmd) => (
-                  <div key={cmd} style={{ color: 'var(--ink-primary)' }}>$ {cmd}</div>
-                ))}
               </div>
             </div>
           )}
-
-          {selectedPack.smokeEval && (
-            <div className="hairline-panel" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10, textTransform: 'uppercase', color: 'var(--ink-muted)' }}>
-                Post-Install Smoke Check
-              </span>
-              <span style={{ fontSize: 12, color: 'var(--ink-body)' }}>{selectedPack.smokeEval}</span>
-            </div>
-          )}
-
-          <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
-            <button
-              type="button"
-              className={`mini-btn ${selectedPack.installed ? '' : 'primary'}`}
-              style={{ height: 34, flex: 1 }}
-              disabled={selectedPack.installed || installingId === selectedPack.id}
-              onClick={() => void handleInstall(selectedPack)}
-            >
-              {selectedPack.installed
-                ? 'Installed (wired to Connections, disabled)'
-                : installingId === selectedPack.id
-                  ? 'Verifying SHA-256 & hygiene...'
-                  : 'Verify & Install Pack'}
-            </button>
-            {selectedPack.installed && onUninstallPack && (
-              <button
-                type="button"
-                className="mini-btn"
-                style={{ height: 34, padding: '0 12px', color: 'var(--block)' }}
-                disabled={installingId === selectedPack.id}
-                onClick={async () => {
-                  setInstallingId(selectedPack.id);
-                  try {
-                    await onUninstallPack(selectedPack);
-                    setReceipt(`Uninstalled "${selectedPack.title}" and revoked wired capability.`);
-                  } finally {
-                    setInstallingId(null);
-                  }
-                }}
-              >
-                Uninstall
-              </button>
-            )}
-          </div>
         </aside>
-      )}
+      </div>
     </div>
   );
 };

@@ -1096,9 +1096,11 @@ test('LiveRyleClient runEvalJudge and replayWorkspaceChats guard offline state a
 test('LiveRyleClient uninstallMarketPack and importResearchPaper enforce offline guards and call daemon RPCs', async () => {
   const offline = new LiveRyleClient('http://127.0.0.1:1');
   assert.equal((await offline.importResearchPaper('ws-p', 'top-1', '2503.18813')).status, 'offline');
-  assert.equal((await offline.uninstallMarketPack('mk-1')).uninstalled, true);
+  const offUninstall = await offline.uninstallMarketPack('ws-p', 'plain-writing');
+  assert.equal(offUninstall.ok, false);
+  assert.equal(offUninstall.status, 'offline');
 
-  const seen: string[] = [];
+  const seen: Array<{ method: string; params: Record<string, unknown> }> = [];
   const origFetch = globalThis.fetch;
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
@@ -1109,9 +1111,12 @@ test('LiveRyleClient uninstallMarketPack and importResearchPaper enforce offline
       );
     }
     const body = JSON.parse(String(init?.body || '{}'));
-    seen.push(body.method);
+    seen.push({ method: body.method, params: body.params });
     if (body.method === 'market.uninstallPack') {
-      return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { ok: true, uninstalled: true } }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      return new Response(
+        JSON.stringify({ jsonrpc: '2.0', id: 1, result: { ok: true, packId: 'plain-writing', removed: true, deletedCount: 1, kept: [] } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
     }
     return new Response(JSON.stringify({ jsonrpc: '2.0', id: 2, result: { status: 'indexed', kind: 'arxiv', identifier: '2503.18813', title: 'CaMeL', chunkCount: 1 } }), { status: 200, headers: { 'Content-Type': 'application/json' } });
   }) as typeof fetch;
@@ -1119,11 +1124,18 @@ test('LiveRyleClient uninstallMarketPack and importResearchPaper enforce offline
   try {
     const live = new LiveRyleClient('http://127.0.0.1:17420');
     (live as unknown as { _live: boolean })._live = true;
-    assert.equal((await live.uninstallMarketPack('oss-docling-pdf')).uninstalled, true);
+    const un = await live.uninstallMarketPack('ws-p', 'plain-writing', { confirmModified: true, confirmToken: 'tok-1' });
+    assert.equal(un.ok, true);
+    if (un.ok) {
+      assert.equal(un.removed, true);
+      assert.equal(un.deletedCount, 1);
+    }
     const imp = await live.importResearchPaper('ws-p', 'top-1', '2503.18813');
     assert.equal(imp.status, 'indexed');
     assert.equal(imp.identifier, '2503.18813');
-    assert.deepEqual(seen, ['market.uninstallPack', 'research.importPaper']);
+    assert.deepEqual(seen.map((s) => s.method), ['market.uninstallPack', 'research.importPaper']);
+    assert.equal(seen[0].params.workspaceId, 'ws-p');
+    assert.equal(seen[0].params.confirmToken, 'tok-1');
   } finally {
     globalThis.fetch = origFetch;
   }
@@ -1600,6 +1612,103 @@ test('LiveRyleClient Connections R2 exposes secrets.list, secrets.delete, mcp.de
     const delGrant = await live.deleteMcpGrant('ws-acme', 'notion', 3);
     assert.equal(delGrant.ok, true);
     assert.equal(delGrant.voidedProposals, 2);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('LiveRyleClient Market Option B, localTools, skills digest approval, and expectedRevision honor strict contracts', async () => {
+  const offline = new LiveRyleClient('http://127.0.0.1:1');
+  assert.equal((await offline.listMarketCatalog('ws-acme')).code, 'offline');
+  assert.equal((await offline.installMarketStorePack('ws-acme', 'plain-writing')).ok, false);
+  assert.equal((await offline.listLocalTools('personal')).ok, false);
+  assert.equal((await offline.setSkillEnabled('ws-acme', 'plain-writing', true, { expectedSha256: 'abc' })).status, 'offline');
+
+  const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith('/health')) {
+      return new Response(
+        JSON.stringify({ ok: true, app: 'ryle-daemon', daemonId: 'd-mkt', authRequired: true }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    const body = JSON.parse(String(init?.body || '{}'));
+    calls.push({ method: body.method, params: body.params });
+    if (body.method === 'session.bootstrap') {
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          result: {
+            realm: 'personal',
+            ollamaDetected: true,
+            ollamaModels: ['qwen2.5-coder:14b'],
+            traceChainVerified: true,
+            traceEntries: 2,
+            capabilities: {},
+            installedPacks: [],
+            marketCatalog: [],
+            routines: {},
+            activeHarnessesRevision: 4,
+            uiState: {},
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (body.method === 'localTools.list') {
+      return new Response(
+        JSON.stringify({ jsonrpc: '2.0', id: 2, result: { ok: true, tools: [{ id: 'poppler', title: 'Poppler', usedIn: 'research', summary: 'PDF text', found: true, missing: null, files: [], install: ['brew install poppler'], note: null, license: 'GPL', repoUrl: 'https://poppler.freedesktop.org' }], checkedAt: 1234 } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (body.method === 'market.catalog') {
+      return new Response(
+        JSON.stringify({ jsonrpc: '2.0', id: 3, result: { ok: true, realm: 'personal', workspaceId: 'ws-acme', packs: [] } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (body.method === 'skills.setEnabled') {
+      return new Response(
+        JSON.stringify({ jsonrpc: '2.0', id: 4, result: { ok: true, skillId: 'plain-writing', enabled: true, status: 'ok', note: '' } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (body.method === 'state.save') {
+      return new Response(
+        JSON.stringify({ jsonrpc: '2.0', id: 5, result: { ok: true, key: 'activeHarnesses', activeHarnessesRevision: 5 } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(JSON.stringify({ jsonrpc: '2.0', id: 9, result: { ok: true } }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+
+  try {
+    const live = new LiveRyleClient('http://127.0.0.1:17420');
+    const boot = await live.bootstrap('personal');
+    assert.deepEqual(boot.marketPacks, []);
+    assert.equal(boot.activeHarnessesRevision, 4);
+
+    const lt = await live.listLocalTools('personal');
+    assert.equal(lt.ok, true);
+    assert.equal(lt.tools[0].id, 'poppler');
+
+    const cat = await live.listMarketCatalog('ws-acme', 'personal');
+    assert.equal(cat.ok, true);
+
+    const sk = await live.setSkillEnabled('ws-acme', 'plain-writing', true, { expectedSha256: 'sha-123', realm: 'personal' });
+    assert.equal(sk.ok, true);
+
+    const saved = await live.saveUiState('activeHarnesses', [], { expectedRevision: 4, realm: 'personal' });
+    assert.equal(saved.ok, true);
+    assert.equal(saved.activeHarnessesRevision, 5);
+
+    const skCall = calls.find((c) => c.method === 'skills.setEnabled');
+    assert.equal(skCall?.params.expectedSha256, 'sha-123');
+    const saveCall = calls.find((c) => c.method === 'state.save');
+    assert.equal(saveCall?.params.expectedRevision, 4);
   } finally {
     globalThis.fetch = origFetch;
   }

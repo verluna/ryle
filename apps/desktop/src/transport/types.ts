@@ -245,6 +245,165 @@ export interface EnvSecret {
   revealed: boolean;
 }
 
+export type MarketPackKind = 'harnesses' | 'skills' | 'plugins' | 'evals';
+
+export interface HarnessPreview {
+  kind: 'harnesses';
+  name: string;
+  primaryId: string;
+  backupId: string;
+  executionMode: 'cli-sub' | 'local';
+  triggers: string[];
+  allowCloudFallback: false;
+  answersWith: string;
+}
+
+export interface SkillPreview {
+  kind: 'skills';
+  markdown: string;
+}
+
+export interface McpPreview {
+  kind: 'plugins';
+  serverName: string;
+  transport: 'http';
+  endpoint: string;
+  setup: string[];
+}
+
+export interface EvalPreview {
+  kind: 'evals';
+  cases: Array<{
+    prompt: string;
+    verifierType: 'contains' | 'not_contains' | 'regex' | 'json_keys';
+    verifierValue: string | string[];
+  }>;
+}
+
+export interface PackInstall {
+  installedAt: string;
+  enabled: boolean | null;
+  modified: string[];
+}
+
+export interface MarketStorePack {
+  id: string;
+  revision: number;
+  kind: MarketPackKind;
+  title: string;
+  summary: string;
+  author: string;
+  license: string;
+  repoUrl: string | null;
+  brand: BrandId;
+  notes: string[];
+  installs: string;
+  preview: HarnessPreview | SkillPreview | McpPreview | EvalPreview;
+  install: PackInstall | null;
+}
+
+export interface MarketCatalogResult {
+  ok: boolean;
+  realm: RealmId;
+  workspaceId: string;
+  packs: MarketStorePack[];
+  error?: string;
+  code?: 'offline' | 'workspace_not_saved' | 'error';
+}
+
+export type MarketInstallResult =
+  | {
+      ok: true;
+      packId: string;
+      changed: boolean;
+      install: PackInstall;
+      openIn: 'harnesses' | 'connections' | 'evals' | 'market';
+    }
+  | {
+      ok: false;
+      packId: string;
+      status: 'name_taken' | 'limit_reached' | 'offline' | 'error';
+      note: string;
+    };
+
+export type MarketUninstallResult =
+  | {
+      ok: true;
+      packId: string;
+      removed: boolean;
+      deletedCount: number;
+      kept: string[];
+    }
+  | {
+      ok: false;
+      packId: string;
+      status: 'modified' | 'offline' | 'error';
+      modified?: string[];
+      confirmToken?: string;
+      note: string;
+    };
+
+export type SkillProblem =
+  | 'missing'
+  | 'unreadable'
+  | 'too_long'
+  | 'blocked_by_hygiene'
+  | 'modified_needs_reapproval';
+
+export interface SkillItemInfo {
+  skillId: string;
+  enabled: boolean;
+  status: 'ready' | SkillProblem;
+  markdown: string | null;
+  contentSha256: string | null;
+}
+
+export interface SkillsListResult {
+  ok: boolean;
+  realm: RealmId;
+  workspaceId: string;
+  folder: string;
+  maxEnabled: number;
+  maxChars: number;
+  skills: SkillItemInfo[];
+  error?: string;
+}
+
+export interface SetSkillResult {
+  ok: boolean;
+  skillId: string;
+  enabled: boolean;
+  status: 'ok' | SkillProblem | 'limit_reached' | 'offline' | 'error';
+  note: string;
+}
+
+export interface LocalToolFile {
+  name: string;
+  found: boolean;
+  path: string | null;
+}
+
+export interface LocalToolInfo {
+  id: 'poppler' | 'agent-browser' | 'local-voice' | 'docling';
+  title: string;
+  usedIn: 'chat' | 'research';
+  summary: string;
+  found: boolean;
+  missing: string | null;
+  files: LocalToolFile[];
+  install: string[];
+  note: string | null;
+  license: string;
+  repoUrl: string;
+}
+
+export interface LocalToolsResult {
+  ok: boolean;
+  tools: LocalToolInfo[];
+  checkedAt: number | null;
+  error?: string;
+}
+
 export interface MarketPack {
   id: string;
   kind: 'skills' | 'plugins' | 'evals';
@@ -502,6 +661,7 @@ export interface BootstrapPayload {
   memoryEpochs: MemoryEpoch[];
   routines: RoutineItem[];
   savedHarnesses?: SavedHarnessConfig[];
+  activeHarnessesRevision?: number;
   repoGroups?: RepoGroup[];
   quietInbox?: QuietInboxEntry[];
 }

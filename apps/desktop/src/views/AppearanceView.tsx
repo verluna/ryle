@@ -190,7 +190,7 @@ export const AppearanceView: React.FC<AppearanceViewProps> = ({
               Device look and feel, plus workspace safety and routing rules (cost caps, edit approvals, local OCR, and shortcuts).
             </p>
           </div>
-          <span className="mono-tag">{realm === 'personal' ? 'Individual Realm' : 'Work Realm'}</span>
+          <span className="mono-tag">{realm === 'personal' ? 'Personal Realm' : 'Work Realm'}</span>
         </div>
 
         <div className="seg-group" style={{ padding: 3, alignSelf: 'flex-start', flexWrap: 'wrap' }}>

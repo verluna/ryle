@@ -13,6 +13,10 @@ import type {
   LiveMemoryFact,
   LiveMemorySnapshot,
   LiveRefinementEntry,
+  LocalToolsResult,
+  MarketCatalogResult,
+  MarketInstallResult,
+  MarketUninstallResult,
   ModelReadiness,
   PersistedChatThread,
   QuietInboxEntry,
@@ -25,7 +29,9 @@ import type {
   RyleTransport,
   SafetyPosture,
   SavedHarnessConfig,
+  SetSkillResult,
   ShieldCheck,
+  SkillsListResult,
   StagedCitation,
   TraceWaterfallEntry,
   Workspace,
@@ -783,23 +789,20 @@ export class LiveRyleClient implements RyleTransport {
           repoGroups?: RepoGroup[];
           workspaces?: Workspace[];
         };
+        activeHarnessesRevision?: number;
       }>('session.bootstrap', { realm });
 
       this._live = true;
       this._wasEverLive = true;
       this._defaultWorkspacePath = live.defaultWorkspacePath || '';
-      const installedSet = new Set(live.installedPacks ?? []);
       const favMap = live.uiState?.favicons ?? {};
       const extraRoutines = Array.isArray(live.uiState?.customRoutines) ? live.uiState!.customRoutines! : [];
       const extraConnectors = Array.isArray(live.uiState?.customConnectors) ? live.uiState!.customConnectors! : [];
       const savedHarnesses = Array.isArray(live.uiState?.activeHarnesses) ? live.uiState!.activeHarnesses : undefined;
+      const activeHarnessesRevision = typeof live.activeHarnessesRevision === 'number' ? live.activeHarnessesRevision : 0;
       const repoGroups = Array.isArray(live.uiState?.repoGroups) ? live.uiState!.repoGroups : [];
       const savedWorkspaces = Array.isArray(live.uiState?.workspaces) ? live.uiState!.workspaces : [];
       const quietInbox = Array.isArray(live.quietInbox) ? live.quietInbox : undefined;
-
-      const catalogPacks = Array.isArray(live.marketCatalog) ? live.marketCatalog : [];
-      const existingIds = new Set(base.marketPacks.map((p) => p.id));
-      const mergedPacks = [...base.marketPacks, ...catalogPacks.filter((p) => !existingIds.has(p.id))];
 
       const hasRealmSavedWs = savedWorkspaces.some((w) => w && w.id && w.realm === realm);
       const otherRealmBaseWs = base.workspaces.filter((w) => w.realm !== realm);
@@ -824,13 +827,12 @@ export class LiveRyleClient implements RyleTransport {
         connectors: [...base.connectors, ...extraConnectors].map((c) =>
           live.capabilities?.[c.id] ? { ...c, capability: live.capabilities[c.id] } : c
         ),
-        marketPacks: mergedPacks.map((p) =>
-          installedSet.has(p.id) ? { ...p, installed: true } : p
-        ),
+        marketPacks: [],
         routines: [...extraRoutines, ...base.routines].map((r) =>
           typeof live.routines?.[r.id] === 'boolean' ? { ...r, enabled: live.routines[r.id] } : r
         ),
         savedHarnesses,
+        activeHarnessesRevision,
         repoGroups,
         envSecrets: [],
         quietInbox,
@@ -1257,14 +1259,18 @@ export class LiveRyleClient implements RyleTransport {
 
   async saveUiState(
     key: 'favicons' | 'activeHarnesses' | 'customRoutines' | 'customConnectors' | 'workspaces' | 'repoGroups',
-    value: unknown
-  ): Promise<{ ok: boolean; error?: string }> {
+    value: unknown,
+    opts?: { expectedRevision?: number; realm?: RealmId }
+  ): Promise<{ ok: boolean; activeHarnessesRevision?: number; error?: string }> {
     if (!this._live) {
       return { ok: false, error: 'Daemon offline: changes were not saved.' };
     }
     try {
-      await this.rpc('state.save', { key, value });
-      return { ok: true };
+      const payload: Record<string, unknown> = { key, value };
+      if (opts?.realm) payload.realm = opts.realm;
+      if (typeof opts?.expectedRevision === 'number') payload.expectedRevision = opts.expectedRevision;
+      const res = await this.rpc<{ ok: boolean; activeHarnessesRevision?: number }>('state.save', payload);
+      return { ok: true, activeHarnessesRevision: res.activeHarnessesRevision };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : 'Save rejected by daemon.' };
     }
@@ -1440,41 +1446,143 @@ export class LiveRyleClient implements RyleTransport {
     if (this._live) await this.rpc('connectors.setCapability', { connectorId, capability }).catch(() => {});
   }
 
-  async installMarketPack(
-    packId: string,
-    manifestText?: string
-  ): Promise<{
-    sha256Verified: boolean;
-    hygienePassed: boolean;
-    sha256?: string;
-    installed?: boolean;
-    publisherStatus?: string;
-    enabled?: boolean;
-    receiptPath?: string | null;
-  }> {
-    if (!this._live) return this.fallback.installMarketPack(packId);
+  async listLocalTools(realm?: RealmId): Promise<LocalToolsResult> {
+    if (!this._live) {
+      return { ok: false, tools: [], checkedAt: null, error: 'Daemon offline. Start ./ryle daemon to inspect local tools on PATH.' };
+    }
     try {
-      return await this.rpc<{
-        sha256Verified: boolean;
-        hygienePassed: boolean;
-        sha256?: string;
-        installed?: boolean;
-        publisherStatus?: string;
-        enabled?: boolean;
-        wiredConnector?: { id: string; section: string; name: string; capability: string } | null;
-        receiptPath?: string | null;
-      }>('market.installPack', { packId, ...(manifestText ? { manifestText } : {}) });
-    } catch {
-      return this.fallback.installMarketPack(packId);
+      return await this.rpc<LocalToolsResult>('localTools.list', { realm: realm ?? this.realm });
+    } catch (err) {
+      return { ok: false, tools: [], checkedAt: null, error: err instanceof Error ? err.message : 'Could not inspect local tools.' };
     }
   }
 
-  async uninstallMarketPack(packId: string): Promise<{ ok: boolean; uninstalled: boolean }> {
-    if (!this._live) return { ok: true, uninstalled: true };
+  async listMarketCatalog(workspaceId: string, realm?: RealmId): Promise<MarketCatalogResult> {
+    const targetRealm = realm ?? this.realm;
+    if (!this._live) {
+      return {
+        ok: false,
+        realm: targetRealm,
+        workspaceId,
+        packs: [],
+        code: 'offline',
+        error: 'Daemon offline. Start ./ryle daemon to browse and install packs.',
+      };
+    }
     try {
-      return await this.rpc<{ ok: boolean; uninstalled: boolean }>('market.uninstallPack', { packId });
-    } catch {
-      return { ok: false, uninstalled: false };
+      const res = await this.rpc<MarketCatalogResult>('market.catalog', { realm: targetRealm, workspaceId });
+      return { ...res, ok: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not load Ryle Market catalog.';
+      const code = msg.includes('WORKSPACE_NOT_SAVED') ? 'workspace_not_saved' : 'error';
+      return { ok: false, realm: targetRealm, workspaceId, packs: [], code, error: msg };
+    }
+  }
+
+  async installMarketPack(packId: string, workspaceId?: string, realm?: RealmId): Promise<{ sha256Verified: boolean; hygienePassed: boolean }> {
+    const res = await this.installMarketStorePack(workspaceId || 'ws-acme', packId, realm);
+    return { sha256Verified: res.ok, hygienePassed: res.ok };
+  }
+
+  async installMarketStorePack(workspaceId: string, packId: string, realm?: RealmId): Promise<MarketInstallResult> {
+    const targetRealm = realm ?? this.realm;
+    if (!this._live) {
+      return { ok: false, packId, status: 'offline', note: 'Daemon offline. Nothing was installed.' };
+    }
+    try {
+      return await this.rpc<MarketInstallResult>('market.installPack', {
+        realm: targetRealm,
+        workspaceId,
+        packId,
+      });
+    } catch (err) {
+      return {
+        ok: false,
+        packId,
+        status: 'error',
+        note: err instanceof Error ? err.message : 'Install failed.',
+      };
+    }
+  }
+
+  async uninstallMarketPack(
+    workspaceId: string,
+    packId: string,
+    opts?: { confirmModified?: boolean; confirmToken?: string; realm?: RealmId }
+  ): Promise<MarketUninstallResult> {
+    const targetRealm = opts?.realm ?? this.realm;
+    if (!this._live) {
+      return { ok: false, packId, status: 'offline', note: 'Daemon offline. Nothing was removed.' };
+    }
+    try {
+      const params: Record<string, unknown> = { realm: targetRealm, workspaceId, packId };
+      if (opts?.confirmModified) {
+        params.confirmModified = true;
+        if (opts.confirmToken) params.confirmToken = opts.confirmToken;
+      }
+      return await this.rpc<MarketUninstallResult>('market.uninstallPack', params);
+    } catch (err) {
+      return {
+        ok: false,
+        packId,
+        status: 'error',
+        note: err instanceof Error ? err.message : 'Uninstall failed.',
+      };
+    }
+  }
+
+  async listSkills(workspaceId: string, realm?: RealmId): Promise<SkillsListResult> {
+    const targetRealm = realm ?? this.realm;
+    if (!this._live) {
+      return {
+        ok: false,
+        realm: targetRealm,
+        workspaceId,
+        folder: '',
+        maxEnabled: 3,
+        maxChars: 1500,
+        skills: [],
+        error: 'Daemon offline.',
+      };
+    }
+    try {
+      return await this.rpc<SkillsListResult>('skills.list', { realm: targetRealm, workspaceId });
+    } catch (err) {
+      return {
+        ok: false,
+        realm: targetRealm,
+        workspaceId,
+        folder: '',
+        maxEnabled: 3,
+        maxChars: 1500,
+        skills: [],
+        error: err instanceof Error ? err.message : 'Could not list workspace skills.',
+      };
+    }
+  }
+
+  async setSkillEnabled(
+    workspaceId: string,
+    skillId: string,
+    enabled: boolean,
+    opts?: { expectedSha256?: string | null; realm?: RealmId }
+  ): Promise<SetSkillResult> {
+    const targetRealm = opts?.realm ?? this.realm;
+    if (!this._live) {
+      return { ok: false, skillId, enabled: false, status: 'offline', note: 'Daemon offline.' };
+    }
+    try {
+      const params: Record<string, unknown> = { realm: targetRealm, workspaceId, skillId, enabled };
+      if (enabled && opts?.expectedSha256) params.expectedSha256 = opts.expectedSha256;
+      return await this.rpc<SetSkillResult>('skills.setEnabled', params);
+    } catch (err) {
+      return {
+        ok: false,
+        skillId,
+        enabled: false,
+        status: 'error',
+        note: err instanceof Error ? err.message : 'Could not update skill state.',
+      };
     }
   }
 
