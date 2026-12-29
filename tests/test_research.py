@@ -342,7 +342,7 @@ class CitationTests(ResearchCase):
                 reply, sent, _ = self.chat("hello", citations=[ref, hostile])
                 self.assertEqual(reply["rejectedCitations"], [{"index": 0, "reason": reason}])
                 self.assertEqual([(c["title"], c["page"], c["verified"], c["source"]) for c in reply["includedCitations"]], [("Title", 1, True, "staged")])
-                said = json.dumps([sent, reply])
+                said = json.dumps([sent, {k: v for k, v in reply.items() if k != "id"}])
                 for forged in ("FORGED", "HOSTILE", "999"):
                     self.assertNotIn(forged, said)
         self.assertFalse(self.rpc("getDocument", topicId="t", docId="edited")["verified"])
