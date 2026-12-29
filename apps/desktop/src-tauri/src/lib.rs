@@ -1,6 +1,6 @@
 use serde::Serialize;
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -86,8 +86,7 @@ fn find_python3() -> PathBuf {
     PathBuf::from("python3")
 }
 
-fn spawn_local_daemon(port: u16, token: &str, daemon_id: &str) -> Option<Child> {
-    let src_dir = find_ryle_src_dir()?;
+fn daemon_command(src_dir: PathBuf, port: u16, daemon_id: &str) -> Command {
     let mut cmd = Command::new(find_python3());
     let mut path_parts: Vec<String> = Vec::new();
     if let Ok(home) = std::env::var("HOME") {
@@ -104,14 +103,30 @@ fn spawn_local_daemon(port: u16, token: &str, daemon_id: &str) -> Option<Child> 
         .arg("daemon")
         .arg("--port")
         .arg(port.to_string())
+        .arg("--token-stdin")
         .env("PYTHONPATH", src_dir)
         .env("PATH", path_parts.join(":"))
-        .env("RYLE_DAEMON_TOKEN", token)
         .env("RYLE_DAEMON_ID", daemon_id)
-        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    cmd.spawn().ok()
+    cmd
+}
+
+/// Send the token through stdin: `ps` shows arguments and the starting environment to every process of this user.
+fn spawn_with_token(mut cmd: Command, token: &str) -> Option<Child> {
+    let mut child = cmd.env_remove("RYLE_DAEMON_TOKEN").stdin(Stdio::piped()).spawn().ok()?;
+    // The pipe closes at the end of this statement, so nothing the daemon starts can wait on it
+    let sent = child.stdin.take().is_some_and(|mut pipe| writeln!(pipe, "{token}").is_ok());
+    if !sent {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    }
+    Some(child)
+}
+
+fn spawn_local_daemon(port: u16, token: &str, daemon_id: &str) -> Option<Child> {
+    spawn_with_token(daemon_command(find_ryle_src_dir()?, port, daemon_id), token)
 }
 
 #[tauri::command]
@@ -222,4 +237,33 @@ pub fn run() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn daemon_command_asks_for_stdin_and_carries_no_token() {
+        let cmd = daemon_command(PathBuf::from("/src"), 17420, "id-1");
+        assert!(cmd.get_args().any(|a| a == "--token-stdin"));
+        assert!(cmd.get_envs().all(|(key, _)| key != "RYLE_DAEMON_TOKEN"));
+    }
+
+    #[test]
+    fn token_arrives_on_stdin_only_and_the_pipe_closes() {
+        let mut cmd = Command::new("/bin/sh");
+        // cat ends only when the pipe is closed, so this also proves that nothing stays open
+        cmd.args(["-c", "cat; env"]).env("RYLE_DAEMON_TOKEN", "from-parent").stdout(Stdio::piped());
+        let out = spawn_with_token(cmd, "tok-123").unwrap().wait_with_output().unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.starts_with("tok-123\n"));
+        assert_eq!(text.matches("tok-123").count(), 1);
+        assert!(!text.contains("RYLE_DAEMON_TOKEN"));
+    }
+
+    #[test]
+    fn missing_program_is_reported_as_not_started() {
+        assert!(spawn_with_token(Command::new("/no/such/program"), "t").is_none());
+    }
 }

@@ -163,6 +163,7 @@ def main(argv: list[str] | None = None) -> int:
     dm = sp.add_parser("daemon", help="Start local loopback JSON-RPC daemon for Ryle Desktop")
     dm.add_argument("--host", default=daemon.DEFAULT_HOST, help="Loopback bind address (default 127.0.0.1)")
     dm.add_argument("--port", type=int, default=daemon.DEFAULT_PORT, help="Loopback port (default 17420)")
+    dm.add_argument("--token-stdin", action="store_true", help="Read the bearer token from the first line of stdin, where `ps` cannot show it")
 
     a = ap.parse_args(argv)
 
@@ -471,7 +472,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if a.cmd == "daemon":
-        return daemon.serve_daemon(host=a.host, port=a.port)
+        return daemon.serve_daemon(host=a.host, port=a.port, token_stdin=a.token_stdin)
 
     if a.cmd == "mcp":
         return mcp_server.serve_stdio()

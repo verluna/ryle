@@ -8263,11 +8263,16 @@ class RyleRoutineScheduler:
         self._stop.set()
 
 
-def serve_daemon(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> int:
+def serve_daemon(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, *, token_stdin: bool = False) -> int:
     if host not in {"127.0.0.1", "localhost", "::1"}:
         raise ValueError("Ryle daemon only binds to loopback addresses (127.0.0.1 / localhost).")
     # Removed from our environment, so no tool or CLI started later inherits the key to every RPC
-    token = os.environ.pop("RYLE_DAEMON_TOKEN", "").strip() or secrets.token_hex(24)
+    token = os.environ.pop("RYLE_DAEMON_TOKEN", "").strip()
+    if token_stdin:  # the desktop app uses this, because `ps` shows a process's starting environment
+        token = sys.stdin.readline().strip()
+        if not token:
+            raise ValueError("Fail-closed: --token-stdin was set, but no token arrived on stdin.")
+    token = token or secrets.token_hex(24)
     daemon_id = (os.environ.get("RYLE_DAEMON_ID") or "").strip() or secrets.token_hex(8)
     state = RyleDaemonState()
     scheduler = RyleRoutineScheduler(state)

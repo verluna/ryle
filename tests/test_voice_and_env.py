@@ -2,10 +2,17 @@
 from __future__ import annotations
 
 import base64
+import io
+import json
 import os
+import socket
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
@@ -108,6 +115,49 @@ class TestDaemonToken(unittest.TestCase):
         self.assertEqual(handler.call_args.kwargs["auth_token"], "secret-bearer")
         self.assertIn("PATH=", seen[0])
         self.assertNotIn("secret-bearer", seen[0])
+
+    def test_token_on_stdin_is_accepted_and_invisible_to_ps(self) -> None:
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        with tempfile.TemporaryDirectory() as home:
+            env = {"PATH": "/usr/bin:/bin", "HOME": home, "PYTHONPATH": str(Path(daemon.__file__).parents[1])}
+            cmd = [sys.executable, "-m", "ryle.cli", "daemon", "--port", str(port), "--token-stdin"]
+            proc = subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.addCleanup(proc.wait)
+            self.addCleanup(proc.kill)
+            proc.stdin.write(b"stdin-secret\n")
+            proc.stdin.close()
+
+            def status(token: str) -> int:
+                body = json.dumps({"id": 1, "method": "settings.get", "params": {"realm": "personal"}}).encode()
+                req = urllib.request.Request(f"http://127.0.0.1:{port}/rpc", body, {"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
+                try:
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        return resp.status
+                except urllib.error.HTTPError as exc:
+                    with exc:
+                        return exc.code
+
+            for _ in range(100):
+                try:
+                    self.assertEqual(status("wrong"), 401)
+                    break
+                except OSError:
+                    time.sleep(0.05)
+            self.assertEqual(status("stdin-secret"), 200)
+            shown = subprocess.run(["ps", "eww", "-p", str(proc.pid)], capture_output=True, text=True).stdout
+            self.assertIn("--token-stdin", shown)
+            self.assertNotIn("stdin-secret", shown)
+            proc.kill()
+            proc.wait()
+
+    def test_missing_stdin_token_refuses_to_start(self) -> None:
+        for text in ("", "\n"):
+            with self.subTest(repr(text)), mock.patch("sys.stdin", io.StringIO(text)), mock.patch("ryle.daemon.ThreadingHTTPServer") as server:
+                with self.assertRaisesRegex(ValueError, "Fail-closed"):
+                    daemon.serve_daemon(port=0, token_stdin=True)
+                server.assert_not_called()
 
 
 if __name__ == "__main__":
