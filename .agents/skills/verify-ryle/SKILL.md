@@ -27,10 +27,10 @@ For interactive or scripted verification runs, the helper script `.agents/skills
 
 ## Doctor
 
-Run the read-only preflight check before driving the app:
+Run the read-only preflight check before driving the app (`./ryle verify` automatically compiles `tools/ryle-verify-blood/bin/ryle-verify` when `main.blood` is newer or missing):
 
 ```bash
-./tools/ryle-verify-blood/bin/ryle-verify doctor --repo .
+./ryle verify doctor
 ```
 
 Doctor verifies that required contracts, daemon/index sources, desktop views, the live probe script, and local toolchains (`python3`, `node`, `cargo`, `agent-browser`) are present without modifying disk or starting daemons.
@@ -40,7 +40,13 @@ Doctor verifies that required contracts, daemon/index sources, desktop views, th
 Run all 6 ecosystem verification levels (Kernel + Security tests, Desktop typecheck/unit/build, Rust host & PTY tests, Live isolated RPC matrix, Live `agent-browser` UI cohesion & visual QA, and macOS bundle signature + hygiene check):
 
 ```bash
-./tools/ryle-verify-blood/bin/ryle-verify all --repo . --evidence /tmp/ryle-verify-evidence
+./ryle verify all --evidence /tmp/ryle-verify-evidence
+```
+
+To run a read-only integrity audit against the real personal profile (`~/.ryle/profiles/personal`, verifying real folders, zero DeepL leakage, safe MCPs, and SHA-256 Research corpora):
+
+```bash
+./ryle verify profile --evidence /tmp/ryle-verify-evidence
 ```
 
 To drive only the live RPC matrix or live UI matrix directly:
