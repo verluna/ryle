@@ -63,6 +63,14 @@ export interface BuiltInCapabilityInfo {
   perHarness: false;
 }
 
+export interface McpGrantUseInfo {
+  harnessId: string;
+  name: string | null;
+  enabled: boolean;
+  inherits: boolean;
+  toolNames: string[];
+}
+
 export interface McpGrantInfo {
   name: string;
   transport: 'stdio' | 'http';
@@ -73,8 +81,23 @@ export interface McpGrantInfo {
   allowedTools: string[];
   tokenSecretKey?: string;
   trust?: string;
+  revision?: number;
   safetyPosture?: SafetyPosture;
   tools?: McpGrantToolInfo[];
+  tokenStatus?: 'not_needed' | 'stored' | 'missing' | 'unknown';
+  usedBy?: McpGrantUseInfo[];
+}
+
+export interface SecretUseRef {
+  kind: 'mcp' | 'langfuse';
+  name: string;
+}
+
+export interface SecretEntryInfo {
+  key: string;
+  status: 'stored' | 'missing' | 'locked' | 'unavailable';
+  updatedAt: string | null;
+  usedBy: SecretUseRef[];
 }
 
 export interface PairedEvalCase {
@@ -809,6 +832,7 @@ export class LiveRyleClient implements RyleTransport {
         ),
         savedHarnesses,
         repoGroups,
+        envSecrets: [],
         quietInbox,
       };
     } catch (err) {
@@ -1211,14 +1235,24 @@ export class LiveRyleClient implements RyleTransport {
     }
   }
 
-  async probeClis(): Promise<Record<string, CliProbeInfo> | null> {
-    if (!this._live) return null;
+  async probeClisWithMeta(): Promise<{
+    ok: boolean;
+    clis: Record<string, CliProbeInfo> | null;
+    checkedAt: number | null;
+    error?: string;
+  }> {
+    if (!this._live) return { ok: false, clis: null, checkedAt: null, error: 'Daemon offline.' };
     try {
-      const res = await this.rpc<{ clis: Record<string, CliProbeInfo> }>('cli.probe', {});
-      return res.clis;
-    } catch {
-      return null;
+      const res = await this.rpc<{ clis: Record<string, CliProbeInfo>; checkedAt?: number }>('cli.probe', {});
+      return { ok: true, clis: res.clis, checkedAt: res.checkedAt ?? Date.now() };
+    } catch (err) {
+      return { ok: false, clis: null, checkedAt: null, error: err instanceof Error ? err.message : 'CLI probe failed.' };
     }
+  }
+
+  async probeClis(): Promise<Record<string, CliProbeInfo> | null> {
+    const res = await this.probeClisWithMeta();
+    return res.clis;
   }
 
   async saveUiState(
@@ -1233,6 +1267,68 @@ export class LiveRyleClient implements RyleTransport {
       return { ok: true };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : 'Save rejected by daemon.' };
+    }
+  }
+
+  async listSecrets(workspaceId: string): Promise<{
+    ok: boolean;
+    backend: 'macOS Keychain' | 'unavailable';
+    secrets: SecretEntryInfo[];
+    unverifiedCount: number;
+    error?: string;
+  }> {
+    if (!this._live) {
+      return { ok: false, backend: 'unavailable', secrets: [], unverifiedCount: 0, error: 'Daemon offline.' };
+    }
+    try {
+      const res = await this.rpc<{
+        ok: boolean;
+        backend: 'macOS Keychain' | 'unavailable';
+        secrets: SecretEntryInfo[];
+        unverifiedCount?: number;
+      }>('secrets.list', { workspaceId });
+      return {
+        ok: Boolean(res.ok),
+        backend: res.backend ?? 'unavailable',
+        secrets: res.secrets ?? [],
+        unverifiedCount: res.unverifiedCount ?? 0,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        backend: 'unavailable',
+        secrets: [],
+        unverifiedCount: 0,
+        error: err instanceof Error ? err.message : 'Could not load Keychain secrets.',
+      };
+    }
+  }
+
+  async deleteSecret(
+    workspaceId: string,
+    key: string
+  ): Promise<{
+    ok: boolean;
+    key: string;
+    removed: boolean;
+    status: 'removed' | 'not_found' | 'locked' | 'failed' | 'unavailable';
+    usedBy: SecretUseRef[];
+    error?: string;
+  }> {
+    if (!this._live) {
+      return { ok: false, key, removed: false, status: 'unavailable', usedBy: [], error: 'Daemon offline.' };
+    }
+    try {
+      return await this.rpc('secrets.delete', { workspaceId, key });
+    } catch (err) {
+      return {
+        ok: false,
+        key,
+        removed: false,
+        status: 'failed',
+        usedBy: [],
+        error: err instanceof Error ? err.message : 'Keychain delete failed.',
+      };
     }
   }
 
@@ -2008,8 +2104,24 @@ export class LiveRyleClient implements RyleTransport {
     return this.rpc('fs.pickDirectory', {});
   }
 
-  async pullOllamaModel(model: string): Promise<{ ok: boolean; model: string; status: string; models: string[] }> {
-    if (!this._live) return { ok: false, model, status: 'Start ./ryle daemon to pull Ollama models.', models: [] };
+  async pullOllamaModel(model: string): Promise<{
+    ok: boolean;
+    model: string;
+    status: string;
+    models: string[];
+    completedBytes?: number | null;
+    totalBytes?: number | null;
+  }> {
+    if (!this._live) {
+      return {
+        ok: false,
+        model,
+        status: 'Start ./ryle daemon to pull Ollama models.',
+        models: [],
+        completedBytes: null,
+        totalBytes: null,
+      };
+    }
     return this.rpc('ollama.pullModel', { model });
   }
 
@@ -2021,9 +2133,16 @@ export class LiveRyleClient implements RyleTransport {
     workspaceId = 'ws-acme',
     approveDiscovery = false,
     tokenSecretKey = ''
-  ): Promise<{ ok: boolean; reachable: boolean; status: string; note: string }> {
+  ): Promise<{ ok: boolean; reachable: boolean; contacted?: boolean; saved?: boolean; status: string; note: string }> {
     if (!this._live) {
-      return { ok: true, reachable: true, status: 'demo', note: 'Demo mode: start ./ryle daemon for live MCP probe.' };
+      return {
+        ok: false,
+        reachable: false,
+        contacted: false,
+        saved: false,
+        status: 'offline',
+        note: 'Not checked: start ./ryle daemon to validate MCP endpoints.',
+      };
     }
     return this.rpc('mcp.probe', {
       transport,
@@ -2061,14 +2180,57 @@ export class LiveRyleClient implements RyleTransport {
   async saveMcpGrant(params: {
     workspaceId: string;
     name: string;
-    transport: 'stdio' | 'http';
-    endpoint: string;
-    capability: CapabilityLevel;
-    allowedTools: string[];
-    tokenSecretKey?: string;
-  }): Promise<{ ok: boolean }> {
-    if (!this._live) return { ok: false };
-    return this.rpc('mcp.saveGrant', params);
+    transport?: 'stdio' | 'http';
+    endpoint?: string;
+    capability?: CapabilityLevel;
+    allowedTools?: string[];
+    tokenSecretKey?: string | null;
+    approveDiscovery?: boolean;
+    expectedRev?: number;
+  }): Promise<{
+    ok: boolean;
+    grant?: McpGrantInfo;
+    serverChanged?: boolean;
+    voidedProposals?: number;
+    error?: string;
+  }> {
+    if (!this._live) return { ok: false, error: 'Daemon offline.' };
+    try {
+      return await this.rpc('mcp.saveGrant', params);
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Save MCP grant failed.' };
+    }
+  }
+
+  async deleteMcpGrant(
+    workspaceId: string,
+    name: string,
+    expectedRev?: number
+  ): Promise<{
+    ok: boolean;
+    name: string;
+    removed: boolean;
+    voidedProposals: number;
+    usedBy: McpGrantUseInfo[];
+    error?: string;
+  }> {
+    if (!this._live) return { ok: false, name, removed: false, voidedProposals: 0, usedBy: [], error: 'Daemon offline.' };
+    try {
+      return await this.rpc('mcp.deleteGrant', {
+        workspaceId,
+        name,
+        ...(expectedRev !== undefined ? { expectedRev } : {}),
+      });
+    } catch (err) {
+      return {
+        ok: false,
+        name,
+        removed: false,
+        voidedProposals: 0,
+        usedBy: [],
+        error: err instanceof Error ? err.message : 'Delete MCP grant failed.',
+      };
+    }
   }
 
   async listMcpGrants(workspaceId: string): Promise<{
@@ -2076,23 +2238,36 @@ export class LiveRyleClient implements RyleTransport {
     grants: McpGrantInfo[];
     stats: Record<string, { allow: number; deny: number }>;
     builtInCapabilities: BuiltInCapabilityInfo[];
+    staleBindings: Array<{ harnessId: string; serverName: string; toolName: string }>;
+    error?: string;
   }> {
-    if (!this._live) return { ok: false, grants: [], stats: {}, builtInCapabilities: [] };
+    if (!this._live) {
+      return { ok: false, grants: [], stats: {}, builtInCapabilities: [], staleBindings: [], error: 'Daemon offline.' };
+    }
     try {
       const res = await this.rpc<{
         ok: boolean;
         grants: McpGrantInfo[];
         stats: Record<string, { allow: number; deny: number }>;
         builtInCapabilities?: BuiltInCapabilityInfo[];
+        staleBindings?: Array<{ harnessId: string; serverName: string; toolName: string }>;
       }>('mcp.listGrants', { workspaceId });
       return {
         ok: res.ok,
         grants: res.grants ?? [],
         stats: res.stats ?? {},
         builtInCapabilities: res.builtInCapabilities ?? [],
+        staleBindings: res.staleBindings ?? [],
       };
-    } catch {
-      return { ok: false, grants: [], stats: {}, builtInCapabilities: [] };
+    } catch (err) {
+      return {
+        ok: false,
+        grants: [],
+        stats: {},
+        builtInCapabilities: [],
+        staleBindings: [],
+        error: err instanceof Error ? err.message : 'Failed to load MCP grants.',
+      };
     }
   }
 

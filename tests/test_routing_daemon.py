@@ -223,7 +223,7 @@ class TestToolBinding(DaemonCase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.rpc("mcp.saveGrant", name="Docs", transport="stdio", endpoint="docs-server", capability="read_only", allowedTools=self.TOOLS)
+        self.rpc("mcp.saveGrant", name="Docs", transport="stdio", endpoint="python3 docs.py", capability="read_only", allowedTools=self.TOOLS)
         self.bind([{"serverName": "Docs", "toolName": "read"}])
         run = mock.patch("ryle.daemon.invoke_mcp_stdio_tool", return_value={"ok": True, "status": "ok", "output": "x"})
         self.run_tool = run.start()
@@ -268,7 +268,7 @@ class TestToolBinding(DaemonCase):
         action = self.propose("read")
         self.assertEqual(self.call(action, arguments={"q": "b"})["reason"], "action_mismatch")
         self.assertEqual(self.call(action, toolName="write")["reason"], "action_mismatch")
-        self.rpc("mcp.saveGrant", workspaceId="ws-2", name="Docs", transport="stdio", endpoint="docs-server", capability="read_only", allowedTools=self.TOOLS)
+        self.rpc("mcp.saveGrant", workspaceId="ws-2", name="Docs", transport="stdio", endpoint="python3 docs.py", capability="read_only", allowedTools=self.TOOLS)
         self.assertEqual(self.call(action, workspaceId="ws-2")["reason"], "action_unknown")
         self.bind([])
         self.assertEqual(self.call(action)["reason"], "tool_not_bound")
@@ -394,7 +394,7 @@ class TestStudioV2(DaemonCase):
         return self.rpc("routing.dryRun", prompt=prompt, **params)
 
     def grant(self, ws: str, name: str = "Docs", capability: str = "read_only", tools=("read", "write"), **extra) -> None:
-        self.rpc("mcp.saveGrant", workspaceId=ws, name=name, endpoint="docs-server", capability=capability, allowedTools=list(tools), **extra)
+        self.rpc("mcp.saveGrant", **{"workspaceId": ws, "name": name, "transport": "stdio", "endpoint": "python3 docs.py", "capability": capability, "allowedTools": list(tools), **extra})
 
     def test_multi_repo_scope_precedence(self) -> None:
         def har(name: str, model: str, **scope) -> dict:
@@ -556,7 +556,7 @@ class TestStudioV2(DaemonCase):
     def test_active_bound_tools_match_what_chat_offers(self) -> None:
         self.grant("ws-1", "Big", tools=[f"t{i}" for i in range(20)])
         self.grant("ws-1", "Off", "disabled")
-        self.grant("ws-1", "NoToken", transport="http")
+        self.grant("ws-1", "NoToken", transport="http", endpoint="https://1.1.1.1/mcp")
         tools = [t["toolName"] for t in self.dry("x")["activeBoundTools"]]
         self.assertEqual(tools, [f"t{i}" for i in range(12)])
         self.assertIn(f"Big: [{', '.join(tools)}])", self.st._build_workspace_action_context("personal", "ws-1", None, None))

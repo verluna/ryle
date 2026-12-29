@@ -40,7 +40,7 @@
     },
     "state.save": {
       "description": "Atomically persist a realm-scoped UI state slice under an exclusive realm file lock. activeHarnesses and repoGroups are validated and the whole save is rejected if any entry is invalid.",
-      "params": {"realm": "personal | work", "key": "favicons | activeHarnesses | customRoutines | customConnectors | workspaces | repoGroups", "value": "any; HarnessConfig[] (max 40) for activeHarnesses; RepoGroup[] (max 40) for repoGroups"},
+      "params": {"realm": "personal | work", "key": "favicons | activeHarnesses | customRoutines | customConnectors (deprecated: display labels only) | workspaces | repoGroups", "value": "any; HarnessConfig[] (max 40) for activeHarnesses; RepoGroup[] (max 40) for repoGroups"},
       "types": {"HarnessConfig": "{ id, primaryId, backupId, arbiterId?: string | null, executionMode?: cli-sub | api-key | local, name?, category?, summary?, intentLabel?, baseId?, qualityCheckPreset?, enabled?: boolean (default true), workspaceScope?: all | <workspaceId>, workspaceScopes?: string[] (max 20; when non-empty it governs and workspaceScope is dropped), triggers?: string[] (custom harnesses only), boundTools?: Array<{ serverName, toolName }>, circuitBreaker?: { maxRetries?: 0-2, fallbackOnTimeout?, strictCrossFamily?, allowCloudFallback? } }", "RepoGroup": "{ id, name, workspaceIds: string[] (max 100) }; visual only, never grants access or affects routing"}
     },
     "fs.list": {
@@ -68,16 +68,28 @@
       "params": { "realm": "personal | work", "workspaceId": "string", "workspacePath": "string", "relPath": "string", "find": "string?", "replace": "string?", "newContent": "string?", "expectedBaseSha256": "string?" }
     },
     "action.reject": {
-      "description": "Record an explicit user rejection of a chat-proposed file edit or MCP tool call in trace-audit.jsonl.",
+      "description": "Record an explicit user rejection of a chat-proposed file edit or MCP tool call in trace-audit.jsonl. A rejected MCP call can no longer run.",
       "params": { "realm": "personal | work", "workspaceId": "string", "actionId": "string", "kind": "file_edit | mcp_call", "target": "string" }
     },
     "cli.probe": {
-      "description": "Probe locally installed CLI harnesses (claude, agy, codex) and local Ollama availability.",
-      "params": { "realm": "personal | work" }
+      "description": "Check installed CLIs (claude, agy, codex), local voice engines and Ollama in parallel, and refresh the readiness used by routing.dryRun. authStatus unknown means sign-in could not be verified.",
+      "params": {"realm": "personal | work"},
+      "result": {"clis": "Record<name, { installed: boolean, path, version, authStatus: signed_in | signed_out | unknown | not_required, authDetail, running?: boolean, models?: string[] }>", "checkedAt": "number (ms)"}
     },
     "secrets.set": {
-      "description": "Store a workspace secret in OS Keychain (fail-closed on non-macOS or write failure) and record key metadata only on confirmed storage.",
-      "params": { "realm": "personal | work", "workspaceId": "string", "key": "string", "value": "string" }
+      "description": "Store or rotate a workspace secret in OS Keychain. Fails closed if Keychain is unavailable. The value must be printable ASCII on one line, without spaces at either end, up to about 3800 characters. Rotation voids open tool approvals for servers that use the key.",
+      "params": {"realm": "personal | work", "workspaceId": "string (required)", "key": "string", "value": "string"},
+      "result": {"ok": "boolean", "stored": "boolean", "status": "stored | failed | unavailable", "backend": "string", "key": "string", "reason": "string?"}
+    },
+    "secrets.list": {
+      "description": "List secret names that Keychain holds for one workspace, plus names an MCP grant needs. Values are never read or returned. unverifiedCount is the number of older names that could not be checked because Keychain is locked or unavailable.",
+      "params": {"realm": "personal | work", "workspaceId": "string (required)"},
+      "result": {"ok": "boolean", "realm": "string", "workspaceId": "string", "backend": "macOS Keychain | unavailable", "secrets": "Array<{ key, status: stored | missing | locked | unavailable, updatedAt: string | null, usedBy: Array<{ kind: mcp | langfuse, name }> }>", "unverifiedCount": "number"}
+    },
+    "secrets.delete": {
+      "description": "Delete one workspace secret from OS Keychain, confirm it is gone, then clear its metadata and void open tool approvals for servers that use it. Safe to repeat.",
+      "params": {"realm": "personal | work", "workspaceId": "string (required)", "key": "string"},
+      "result": {"ok": "boolean (true for removed and not_found)", "key": "string", "removed": "boolean", "status": "removed | not_found | locked | failed | unavailable", "usedBy": "Array<{ kind: mcp | langfuse, name }>"}
     },
     "swarm.steer": {
       "description": "Send mid-flight steering note, pause, resume, or swap model on a running parallel sub-agent lane.",
@@ -88,8 +100,8 @@
       "params": { "realm": "personal | work", "workspaceId": "string", "suiteVersion": "string" }
     },
     "connectors.setCapability": {
-      "description": "Update per-workspace capability level (disabled | read_only | write_gated | autonomous_verified) for a model, app, MCP, skill, or guardrail.",
-      "params": { "realm": "personal | work", "connectorId": "string", "capability": "string" }
+      "description": "Deprecated. Stores a realm-wide display label that nothing enforces. MCP access is controlled only by mcp.saveGrant and mcp.deleteGrant.",
+      "params": {"realm": "personal | work", "connectorId": "string", "capability": "string"}
     },
     "market.installPack": {
       "description": "Compute real SHA-256 over the pack manifest, verify hygiene.scan_text, write a realm-scoped receipt, record installation, and wire curated pack connector metadata (fail-closed disabled).",
@@ -260,12 +272,14 @@
       "params": {}
     },
     "ollama.pullModel": {
-      "description": "Pull an Ollama model tag locally via loopback /api/pull without opening a terminal.",
-      "params": { "model": "string" }
+      "description": "Start downloading a model from the default Ollama registry in the background, or report the download already running. Call again while status is pulling. A finished or failed result is returned once; calling after a failure starts again. URLs, other registries and cloud models are refused.",
+      "params": {"model": "string"},
+      "result": {"ok": "boolean", "model": "string", "status": "pulling | success | already_installed | simulated | an error sentence", "models": "string[]", "completedBytes": "number | null", "totalBytes": "number | null (grows as Ollama announces more files)"}
     },
     "mcp.probe": {
-      "description": "Perform a connectivity-only probe on a local stdio or remote HTTP/SSE MCP server (hygiene + link-local SSRF guard) and optionally save a disabled workspace-scoped grant under realm mcp.json.",
-      "params": { "realm": "personal | work", "workspaceId": "string", "transport": "stdio | http", "name": "string", "endpoint": "string", "save": "boolean" }
+      "description": "Validate an MCP command or address without starting or contacting the server. save is deprecated: it can add a disabled server or record discovery consent, and never changes an existing grant.",
+      "params": {"realm": "personal | work", "workspaceId": "string", "transport": "stdio | http", "name": "string", "endpoint": "string", "save": "boolean? (deprecated)", "approveDiscovery": "boolean?", "tokenSecretKey": "string?"},
+      "result": {"ok": "boolean", "reachable": "boolean (always false for http)", "contacted": "false", "saved": "boolean", "status": "connectivity_ok | url_valid | unreachable | quarantined", "trust": "string", "workspaceId": "string", "note": "string"}
     },
     "chats.list": {
       "description": "List persisted SQLite chat threads and turns for a realm and workspace (~/.ryle/profiles/<realm>/chats.sqlite).",
@@ -300,21 +314,28 @@
       "params": { "realm": "personal | work", "workspaceId": "string", "topicId": "string", "fileName": "string", "fileBase64": "string", "title": "string", "stratum": "string" }
     },
     "mcp.listTools": {
-      "description": "Run a bounded JSON-RPC initialize + tools/list handshake against an allowlisted stdio MCP server and scan returned tool metadata with hygiene.py.",
-      "params": { "realm": "personal | work", "workspaceId": "string", "transport": "stdio | http", "endpoint": "string" }
+      "description": "Start or contact an MCP server that has discovery consent, read its tool list and scan it with hygiene.py. This is the real connection test. Only the token key saved with the server is used.",
+      "params": {"realm": "personal | work", "workspaceId": "string", "transport": "stdio | http", "endpoint": "string", "tokenSecretKey": "string? (http only)"}
     },
     "mcp.saveGrant": {
-      "description": "Persist workspace-scoped MCP allowedTools and capability under realm mcp.json.",
-      "params": { "realm": "personal | work", "workspaceId": "string", "name": "string", "transport": "stdio | http", "endpoint": "string", "capability": "string", "allowedTools": "string[]" }
+      "description": "Create or edit a workspace MCP server. A stdio server cannot have a token: that is refused with an error starting stdio_credentials_unsupported, and switching to stdio drops the key. Omitted fields keep their value. A new server needs transport and endpoint. Changing transport, endpoint or tokenSecretKey makes it a new server: capability, allowedTools and discovery consent reset unless sent in the same call. Every save raises revision and voids open tool approvals. A stale expectedRev is refused with an error starting REVISION_CONFLICT.",
+      "params": {"realm": "personal | work", "workspaceId": "string (required)", "name": "string (1-64)", "transport": "stdio | http, optional on edit", "endpoint": "string, optional on edit (stdio: bare runner name, no path)", "capability": "disabled | read_only | write_gated | autonomous_verified, optional", "allowedTools": "string[]? (max 64)", "tokenSecretKey": "string | null, optional (http only; null clears)", "approveDiscovery": "boolean?", "expectedRev": "number?"},
+      "types": {"McpGrant": "{ name, transport: stdio | http, endpoint, tokenSecretKey: string, workspaceId, capability: disabled | read_only | write_gated | autonomous_verified, discoveryApproved: boolean, allowedTools: string[], trust: string, revision: number, safetyPosture: disabled | read_only | ask_before_write | full, tools: Array<{ toolName, safetyPosture }>, tokenStatus: not_needed | stored | missing | unknown, usedBy: GrantUse[] }", "GrantUse": "{ harnessId, name: string | null, enabled: boolean, inherits: boolean (no boundTools, so every allowed tool), toolNames: string[] }"},
+      "result": {"ok": "boolean", "grant": "McpGrant", "serverChanged": "boolean (an existing server got a new destination or token)", "voidedProposals": "number"}
+    },
+    "mcp.deleteGrant": {
+      "description": "Remove a workspace MCP server and void its open tool approvals. Keychain secrets and harness bindings are left alone. Safe to repeat. A call already running is not stopped.",
+      "params": {"realm": "personal | work", "workspaceId": "string (required)", "name": "string", "expectedRev": "number?"},
+      "result": {"ok": "boolean", "name": "string", "removed": "boolean", "voidedProposals": "number", "usedBy": "GrantUse[] (harnesses that lost these tools)"}
     },
     "mcp.listGrants": {
-      "description": "List workspace-scoped MCP server grants, their allowlisted tools, built-in Ryle capabilities and Ring-0 allow/deny counts. safetyPosture restates the grant's capability setting: Ryle does not verify that the tools of a read_only server are read-only, and every tool call proposed in chat needs a user click whatever the posture.",
-      "params": { "realm": "personal | work", "workspaceId": "string" },
-      "result": {"ok": "boolean", "realm": "string", "workspaceId": "string", "grants": "Array<{ name, transport: stdio | http, endpoint, workspaceId, capability: disabled | read_only | write_gated | autonomous_verified, discoveryApproved: boolean, allowedTools: string[], tokenSecretKey: string, trust: string, safetyPosture: disabled | read_only | ask_before_write | full, tools: Array<{ toolName, safetyPosture }> }>", "stats": "Record<serverName, { allow: number, deny: number }>", "builtInCapabilities": "Array<{ id: fs.applyEdit | browser.action | research.queryTopic | voice.transcribe, label, startedBy: chat_proposal | user_action, available: boolean, reason: agent_browser_not_installed | no_documents_indexed | no_local_speech_engine | null, perHarness: false }>"}
+      "description": "List workspace-scoped MCP server grants, their allowlisted tools, built-in Ryle capabilities and Ring-0 allow/deny counts. safetyPosture restates the grant's capability setting: Ryle does not verify that the tools of a read_only server are read-only, and every tool call proposed in chat needs a user click whatever the posture. Fails with an error if the saved file cannot be read.",
+      "params": {"realm": "personal | work", "workspaceId": "string"},
+      "result": {"ok": "boolean", "realm": "string", "workspaceId": "string", "grants": "Array<McpGrant> (see mcp.saveGrant)", "stats": "Record<serverName, { allow: number, deny: number }>", "builtInCapabilities": "Array<{ id: fs.applyEdit | browser.action | research.queryTopic | voice.transcribe, label, startedBy: chat_proposal | user_action, available: boolean, reason: agent_browser_not_installed | no_documents_indexed | no_local_speech_engine | null, perHarness: false }>", "staleBindings": "Array<{ harnessId, serverName, toolName }> (harness bindings that match no allowed tool in this workspace; they may still work in another one)"}
     },
     "mcp.callTool": {
-      "description": "Execute a workspace-allowlisted stdio MCP tool under Ring-0 gating (capability != disabled, tool in allowedTools, sanitized child env, shared deadline, hygiene.py scan on arguments and untrusted output, trace-audit.jsonl receipt).",
-      "params": { "realm": "personal | work", "workspaceId": "string", "serverName": "string", "toolName": "string", "arguments": "object", "actionId": "string? (id of the chat-proposed action; single use)" }
+      "description": "Execute a workspace-allowlisted stdio or HTTP MCP tool under Ring-0 gating (capability != disabled, tool in allowedTools, sanitized child env, shared deadline, hygiene.py scan on arguments and untrusted output, trace-audit.jsonl receipt). An approval is refused as grant_changed after any edit of the server. A stdio server runs with the user's own file access; it is not sandboxed.",
+      "params": {"realm": "personal | work", "workspaceId": "string", "serverName": "string", "toolName": "string", "arguments": "object", "actionId": "string? (id of the chat-proposed action; single use)"}
     },
     "wallpapers.list": {
       "description": "List custom uploaded environment wallpapers persisted in ~/.ryle/profiles/<realm>/wallpapers/.",
@@ -357,24 +378,24 @@
       "params": { "realm": "personal | work" }
     },
     "mesh.setRemotePeer": {
-      "description": "Configure an optional remote Ryle worker URL strictly restricted to Tailscale CGNAT (100.64.0.0/10) or loopback.",
-      "params": { "realm": "personal | work", "peerUrl": "string", "enabled": "boolean" }
+      "description": "Configure an optional remote Ryle worker URL strictly restricted to Tailscale CGNAT (100.64.0.0/10) or loopback. Changing or clearing the URL removes the saved peer token.",
+      "params": {"realm": "personal | work", "peerUrl": "string", "enabled": "boolean"}
     },
     "mesh.verifyPeer": {
-      "description": "Verify a Tailscale CGNAT/loopback peer via /health daemonId + authenticated /rpc handshake and seal peer bearer token in Keychain.",
-      "params": { "realm": "personal | work", "peerUrl": "string?", "peerToken": "string?", "expectedDaemonId": "string?" }
+      "description": "Verify a Tailscale CGNAT/loopback peer via /health daemonId + authenticated /rpc handshake. A new token is saved only after it works, and a saved token is only sent to the peer it was verified for.",
+      "params": {"realm": "personal | work", "peerUrl": "string?", "peerToken": "string?", "expectedDaemonId": "string?"}
     },
     "mesh.dispatch": {
       "description": "Dispatch an allowlisted worker RPC (routines.runNow, evals.runRedTeam, evals.runShootout, session.bootstrap) to a verified Tailscale peer after live daemonId re-check.",
       "params": { "realm": "personal | work", "method": "string", "params": "object?" }
     },
     "settings.get": {
-      "description": "Return Ring-0 kernel-enforced realm settings (routing, spend cap, swarm concurrency/posture, hygiene, OCR, voice).",
-      "params": { "realm": "personal | work" }
+      "description": "Return saved realm settings. executeLiveCli and dailySpendCapUsd (0 or -1) are enforced on every model call. hygieneMode, mcpDefaultCapability and the swarm settings are stored but not enforced.",
+      "params": {"realm": "personal | work"}
     },
     "settings.save": {
-      "description": "Validate and atomically persist realm settings under exclusive flock and record a trace audit receipt.",
-      "params": { "realm": "personal | work", "settings": "RealmSettings" }
+      "description": "Validate and atomically persist realm settings under exclusive flock and record a trace audit receipt. On and off settings must be real booleans.",
+      "params": {"realm": "personal | work", "settings": "RealmSettings"}
     },
     "routing.dryRun": {
       "description": "Simulate chat.send route selection with the same selector, readiness, spend and hygiene gates. Zero tokens, no telemetry or trace writes, no consumed state. status is blocked with blockedBy when chat would not run.",

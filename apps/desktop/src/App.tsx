@@ -1132,76 +1132,13 @@ export const App: React.FC = () => {
 
           {activeTab === 'connections' && (
             <ConnectionsView
+              key={`${realm}:${activeWorkspace.id}`}
+              realm={realm}
               workspaceId={activeWorkspace.id}
               workspaceName={activeWorkspace.name}
-              connectors={data.connectors}
-              envSecrets={data.envSecrets}
-              onSetCapability={(connectorId, cap: CapabilityLevel) => {
-                void ryleClient.setConnectorCapability(connectorId, cap);
-                setData((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        connectors: prev.connectors.map((c) =>
-                          c.id === connectorId ? { ...c, capability: cap } : c
-                        ),
-                      }
-                    : prev
-                );
-              }}
-              onAddConnector={(item) => {
-                setData((prev) => {
-                  if (!prev) return prev;
-                  const created = { ...item, id: `conn-${Date.now()}` };
-                  const next = [...prev.connectors, created];
-                  void ryleClient.saveUiState(
-                    'customConnectors',
-                    next.filter((c) => c.id.startsWith('conn-'))
-                  );
-                  return { ...prev, connectors: next };
-                });
-              }}
-              onToggleRevealSecret={(secretId) => {
-                setData((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        envSecrets: prev.envSecrets.map((s) =>
-                          s.id === secretId ? { ...s, revealed: !s.revealed } : s
-                        ),
-                      }
-                    : prev
-                );
-              }}
-              onAddSecret={async (key, val) => {
-                // CAX-008: only record secret metadata after verified OS Keychain storage
-                try {
-                  const res = await ryleClient.sealSecret(activeWorkspace.id, key, val);
-                  if (!res.stored) {
-                    return { ok: false, reason: res.reason || `Keychain storage ${res.status}` };
-                  }
-                  setData((prev) =>
-                    prev
-                      ? {
-                          ...prev,
-                          envSecrets: [
-                            ...prev.envSecrets,
-                            {
-                              id: `env-${Date.now()}`,
-                              key,
-                              maskedValue: `${val.slice(0, 4)}••••••••`,
-                              storage: 'macOS Keychain',
-                              revealed: false,
-                            },
-                          ],
-                        }
-                      : prev
-                  );
-                  return { ok: true };
-                } catch (err) {
-                  return { ok: false, reason: err instanceof Error ? err.message : 'Keychain write failed' };
-                }
-              }}
+              ollamaModels={data.ollamaModels}
+              savedHarnesses={data.savedHarnesses ?? []}
+              onNavigateTab={setActiveTab}
             />
           )}
 

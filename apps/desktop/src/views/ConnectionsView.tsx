@@ -1,1281 +1,1449 @@
-import React, { useEffect, useState } from 'react';
-import { TermTip } from '../components/EvalGuide';
-import { BrandLogo, type BrandId } from '../components/icons/BrandLogos';
-import { IconPlus, IconShield } from '../components/icons/UiIcons';
-import { liveRyleClient, type CliProbeInfo, type McpCallResult, type McpGrantInfo } from '../transport/liveClient';
-import type { CapabilityLevel, ConnectorItem, EnvSecret } from '../transport/types';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BrandLogo, inferBrand, type BrandId } from '../components/icons/BrandLogos';
+import {
+  liveRyleClient,
+  type CliProbeInfo,
+  type McpCallResult,
+  type McpGrantInfo,
+  type SecretEntryInfo,
+} from '../transport/liveClient';
+import type { NavTab, RealmId, RealmSettings, SavedHarnessConfig } from '../transport/types';
 
-interface ConnectionsViewProps {
-  workspaceId: string;
-  workspaceName: string;
-  connectors: ConnectorItem[];
-  envSecrets: EnvSecret[];
-  onSetCapability: (connectorId: string, capability: CapabilityLevel) => void;
-  onAddConnector: (item: Omit<ConnectorItem, 'id'>) => void;
-  onToggleRevealSecret: (secretId: string) => void;
-  onAddSecret: (key: string, value: string) => Promise<{ ok: boolean; reason?: string }>;
-}
+type ConnSection = 'models' | 'mcp' | 'secrets';
 
-type GuideModalKind = null | 'models' | 'env' | 'mcp' | 'run_mcp' | 'skill' | 'guardrail';
-
-interface ProviderGuide {
-  id: string;
-  label: string;
+interface RuntimeMeta {
+  id: 'ollama' | 'claude' | 'agy' | 'codex';
+  name: string;
   brand: BrandId;
-  scope: 'cli-sub' | 'local' | 'cloud';
-  billingBadge: string;
-  detectedNote: string;
-  howItWorks: string;
-  steps: string[];
-  cliCommand: string;
-  defaultName: string;
-  defaultModel: string;
+  badge: string;
+  loginCmd: string;
+  loginNote: string;
+  providerIds: string[];
 }
 
-const PROVIDER_GUIDES: ProviderGuide[] = [
+const RUNTIMES: RuntimeMeta[] = [
   {
-    id: 'claude',
-    label: 'Claude Code',
-    brand: 'claude',
-    scope: 'cli-sub',
-    billingBadge: 'CLI Subscription · $0 extra API',
-    detectedNote: 'Detected: ~/.local/bin/claude (v2.1.358)',
-    howItWorks:
-      'Runs Claude Opus 5.6 and Sonnet 5.6 using your signed-in Claude Pro or Max subscription via the official Claude CLI stream-json bridge.',
-    steps: [
-      'Make sure you are signed in once via your terminal.',
-      'Ryle invokes `claude -p --output-format json` per turn inside your workspace boundary.',
-      'No separate Anthropic API key or duplicate token bill required.',
-    ],
-    cliCommand: 'claude login',
-    defaultName: 'Claude Code',
-    defaultModel: 'claude-opus-5-6',
+    id: 'ollama',
+    name: 'Ollama Local',
+    brand: 'ollama',
+    badge: 'Local',
+    loginCmd: 'brew services start ollama',
+    loginNote: 'Runs locally on this Mac at $0.00. Nothing leaves your machine.',
+    providerIds: ['local-ollama'],
   },
   {
-    id: 'antigravity',
-    label: 'Antigravity',
+    id: 'claude',
+    name: 'Claude Code',
+    brand: 'claude',
+    badge: 'CLI Sub',
+    loginCmd: 'claude auth login',
+    loginNote: 'Uses your signed-in Claude CLI subscription.',
+    providerIds: ['claude-opus-5-6', 'claude-sonnet-4-6'],
+  },
+  {
+    id: 'agy',
+    name: 'Antigravity',
     brand: 'antigravity',
-    scope: 'cli-sub',
-    billingBadge: 'CLI Subscription · agy ACP',
-    detectedNote: 'Detected: ~/.local/bin/agy',
-    howItWorks:
-      'Connects Gemini 4 Neon, Carbon, and Helium over your Google Antigravity subscription using the official Agent Client Protocol (`agy acp`).',
-    steps: [
-      'Sign into Antigravity once on your Mac.',
-      'Ryle streams turns through `agy -p --output-format json` with your selected effort level.',
-      'Ideal for Tier-1 Fast Lane (Helium) and long-context research (Neon).',
-    ],
-    cliCommand: 'agy models',
-    defaultName: 'Antigravity',
-    defaultModel: 'gemini-4-neon',
+    badge: 'CLI Sub',
+    loginCmd: 'agy models',
+    loginNote: 'Sign-in cannot be verified automatically; run agy models in Terminal to confirm.',
+    providerIds: ['gemini-4-neon', 'gemini-4-carbon'],
   },
   {
     id: 'codex',
-    label: 'OpenAI Codex',
+    name: 'OpenAI Codex',
     brand: 'openai',
-    scope: 'cli-sub',
-    billingBadge: 'CLI Subscription · Codex',
-    detectedNote: 'Detected: ~/.local/bin/codex (v0.179.0)',
-    howItWorks:
-      'Runs OpenAI GPT-6.3 Astra on your ChatGPT Plus or Pro subscription via `codex exec --json`. Ideal as an independent cross-family eval judge.',
-    steps: [
-      'Authenticate Codex CLI once with your OpenAI account.',
-      'Ryle dispatches cross-family reviews and scientific quant turns via `codex exec`.',
-      'Keeps Anthropic and Google diffs graded by a separate model family (p183).',
-    ],
-    cliCommand: 'codex login',
-    defaultName: 'OpenAI Codex',
-    defaultModel: 'gpt-6.3-astra',
-  },
-  {
-    id: 'ollama',
-    label: 'Ollama Local',
-    brand: 'ollama',
-    scope: 'local',
-    billingBadge: 'Local MLX · $0.00 / token',
-    detectedNote: 'Live on 127.0.0.1:11434 · qwen2.5-coder:14b',
-    howItWorks:
-      'Runs directly on your Apple Silicon M2 Pro (32 GB) with zero data leaving your Mac. Serves as Ryle Tier-1 Fast Lane before any cloud escalation.',
-    steps: [
-      'Ollama runs locally via `brew services start ollama`.',
-      'Pull any model you want (e.g. `qwen2.5-coder:14b`).',
-      'Ryle routes routine edits and checks here first at zero cost.',
-    ],
-    cliCommand: 'ollama pull qwen2.5-coder:14b',
-    defaultName: 'Ollama Local',
-    defaultModel: 'qwen2.5-coder:14b',
-  },
-  {
-    id: 'aistudio',
-    label: 'Google AI Studio',
-    brand: 'gemini',
-    scope: 'cloud',
-    billingBadge: 'Direct API Key · Keychain',
-    detectedNote: 'Keychain-backed pay-as-you-go / free tier',
-    howItWorks:
-      'Unlike Antigravity CLI, Google AI Studio authenticates with a Gemini API Key. Ryle seals your key in macOS Keychain and never writes plaintext to disk.',
-    steps: [
-      'Create a key at aistudio.google.com/apikey.',
-      'Save it under Workspace .env as `GEMINI_API_KEY` (sealed in macOS Keychain).',
-      'Use when you want direct API rate limits independent of desktop subscriptions.',
-    ],
-    cliCommand: 'GEMINI_API_KEY -> macOS Keychain',
-    defaultName: 'Google AI Studio',
-    defaultModel: 'gemini-4-neon',
+    badge: 'CLI Sub',
+    loginCmd: 'codex login',
+    loginNote: 'Uses your signed-in Codex CLI subscription (CLI default model).',
+    providerIds: ['gpt-6.3-astra'],
   },
 ];
 
-const CAP_OPTIONS: { value: CapabilityLevel; label: string }[] = [
-  { value: 'disabled', label: 'Disabled' },
-  { value: 'read_only', label: 'Read-only' },
-  { value: 'write_gated', label: 'Write-gated' },
-  { value: 'autonomous_verified', label: 'Autonomous' },
-];
+const QUICK_OLLAMA_TAGS = ['qwen2.5-coder:14b', 'nomic-embed-text'];
+
+function formatBytes(bytes: number | null | undefined): string {
+  if (!bytes || bytes <= 0) return '0 MB';
+  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  return `${Math.round(bytes / (1024 * 1024))} MB`;
+}
+
+function formatCheckedAgo(ts: number | null): string {
+  if (!ts) return 'Not checked';
+  const secs = Math.max(0, Math.round((Date.now() - ts) / 1000));
+  if (secs < 10) return 'Just now';
+  if (secs < 60) return `${secs}s ago`;
+  return `${Math.round(secs / 60)}m ago`;
+}
+
+function friendlyError(err: string | undefined, fallback: string): string {
+  if (!err) return fallback;
+  if (err.startsWith('REVISION_CONFLICT')) return 'Changed elsewhere. Reloaded latest server state.';
+  if (err.includes('stdio_credentials_unsupported')) {
+    return 'This version cannot supply Keychain credentials to local stdio MCP servers.';
+  }
+  return err;
+}
+
+function hasUnsafeSecretChars(val: string): string | null {
+  if (!val) return 'Secret value cannot be empty.';
+  if (val.length > 3800) return 'Secret value is too long (max 3800 characters).';
+  for (let i = 0; i < val.length; i += 1) {
+    const code = val.charCodeAt(i);
+    if (code < 0x20 || code > 0x7e) {
+      return 'Secrets must be a single line of plain printable ASCII characters (no line breaks or emoji).';
+    }
+  }
+  return null;
+}
+
+export interface ConnectionsViewProps {
+  realm: RealmId;
+  workspaceId: string;
+  workspaceName: string;
+  ollamaModels: string[];
+  savedHarnesses: SavedHarnessConfig[];
+  onNavigateTab: (tab: NavTab) => void;
+}
 
 export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
+  realm,
   workspaceId,
   workspaceName,
-  connectors,
-  envSecrets,
-  onSetCapability,
-  onAddConnector,
-  onToggleRevealSecret,
-  onAddSecret,
+  ollamaModels,
+  savedHarnesses,
+  onNavigateTab,
 }) => {
-  const [topologyMode, setTopologyMode] = useState(false);
-  const [modalKind, setModalKind] = useState<GuideModalKind>(null);
-  const [selectedGuideId, setSelectedGuideId] = useState<string>('claude');
-  const [copiedCmd, setCopiedCmd] = useState(false);
+  const [section, setSection] = useState<ConnSection>('models');
+  const [splitPct, setSplitPct] = useState(52);
+  const [notice, setNotice] = useState<{ text: string; isError?: boolean } | null>(null);
+
+  // Generation guard: discard late replies after workspace/realm switch
+  const genRef = useRef(0);
+
+  // 1. Models & CLIs state
+  const [selectedRuntimeId, setSelectedRuntimeId] = useState<RuntimeMeta['id']>('ollama');
   const [probeMap, setProbeMap] = useState<Record<string, CliProbeInfo> | null>(null);
+  const [checkedAt, setCheckedAt] = useState<number | null>(null);
   const [probing, setProbing] = useState(false);
-  const [pullingModel, setPullingModel] = useState(false);
-  const [mcpProbeNote, setMcpProbeNote] = useState<{ ok: boolean; text: string } | null>(null);
-  const [probingMcp, setProbingMcp] = useState(false);
-  const [discoveredTools, setDiscoveredTools] = useState<Array<{ name: string; description: string; hygieneStatus: string; quarantined: boolean }>>([]);
-  const [selectedTools, setSelectedTools] = useState<Record<string, boolean>>({});
-  const [discoveringTools, setDiscoveringTools] = useState(false);
-  const [mcpGrants, setMcpGrants] = useState<McpGrantInfo[]>([]);
+  const [probeError, setProbeError] = useState<string | null>(null);
+  const [settings, setSettings] = useState<RealmSettings | null>(null);
+  const [pullTag, setPullTag] = useState('qwen2.5-coder:14b');
+  const [pullState, setPullState] = useState<{
+    model: string;
+    status: string;
+    completedBytes: number | null;
+    totalBytes: number | null;
+  } | null>(null);
+  const [copiedCmd, setCopiedCmd] = useState(false);
+
+  // 2. MCP Servers state
+  const [grants, setGrants] = useState<McpGrantInfo[]>([]);
   const [mcpStats, setMcpStats] = useState<Record<string, { allow: number; deny: number }>>({});
-  const [runnerGrant, setRunnerGrant] = useState<McpGrantInfo | null>(null);
+  const [staleBindings, setStaleBindings] = useState<Array<{ harnessId: string; serverName: string; toolName: string }>>([]);
+  const [grantsState, setGrantsState] = useState<'loading' | 'ready' | 'offline' | 'error'>('loading');
+  const [grantsError, setGrantsError] = useState<string | null>(null);
+  const [selectedGrantName, setSelectedGrantName] = useState<string | null>(null);
+  const [creatingMcp, setCreatingMcp] = useState(false);
+
+  // MCP Draft / Inspector state
+  const [draftName, setDraftName] = useState('');
+  const [draftTransport, setDraftTransport] = useState<'stdio' | 'http'>('stdio');
+  const [draftEndpoint, setDraftEndpoint] = useState('');
+  const [draftTokenKey, setDraftTokenKey] = useState('');
+  const [draftTools, setDraftTools] = useState<string[]>([]);
+  const [probeNote, setProbeNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const [discovered, setDiscovered] = useState<Array<{ name: string; description: string; hygieneStatus: string; quarantined: boolean }>>([]);
+  const [discovering, setDiscovering] = useState(false);
+  const [savingMcp, setSavingMcp] = useState(false);
+  const [confirmDeleteMcp, setConfirmDeleteMcp] = useState(false);
+
+  // MCP Runner state
   const [runnerTool, setRunnerTool] = useState('');
-  const [runnerArgsText, setRunnerArgsText] = useState('{}');
+  const [runnerArgs, setRunnerArgs] = useState('{}');
   const [runnerBusy, setRunnerBusy] = useState(false);
-  const [runnerResult, setRunnerResult] = useState<McpCallResult | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [runnerRes, setRunnerRes] = useState<McpCallResult | null>(null);
 
-  const runLiveProbe = async () => {
-    setProbing(true);
-    try {
-      const res = await liveRyleClient.probeClis();
-      setProbeMap(res);
-    } finally {
-      setProbing(false);
-    }
-  };
+  // 3. Secrets state
+  const [secrets, setSecrets] = useState<SecretEntryInfo[]>([]);
+  const [secretsBackend, setSecretsBackend] = useState<'macOS Keychain' | 'unavailable'>('unavailable');
+  const [unverifiedSecrets, setUnverifiedSecrets] = useState(0);
+  const [secretsState, setSecretsState] = useState<'loading' | 'ready' | 'offline' | 'error'>('loading');
+  const [secretsError, setSecretsError] = useState<string | null>(null);
+  const [selectedSecretKey, setSelectedSecretKey] = useState<string | null>(null);
+  const [newKey, setNewKey] = useState('');
+  const [newVal, setNewVal] = useState('');
+  const [rotateVal, setRotateVal] = useState('');
+  const [savingSecret, setSavingSecret] = useState(false);
+  const [confirmDeleteSecret, setConfirmDeleteSecret] = useState(false);
 
-  const refreshMcpGrants = async () => {
-    if (!liveRyleClient.isLive) {
-      setMcpGrants([]);
-      setMcpStats({});
+  const loadGrants = useCallback(async (gen: number) => {
+    setGrantsState('loading');
+    setGrantsError(null);
+    const res = await liveRyleClient.listMcpGrants(workspaceId);
+    if (gen !== genRef.current) return;
+    if (!res.ok) {
+      setGrantsState(liveRyleClient.isLive ? 'error' : 'offline');
+      setGrantsError(res.error || 'Could not load MCP servers.');
       return;
     }
-    const res = await liveRyleClient.listMcpGrants(workspaceId);
-    setMcpGrants(res.grants ?? []);
-    setMcpStats(res.stats ?? {});
-  };
-
-  useEffect(() => {
-    if (liveRyleClient.isLive) {
-      void runLiveProbe();
-      void refreshMcpGrants();
-    }
+    setGrants(res.grants);
+    setMcpStats(res.stats);
+    setStaleBindings(res.staleBindings ?? []);
+    setGrantsState('ready');
+    setSelectedGrantName((prev) => {
+      if (prev && res.grants.some((g) => g.name === prev)) return prev;
+      return res.grants[0]?.name ?? null;
+    });
   }, [workspaceId]);
 
-  const openMcpRunner = (grant: McpGrantInfo) => {
-    setRunnerGrant(grant);
-    setRunnerTool(grant.allowedTools[0] ?? '');
-    setRunnerArgsText('{}');
-    setRunnerResult(null);
-    setModalKind('run_mcp');
+  const loadSecrets = useCallback(async (gen: number) => {
+    setSecretsState('loading');
+    setSecretsError(null);
+    const res = await liveRyleClient.listSecrets(workspaceId);
+    if (gen !== genRef.current) return;
+    if (!res.ok) {
+      setSecretsState(liveRyleClient.isLive ? 'error' : 'offline');
+      setSecretsError(res.error || 'Could not load Keychain secrets.');
+      return;
+    }
+    setSecrets(res.secrets);
+    setSecretsBackend(res.backend);
+    setUnverifiedSecrets(res.unverifiedCount);
+    setSecretsState('ready');
+    setSelectedSecretKey((prev) => {
+      if (prev && res.secrets.some((s) => s.key === prev)) return prev;
+      return res.secrets[0]?.key ?? null;
+    });
+  }, [workspaceId]);
+
+  const runCliProbe = useCallback(async (gen?: number) => {
+    const activeGen = gen ?? genRef.current;
+    setProbing(true);
+    setProbeError(null);
+    const res = await liveRyleClient.probeClisWithMeta();
+    if (activeGen !== genRef.current) return;
+    setProbing(false);
+    if (!res.ok) {
+      setProbeError(res.error || 'Could not probe local CLIs.');
+      return;
+    }
+    setProbeMap(res.clis);
+    setCheckedAt(res.checkedAt);
+  }, []);
+
+  useEffect(() => {
+    const gen = ++genRef.current;
+    void runCliProbe(gen);
+    void loadGrants(gen);
+    void loadSecrets(gen);
+    void liveRyleClient.getSettings().then((st) => {
+      if (gen === genRef.current && st.ok) setSettings(st.settings);
+    });
+    return () => {
+      genRef.current += 1;
+    };
+  }, [realm, workspaceId, runCliProbe, loadGrants, loadSecrets]);
+
+  // Keyboard shortcuts 1-3
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === '1') setSection('models');
+      else if (e.key === '2') setSection('mcp');
+      else if (e.key === '3') setSection('secrets');
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  // Poll Ollama download strictly while status === 'pulling'
+  useEffect(() => {
+    if (!pullState || pullState.status !== 'pulling') return;
+    const gen = genRef.current;
+    const timer = window.setTimeout(async () => {
+      const res = await liveRyleClient.pullOllamaModel(pullState.model);
+      if (gen !== genRef.current) return;
+      setPullState({
+        model: res.model,
+        status: res.status,
+        completedBytes: res.completedBytes ?? null,
+        totalBytes: res.totalBytes ?? null,
+      });
+      if (res.status === 'success' || res.status === 'already_installed') {
+        setNotice({ text: `Ollama model ${res.model} is installed on this Mac.` });
+        void runCliProbe(gen);
+      } else if (res.status !== 'pulling' && !res.ok) {
+        setNotice({ text: res.status || 'Model download failed.', isError: true });
+      }
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [pullState, runCliProbe]);
+
+  const selectedGrant = useMemo(
+    () => (creatingMcp ? null : grants.find((g) => g.name === selectedGrantName) ?? null),
+    [creatingMcp, grants, selectedGrantName]
+  );
+
+  // Sync draft editor when selecting an existing grant
+  useEffect(() => {
+    setProbeNote(null);
+    setDiscovered([]);
+    setConfirmDeleteMcp(false);
+    setRunnerRes(null);
+    if (selectedGrant) {
+      setDraftName(selectedGrant.name);
+      setDraftTransport(selectedGrant.transport);
+      setDraftEndpoint(selectedGrant.endpoint);
+      setDraftTokenKey(selectedGrant.transport === 'http' ? selectedGrant.tokenSecretKey || '' : '');
+      setDraftTools([...selectedGrant.allowedTools]);
+      setRunnerTool(selectedGrant.allowedTools[0] ?? '');
+      setRunnerArgs('{}');
+    } else if (creatingMcp) {
+      setDraftName('');
+      setDraftTransport('stdio');
+      setDraftEndpoint('');
+      setDraftTokenKey('');
+      setDraftTools([]);
+      setRunnerTool('');
+      setRunnerArgs('{}');
+    }
+  }, [selectedGrant, creatingMcp]);
+
+  const selectedSecret = useMemo(
+    () => secrets.find((s) => s.key === selectedSecretKey) ?? null,
+    [secrets, selectedSecretKey]
+  );
+
+  useEffect(() => {
+    setRotateVal('');
+    setConfirmDeleteSecret(false);
+  }, [selectedSecretKey]);
+
+  const liveOllamaModels = useMemo(() => {
+    const probed = probeMap?.ollama?.models;
+    if (Array.isArray(probed)) return probed;
+    return ollamaModels;
+  }, [probeMap, ollamaModels]);
+
+  const runtimeStatus = (rt: RuntimeMeta): { dot: 'pass' | 'warn' | 'muted'; label: string; detail: string } => {
+    if (!probeMap) {
+      return { dot: 'muted', label: probing ? 'Checking...' : 'Unchecked', detail: probeError || rt.loginNote };
+    }
+    const p = probeMap[rt.id];
+    if (!p) return { dot: 'muted', label: 'Unchecked', detail: rt.loginNote };
+    if (rt.id === 'ollama') {
+      return p.running
+        ? { dot: 'pass', label: `Live · ${p.models?.length ?? 0} models`, detail: p.authDetail || rt.loginNote }
+        : { dot: 'muted', label: 'Stopped', detail: 'Start Ollama on this Mac to run local models.' };
+    }
+    if (!p.installed) return { dot: 'muted', label: 'Not installed', detail: p.authDetail || `${rt.name} CLI not found.` };
+    if (p.authStatus === 'signed_in') return { dot: 'pass', label: 'Signed in', detail: p.authDetail || p.version };
+    if (p.authStatus === 'signed_out') return { dot: 'warn', label: 'Sign in needed', detail: p.authDetail || `Run ${rt.loginCmd} in Terminal.` };
+    return { dot: 'warn', label: 'Installed · Sign-in unverified', detail: p.authDetail || rt.loginNote };
   };
 
-  const handleRunMcpTool = async () => {
-    if (!runnerGrant || !runnerTool) return;
-    let parsedArgs: Record<string, unknown> = {};
+  const handleToggleRealmSetting = async (patch: Partial<RealmSettings>, label: string) => {
+    const res = await liveRyleClient.saveSettings(patch);
+    if (!res.ok) {
+      setNotice({ text: 'Could not save realm setting (daemon offline or rejected).', isError: true });
+      return;
+    }
+    setSettings(res.settings);
+    setNotice({ text: label });
+  };
+
+  const handleStartPull = async (tag: string) => {
+    const clean = tag.trim();
+    if (!clean) return;
+    setPullTag(clean);
+    const res = await liveRyleClient.pullOllamaModel(clean);
+    setPullState({
+      model: res.model,
+      status: res.status,
+      completedBytes: res.completedBytes ?? null,
+      totalBytes: res.totalBytes ?? null,
+    });
+    if (!res.ok) {
+      setNotice({ text: res.status || 'Download could not start.', isError: true });
+    } else if (res.status === 'already_installed' || res.status === 'success') {
+      setNotice({ text: `${res.model} is already ready on this Mac.` });
+      void runCliProbe();
+    }
+  };
+
+  const handleValidateMcp = async () => {
+    const ep = draftEndpoint.trim();
+    if (!ep) {
+      setProbeNote({ ok: false, text: 'Enter a command or HTTPS URL first.' });
+      return;
+    }
+    const res = await liveRyleClient.probeMcp(
+      draftTransport,
+      draftName.trim() || 'draft-mcp',
+      ep,
+      false,
+      workspaceId,
+      false,
+      draftTransport === 'http' ? draftTokenKey.trim().toUpperCase() : ''
+    );
+    const label =
+      res.status === 'url_valid'
+        ? 'URL validated (does not contact the server).'
+        : res.status === 'connectivity_ok'
+          ? 'Runner found on this Mac (does not start the server).'
+          : res.note;
+    setProbeNote({ ok: res.ok, text: label });
+  };
+
+  const handleSaveGrant = async (opts?: { approveDiscovery?: boolean; capability?: 'disabled' | 'write_gated' }) => {
+    const name = (selectedGrant?.name || draftName).trim();
+    const ep = draftEndpoint.trim();
+    if (!name || !ep) {
+      setNotice({ text: 'Server name and command/URL are required.', isError: true });
+      return null;
+    }
+    setSavingMcp(true);
     try {
-      const raw = JSON.parse(runnerArgsText.trim() || '{}');
-      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-        setRunnerResult({ ok: false, allowed: false, status: 'invalid-args', output: '', note: 'Arguments must be a JSON object.' });
+      const destChanged = Boolean(
+        selectedGrant &&
+          (selectedGrant.transport !== draftTransport ||
+            selectedGrant.endpoint !== ep ||
+            (draftTransport === 'http' ? draftTokenKey.trim().toUpperCase() : '') !== (selectedGrant.tokenSecretKey || ''))
+      );
+      const res = await liveRyleClient.saveMcpGrant({
+        workspaceId,
+        name,
+        transport: draftTransport,
+        endpoint: ep,
+        capability: opts?.capability ?? (selectedGrant ? selectedGrant.capability : 'disabled'),
+        allowedTools: destChanged ? [] : draftTools,
+        tokenSecretKey: draftTransport === 'http' ? (draftTokenKey.trim().toUpperCase() || null) : null,
+        approveDiscovery: opts?.approveDiscovery,
+        expectedRev: selectedGrant?.revision,
+      });
+      if (!res.ok) {
+        const msg = friendlyError(res.error, 'Could not save MCP server.');
+        setNotice({ text: msg, isError: true });
+        if (res.error?.startsWith('REVISION_CONFLICT')) void loadGrants(genRef.current);
+        return null;
+      }
+      setCreatingMcp(false);
+      setSelectedGrantName(name);
+      await loadGrants(genRef.current);
+      if (res.serverChanged) {
+        setNotice({ text: `Saved "${name}". Destination changed, so approval and tools were reset.` });
+      } else if (!opts?.approveDiscovery) {
+        setNotice({ text: `Saved "${name}".` });
+      }
+      return res.grant ?? null;
+    } finally {
+      setSavingMcp(false);
+    }
+  };
+
+  const handleDiscoverTools = async () => {
+    const saved = await handleSaveGrant({ approveDiscovery: true });
+    if (!saved) return;
+    setDiscovering(true);
+    setProbeNote(null);
+    try {
+      const res = await liveRyleClient.listMcpTools(
+        workspaceId,
+        saved.transport,
+        saved.endpoint,
+        saved.transport === 'http' ? saved.tokenSecretKey || '' : ''
+      );
+      if (!res.ok) {
+        setProbeNote({ ok: false, text: friendlyError(res.note, 'Tool discovery failed.') });
         return;
       }
-      parsedArgs = raw as Record<string, unknown>;
+      setDiscovered(res.tools ?? []);
+      setProbeNote({
+        ok: true,
+        text: `Discovered ${res.tools?.length ?? 0} tool(s). Tick the ones you want to allow, then click Save.`,
+      });
+    } finally {
+      setDiscovering(false);
+    }
+  };
+
+  const handleToggleGrantOnOff = async (g: McpGrantInfo) => {
+    const turningOn = g.capability === 'disabled';
+    const res = await liveRyleClient.saveMcpGrant({
+      workspaceId,
+      name: g.name,
+      capability: turningOn ? 'write_gated' : 'disabled',
+      expectedRev: g.revision,
+    });
+    if (!res.ok) {
+      setNotice({ text: friendlyError(res.error, 'Could not update server.'), isError: true });
+      if (res.error?.startsWith('REVISION_CONFLICT')) void loadGrants(genRef.current);
+      return;
+    }
+    await loadGrants(genRef.current);
+    setNotice({ text: `${g.name} switched ${turningOn ? 'On' : 'Off'}.` });
+  };
+
+  const handleDeleteGrant = async (g: McpGrantInfo) => {
+    const res = await liveRyleClient.deleteMcpGrant(workspaceId, g.name, g.revision);
+    if (!res.ok) {
+      setNotice({ text: friendlyError(res.error, 'Could not delete MCP server.'), isError: true });
+      return;
+    }
+    setConfirmDeleteMcp(false);
+    setSelectedGrantName(null);
+    await loadGrants(genRef.current);
+    setNotice({
+      text: `Removed "${g.name}" (${res.voidedProposals} pending ${res.voidedProposals === 1 ? 'approval' : 'approvals'} canceled).`,
+    });
+  };
+
+  const handleRunTool = async () => {
+    if (!selectedGrant || !runnerTool) return;
+    let parsed: Record<string, unknown> = {};
+    try {
+      const v = JSON.parse(runnerArgs || '{}');
+      if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new Error('JSON object required');
+      parsed = v as Record<string, unknown>;
     } catch {
-      setRunnerResult({ ok: false, allowed: false, status: 'invalid-args', output: '', note: 'Invalid JSON in arguments.' });
+      setNotice({ text: 'Tool arguments must be a valid JSON object.', isError: true });
       return;
     }
     setRunnerBusy(true);
-    setRunnerResult(null);
+    setRunnerRes(null);
     try {
       const res = await liveRyleClient.callMcpTool({
         workspaceId,
-        serverName: runnerGrant.name,
+        serverName: selectedGrant.name,
         toolName: runnerTool,
-        arguments: parsedArgs,
+        arguments: parsed,
       });
-      setRunnerResult(res);
-      await refreshMcpGrants();
-    } catch (err) {
-      setRunnerResult({
-        ok: false,
-        allowed: false,
-        status: 'error',
-        output: '',
-        note: err instanceof Error ? err.message : 'MCP tool call failed',
-      });
+      setRunnerRes(res);
+      await loadGrants(genRef.current);
     } finally {
       setRunnerBusy(false);
     }
   };
 
-  const handlePullOllama = async (tag: string) => {
-    setPullingModel(true);
+  const handleSaveSecret = async (keyRaw: string, valueRaw: string, clearCb: () => void) => {
+    const key = keyRaw.trim().toUpperCase();
+    if (!/^[A-Z][A-Z0-9_]{1,63}$/.test(key)) {
+      setNotice({ text: 'Secret key must be uppercase letters, numbers, and underscores (e.g. GITHUB_TOKEN).', isError: true });
+      return;
+    }
+    const err = hasUnsafeSecretChars(valueRaw);
+    if (err) {
+      setNotice({ text: err, isError: true });
+      return;
+    }
+    setSavingSecret(true);
     try {
-      const res = await liveRyleClient.pullOllamaModel(tag);
-      setToast(res.ok ? `Ollama ready: ${tag} (${res.status})` : `Ollama pull failed: ${res.status}`);
-      await runLiveProbe();
-    } catch (err) {
-      setToast(err instanceof Error ? err.message : 'Ollama pull failed');
+      const res = await liveRyleClient.sealSecret(workspaceId, key, valueRaw);
+      clearCb();
+      if (!res.ok || !res.stored) {
+        setNotice({ text: res.reason || 'Keychain did not store the secret.', isError: true });
+        return;
+      }
+      await loadSecrets(genRef.current);
+      await loadGrants(genRef.current);
+      setSelectedSecretKey(key);
+      setNotice({ text: `Stored ${key} in macOS Keychain for ${workspaceName}.` });
     } finally {
-      setPullingModel(false);
+      setSavingSecret(false);
     }
   };
 
-  const handleTestMcp = async () => {
-    const ep = mcpEndpoint.trim() || (mcpTransport === 'stdio' ? 'npx -y @modelcontextprotocol/server-filesystem' : 'https://mcp.example.com/sse');
-    setProbingMcp(true);
-    setMcpProbeNote(null);
-    try {
-      const res = await liveRyleClient.probeMcp(mcpTransport, mcpName.trim() || 'Custom MCP', ep, false, workspaceId, false, mcpTokenSecretKey.trim().toUpperCase());
-      setMcpProbeNote({ ok: res.reachable, text: res.note });
-    } catch (err) {
-      setMcpProbeNote({ ok: false, text: err instanceof Error ? err.message : 'MCP probe failed' });
-    } finally {
-      setProbingMcp(false);
+  const handleDeleteSecret = async (key: string) => {
+    const res = await liveRyleClient.deleteSecret(workspaceId, key);
+    setConfirmDeleteSecret(false);
+    if (!res.ok) {
+      setNotice({ text: res.error || `Keychain remove failed (${res.status}).`, isError: true });
+      return;
     }
+    await loadSecrets(genRef.current);
+    await loadGrants(genRef.current);
+    setNotice({ text: `Removed ${key} from macOS Keychain.` });
   };
 
-  const handleDiscoverTools = async () => {
-    const ep = mcpEndpoint.trim() || (mcpTransport === 'stdio' ? 'npx -y @modelcontextprotocol/server-filesystem' : 'https://mcp.example.com/sse');
-    const serverName = mcpName.trim() || 'Custom MCP';
-    const tokenKey = mcpTransport === 'http' ? mcpTokenSecretKey.trim().toUpperCase() : '';
-    setDiscoveringTools(true);
-    setDiscoveredTools([]);
-    try {
-      // CAX-024: explicit workspace discovery consent before spawning stdio or authenticated HTTP discovery
-      await liveRyleClient.probeMcp(mcpTransport, serverName, ep, true, workspaceId, true, tokenKey);
-      const res = await liveRyleClient.listMcpTools(workspaceId, mcpTransport, ep, tokenKey);
-      setMcpProbeNote({ ok: res.ok, text: res.note });
-      setDiscoveredTools(res.tools ?? []);
-      setSelectedTools({});
-    } catch (err) {
-      setMcpProbeNote({ ok: false, text: err instanceof Error ? err.message : 'tools/list failed' });
-    } finally {
-      setDiscoveringTools(false);
-    }
+  const startSplitDrag = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const container = e.currentTarget.parentElement as HTMLElement | null;
+    if (!container) return;
+    const rect = container.getBoundingClientRect();
+    const onMove = (ev: MouseEvent) => {
+      const pct = ((ev.clientX - rect.left) / rect.width) * 100;
+      setSplitPct(Math.max(36, Math.min(66, Math.round(pct))));
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
   };
 
-  // Clean modal form state
-  const [customLabel, setCustomLabel] = useState('');
-  const [customModelId, setCustomModelId] = useState('claude-opus-5-6');
-  const [customCap, setCustomCap] = useState<CapabilityLevel>('write_gated');
-
-  const [envKey, setEnvKey] = useState('');
-  const [envVal, setEnvVal] = useState('');
-
-  const [mcpTransport, setMcpTransport] = useState<'stdio' | 'http'>('stdio');
-  const [mcpName, setMcpName] = useState('');
-  const [mcpEndpoint, setMcpEndpoint] = useState('');
-  const [mcpTokenSecretKey, setMcpTokenSecretKey] = useState('');
-
-  const [skillName, setSkillName] = useState('');
-  const [skillSource, setSkillSource] = useState('');
-  const [skillTriggers, setSkillTriggers] = useState('');
-
-  const [guardName, setGuardName] = useState('');
-  const [guardEvent, setGuardEvent] = useState('PreToolUse');
-  const [guardRule, setGuardRule] = useState('');
-
-  const activeGuide = PROVIDER_GUIDES.find((g) => g.id === selectedGuideId) ?? PROVIDER_GUIDES[0];
-
-  const openModelGuide = (providerId = 'claude') => {
-    const g = PROVIDER_GUIDES.find((p) => p.id === providerId) ?? PROVIDER_GUIDES[0];
-    setSelectedGuideId(g.id);
-    setCustomLabel(g.defaultName);
-    setCustomModelId(g.defaultModel);
-    setCustomCap(g.scope === 'local' ? 'autonomous_verified' : 'write_gated');
-    setModalKind('models');
-  };
-
-  const selectGuideTab = (g: ProviderGuide) => {
-    setSelectedGuideId(g.id);
-    setCustomLabel(g.defaultName);
-    setCustomModelId(g.defaultModel);
-    setCustomCap(g.scope === 'local' ? 'autonomous_verified' : 'write_gated');
-    setCopiedCmd(false);
-  };
-
-  const copyCommand = (cmd: string) => {
-    void navigator.clipboard?.writeText(cmd);
-    setCopiedCmd(true);
-    window.setTimeout(() => setCopiedCmd(false), 1400);
-  };
-
-  const bySection = (sec: ConnectorItem['section']) => connectors.filter((c) => c.section === sec);
-
-  const scopeBadge = (scope: ConnectorItem['scope']) => {
-    if (scope === 'cli-sub') return { label: 'CLI Sub', cls: 'pass' };
-    if (scope === 'local') return { label: 'Local', cls: 'pass' };
-    return { label: 'API', cls: '' };
-  };
-
-  const guideForConnector = (c: ConnectorItem): string => {
-    if (c.brand === 'claude') return 'claude';
-    if (c.brand === 'antigravity') return 'antigravity';
-    if (c.brand === 'openai') return 'codex';
-    if (c.brand === 'ollama') return 'ollama';
-    return 'aistudio';
-  };
-
-  const probeBadgeForModel = (c: ConnectorItem): { label: string; cls: string; title: string } | null => {
-    if (!probeMap || c.section !== 'models') return null;
-    const key =
-      c.brand === 'claude'
-        ? 'claude'
-        : c.brand === 'antigravity'
-          ? 'agy'
-          : c.brand === 'openai'
-            ? 'codex'
-            : c.brand === 'ollama'
-              ? 'ollama'
-              : null;
-    if (!key) return null;
-    const p = probeMap[key];
-    if (!p) return null;
-    if (key === 'ollama') {
-      return p.running
-        ? { label: `Live · ${p.models?.length ?? 0} models`, cls: 'pass', title: (p.models ?? []).join(', ') || 'Ollama running' }
-        : { label: 'Stopped', cls: '', title: 'Start with brew services start ollama' };
-    }
-    if (!p.installed) {
-      return { label: 'Not installed', cls: '', title: p.authDetail || `${key} binary not found` };
-    }
-    if (p.authStatus === 'signed_in') {
-      return { label: 'Signed in', cls: 'pass', title: p.authDetail || p.version };
-    }
-    if (p.authStatus === 'signed_out') {
-      return { label: 'Sign in needed', cls: 'warn', title: p.authDetail || 'Sign in via Terminal' };
-    }
-    return { label: 'Installed · Auth unverified', cls: '', title: p.authDetail || p.version };
-  };
-
-  const renderSection = (title: string, items: ConnectorItem[], addBtn: React.ReactNode, showGuideLink = false) => (
-    <div>
-      <div className="section-heading" style={{ padding: 0 }}>
-        <span className="section-heading-left">{title}</span>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span style={{ fontFamily: 'var(--font-mono)' }}>
-            {items.filter((i) => i.capability !== 'disabled').length} active
-          </span>
-          {addBtn}
-        </div>
-      </div>
-
-      <div className="apple-inset-group">
-        {items.map((item) => {
-          const sb = scopeBadge(item.scope);
-          const pb = probeBadgeForModel(item);
-          const grant = item.section === 'apps' ? mcpGrants.find((g) => g.name === item.name) : undefined;
-          const stat = grant ? mcpStats[grant.name] : undefined;
-          return (
-            <div
-              key={item.id}
-              className="apple-inset-row"
-              style={{ opacity: item.capability === 'disabled' ? 0.58 : 1 }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0, flex: 1 }}>
-                <span className="apple-icon-well">
-                  <BrandLogo brand={item.brand} size={17} />
-                </span>
-                <div style={{ minWidth: 0, flex: 1 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
-                    <span
-                      style={{
-                        color: 'var(--ink-primary)',
-                        fontWeight: 500,
-                        fontSize: 13.5,
-                        whiteSpace: 'nowrap',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                      }}
-                    >
-                      {item.name}
-                    </span>
-                    <span className={`mono-tag ${sb.cls}`} style={{ fontSize: 10 }}>
-                      {sb.label}
-                    </span>
-                    {pb && (
-                      <span
-                        className={`mono-tag ${pb.cls}`}
-                        style={{
-                          fontSize: 10,
-                          ...(pb.cls === 'warn' ? { color: 'var(--accent)', borderColor: 'var(--accent)' } : {}),
-                        }}
-                        title={pb.title}
-                      >
-                        {pb.label}
-                      </span>
-                    )}
-                    {grant && (
-                      <span className="mono-tag" style={{ fontSize: 10 }} title="Ring-0 allowlisted tools in this workspace">
-                        {grant.allowedTools.length} allowlisted
-                      </span>
-                    )}
-                    {stat && (stat.allow > 0 || stat.deny > 0) && (
-                      <span className="mono-tag" style={{ fontSize: 10 }} title="Recent Ring-0 trace calls in this workspace">
-                        {stat.allow} ok · {stat.deny} deny
-                      </span>
-                    )}
-                  </div>
-                  <div
-                    style={{
-                      fontSize: 12,
-                      color: 'var(--ink-muted)',
-                      whiteSpace: 'nowrap',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                    }}
-                  >
-                    {item.subtitle}
-                  </div>
-                </div>
-              </div>
-
-              <div className="conn-actions">
-                {grant && grant.capability !== 'disabled' && grant.allowedTools.length > 0 && (grant.transport === 'stdio' || grant.transport === 'http') && (
-                  <button
-                    type="button"
-                    className="conn-guide-btn"
-                    title="Execute an allowlisted MCP tool under Ring-0"
-                    onClick={() => openMcpRunner(grant)}
-                  >
-                    Run Tool
-                  </button>
-                )}
-                {showGuideLink && (
-                  <button
-                    type="button"
-                    className="conn-guide-btn"
-                    title="Open setup guide"
-                    onClick={() => openModelGuide(guideForConnector(item))}
-                  >
-                    Guide
-                  </button>
-                )}
-                <div className="apple-select-wrap">
-                  <select
-                    className="conn-cap-select"
-                    value={item.capability}
-                    onChange={(e) => onSetCapability(item.id, e.target.value as CapabilityLevel)}
-                  >
-                    {CAP_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                  <span className="apple-select-chevron" aria-hidden="true">
-                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="m7 9 5-5 5 5M7 15l5 5 5-5" />
-                    </svg>
-                  </span>
-                </div>
-              </div>
-            </div>
-          );
-        })}
-      </div>
-    </div>
+  const selectedRuntime = RUNTIMES.find((r) => r.id === selectedRuntimeId) ?? RUNTIMES[0];
+  const selectedRuntimeHarnesses = savedHarnesses.filter(
+    (h) => selectedRuntime.providerIds.includes(h.primaryId) || selectedRuntime.providerIds.includes(h.backupId)
   );
+  const discoveredNames = useMemo(() => {
+    const merged = new Set<string>(draftTools);
+    for (const d of discovered) {
+      if (!d.quarantined) merged.add(d.name);
+    }
+    return Array.from(merged);
+  }, [draftTools, discovered]);
 
   return (
-    <div className="scroll-col page-frame">
-      <div className="page-narrow">
-        <div className="page-header">
-          <div>
-            <h1 className="page-title">Connections</h1>
-            <p className="page-subtitle">
-              Guided setup for CLI subscriptions, API models, Keychain secrets, custom MCPs, skills, and guardrails per workspace.
-            </p>
-          </div>
-
-          <div className="seg-group">
-            <button type="button" className={`seg-btn ${!topologyMode ? 'active' : ''}`} onClick={() => setTopologyMode(false)}>
-              Flat List
-            </button>
-            <button type="button" className={`seg-btn ${topologyMode ? 'active' : ''}`} onClick={() => setTopologyMode(true)}>
-              Topology View
-            </button>
-          </div>
+    <div className="sv2-root">
+      {/* Top Bar */}
+      <header className="sv2-topbar">
+        <div className="sv2-top-title">
+          <strong>Connections</strong>
+          <span className="sv2-top-scope">
+            {realm === 'work' ? 'Work' : 'Personal'} / {workspaceName}
+          </span>
         </div>
 
-        {toast && (
-          <div
-            className="hairline-panel"
-            style={{
-              padding: '9px 14px',
-              borderColor: 'var(--pass)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 10,
+        <div className="sv2-notice-actions" style={{ marginLeft: 'auto' }}>
+          <span className="sv2-hint">{checkedAt ? `Checked ${formatCheckedAgo(checkedAt)}` : 'Not checked'}</span>
+          <button
+            type="button"
+            className="sv2-secondary-btn"
+            disabled={probing}
+            onClick={() => void runCliProbe()}
+          >
+            {probing ? 'Checking...' : 'Recheck CLIs'}
+          </button>
+          <button
+            type="button"
+            className="sv2-secondary-btn"
+            onClick={() => onNavigateTab('appearance')}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <BrandLogo brand="tailscale" size={13} />
+              Mesh &amp; Security
+            </span>
+          </button>
+          <button
+            type="button"
+            className="sv2-primary-btn"
+            onClick={() => {
+              setSection('mcp');
+              setCreatingMcp(true);
+              setSelectedGrantName(null);
             }}
           >
-            <span style={{ fontFamily: 'var(--font-mono)', fontSize: 12, color: 'var(--pass)' }}>{toast}</span>
-            <button type="button" className="text-link-btn" onClick={() => setToast(null)}>
-              Dismiss
-            </button>
-          </div>
-        )}
-
-        {topologyMode && (
-          <div className="art-stage" style={{ height: 240 }}>
-            <img src="/art/policy-hub-3d.png" alt="Ryle Policy & Cache Bus Topology" />
-            <div className="art-overlay-chip">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                <IconShield size={16} />
-                <div>
-                  <div style={{ color: 'var(--ink-primary)', fontSize: 13, fontWeight: 500 }}>
-                    Zero-Trust Policy Bus · {workspaceName}
-                  </div>
-                  <div style={{ color: 'var(--ink-muted)', fontSize: 11.5 }}>
-                    {bySection('models').length} model routes · {envSecrets.length} Keychain secrets · {bySection('apps').filter((a) => a.capability !== 'disabled').length} active apps (hygiene-gated)
-                  </div>
-                </div>
-              </div>
-              <span className="mono-tag pass">Strict capability gate</span>
-            </div>
-          </div>
-        )}
-
-        {/* 1. Models */}
-        {renderSection(
-          'Models',
-          bySection('models'),
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <button type="button" className="conn-guide-btn" onClick={() => void runLiveProbe()} disabled={probing}>
-              {probing ? 'Checking...' : 'Recheck CLIs'}
-            </button>
-            <button type="button" className="conn-add-btn" onClick={() => openModelGuide('claude')}>
-              <IconPlus size={11} /> Connect Model / CLI
-            </button>
-          </div>,
-          true
-        )}
-
-        {/* 2. Workspace Secrets (Keychain) */}
-        <div>
-          <div className="section-heading" style={{ padding: 0 }}>
-            <span className="section-heading-left">
-              <IconShield size={12} /> <TermTip term="keychain">Workspace Secrets (Keychain)</TermTip> · {workspaceName}
-            </span>
-            <button type="button" className="conn-add-btn" onClick={() => setModalKind('env')}>
-              <IconPlus size={11} /> Add Secret
-            </button>
-          </div>
-
-          <div className="hairline-panel">
-            {envSecrets.length === 0 ? (
-              <div className="hairline-row" style={{ padding: '12px 16px', color: 'var(--ink-muted)', fontSize: 12 }}>
-                No workspace secrets sealed yet. Click + Add Secret to store an API key in macOS Keychain (never written to disk).
-              </div>
-            ) : (
-              envSecrets.map((sec) => (
-                <div key={sec.id} className="hairline-row" style={{ padding: '10px 16px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
-                    <span style={{ fontFamily: 'var(--font-mono)', fontSize: 12.5, color: 'var(--ink-primary)' }}>
-                      {sec.key}
-                    </span>
-                    <span style={{ fontFamily: 'var(--font-mono)', fontSize: 12, color: 'var(--ink-muted)' }}>
-                      {sec.revealed ? `${sec.maskedValue} (local handle only)` : '••••••••••••••••••••'}
-                    </span>
-                  </div>
-                  <div className="conn-actions">
-                    <span className="mono-tag pass">{sec.storage}</span>
-                    <button type="button" className="conn-guide-btn" onClick={() => onToggleRevealSecret(sec.id)}>
-                      {sec.revealed ? 'Mask' : 'Peek'}
-                    </button>
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
+            + Add MCP Server
+          </button>
         </div>
+      </header>
 
-        {/* 3. Apps */}
-        {renderSection(
-          'Apps',
-          bySection('apps'),
-          <button type="button" className="conn-add-btn" onClick={() => setModalKind('mcp')}>
-            <IconPlus size={11} /> Add Custom MCP
+      {notice && (
+        <div className={`sv2-notice ${notice.isError ? 'error' : ''}`}>
+          <span>{notice.text}</span>
+          <button type="button" className="sv2-link-btn" onClick={() => setNotice(null)}>
+            Dismiss
           </button>
-        )}
+        </div>
+      )}
 
-        {/* 4. Skills */}
-        {renderSection(
-          'Skills',
-          bySection('skills'),
-          <button type="button" className="conn-add-btn" onClick={() => setModalKind('skill')}>
-            <IconPlus size={11} /> Add Custom Skill
-          </button>
-        )}
+      <div className="sv2-split">
+        {/* LEFT PANE: 3 CLEAN SECTIONS */}
+        <section className="sv2-left" style={{ width: `${splitPct}%` }}>
+          <nav className="sv2-step-nav" style={{ gridTemplateColumns: 'repeat(3, 1fr)' }} aria-label="Connections sections">
+            {(
+              [
+                { id: 'models', num: '1', label: 'Models & CLIs', meta: `${RUNTIMES.length}` },
+                { id: 'mcp', num: '2', label: 'MCP Servers', meta: grantsState === 'ready' ? `${grants.length}` : '–' },
+                { id: 'secrets', num: '3', label: 'Secrets', meta: secretsState === 'ready' ? `${secrets.length}` : '–' },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={`sv2-step-pill ${section === item.id ? 'active' : ''}`}
+                onClick={() => setSection(item.id)}
+              >
+                <span className="sv2-step-num">{item.num}</span>
+                <span>{item.label}</span>
+                <span className="sv2-step-meta">{item.meta}</span>
+              </button>
+            ))}
+          </nav>
 
-        {/* 5. Hooks & Guardrails */}
-        {renderSection(
-          'Hooks & Guardrails',
-          bySection('guardrails'),
-          <button type="button" className="conn-add-btn" onClick={() => setModalKind('guardrail')}>
-            <IconPlus size={11} /> Add Hook / Guardrail
-          </button>
-        )}
-      </div>
-
-      {/* Floating Antigravity-Style Guided Setup Sheet */}
-      {modalKind && (
-        <div className="modal-backdrop" onClick={() => setModalKind(null)}>
-          <div className="guide-sheet" onClick={(e) => e.stopPropagation()}>
-            {modalKind === 'models' && (
-              <>
-                <div className="guide-header">
+          <div className="sv2-left-scroll">
+            {/* 1. MODELS & CLIS */}
+            {section === 'models' && (
+              <div className="sv2-section">
+                <div className="sv2-sec-head">
                   <div>
-                    <div style={{ color: 'var(--ink-primary)', fontWeight: 500, fontSize: 15 }}>
-                      Connect Model or CLI Subscription
-                    </div>
-                    <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-                      Pick a provider to see how Ryle connects cleanly with zero extra billing surprises.
-                    </div>
+                    <h3>Models &amp; CLIs</h3>
+                    <p>Local Ollama and signed-in CLI subscriptions installed on this Mac.</p>
                   </div>
-                  <button type="button" className="mini-btn" onClick={() => setModalKind(null)}>
-                    Esc
-                  </button>
+                  <div className="sv2-chip-row">
+                    <span className="sv2-tag">Mac</span>
+                    <span className="sv2-tag">Realm policy</span>
+                  </div>
                 </div>
 
-                {/* Provider Switcher Strip */}
-                <div className="guide-provider-strip">
-                  {PROVIDER_GUIDES.map((g) => (
+                {/* Compact Realm Policy Strip */}
+                <div className="sv2-card">
+                  <div className="sv2-card-row">
+                    <div>
+                      <div className="sv2-card-title">Live Cloud CLIs</div>
+                      <div className="sv2-card-sub">Allow harnesses in {realm === 'work' ? 'Work' : 'Personal'} to call signed-in CLIs.</div>
+                    </div>
                     <button
-                      key={g.id}
                       type="button"
-                      className={`guide-provider-pill ${selectedGuideId === g.id ? 'active' : ''}`}
-                      onClick={() => selectGuideTab(g)}
-                    >
-                      <BrandLogo brand={g.brand} size={15} />
-                      <span>{g.label}</span>
-                    </button>
-                  ))}
-                </div>
-
-                {/* 2-Column Floating Guide + Clean Config */}
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    const name = customLabel.trim() || activeGuide.defaultName;
-                    onAddConnector({
-                      section: 'models',
-                      name,
-                      subtitle: `${customModelId.trim() || activeGuide.defaultModel} · ${activeGuide.billingBadge}`,
-                      brand: activeGuide.brand,
-                      capability: customCap,
-                      scope: activeGuide.scope,
-                    });
-                    setToast(`Connected ${name} (${activeGuide.billingBadge}) to ${workspaceName}`);
-                    setModalKind(null);
-                  }}
-                >
-                  <div className="guide-body">
-                    {/* Left: Plain-English CLI / Subscription Guide */}
-                    <div className="guide-callout">
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, color: 'var(--ink-primary)', fontWeight: 500 }}>
-                          <BrandLogo brand={activeGuide.brand} size={17} />
-                          {activeGuide.label} Guide
-                        </span>
-                        <span className="mono-tag pass" style={{ fontSize: 10 }}>
-                          {activeGuide.billingBadge}
-                        </span>
-                      </div>
-
-                      <div style={{ fontSize: 12.5, color: 'var(--ink-body)' }}>{activeGuide.howItWorks}</div>
-
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-                        <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--pass)', minWidth: 0 }}>
-                          {(() => {
-                            const key = activeGuide.id === 'antigravity' ? 'agy' : activeGuide.id;
-                            const p = probeMap?.[key];
-                            if (!p) return activeGuide.detectedNote;
-                            if (key === 'ollama') {
-                              return p.running
-                                ? `Live Ollama (${p.models?.length ? p.models.join(', ') : 'no models pulled'})`
-                                : 'Ollama not running (run brew services start ollama)';
-                            }
-                            if (!p.installed) return `Not found in PATH (${key})`;
-                            return `Installed: ${p.version || p.path} · Auth: ${p.authDetail || p.authStatus || 'unknown'}`;
-                          })()}
-                        </div>
-                        {activeGuide.id !== 'aistudio' && (
-                          <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
-                            {activeGuide.id === 'ollama' && (
-                              <button
-                                type="button"
-                                className="mini-btn primary"
-                                style={{ whiteSpace: 'nowrap' }}
-                                onClick={() => void handlePullOllama(customModelId.trim() || 'qwen2.5-coder:14b')}
-                                disabled={pullingModel}
-                              >
-                                {pullingModel ? 'Pulling...' : 'Pull Model'}
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              className="mini-btn"
-                              style={{ whiteSpace: 'nowrap' }}
-                              onClick={() => void runLiveProbe()}
-                              disabled={probing}
-                            >
-                              {probing ? 'Probing...' : 'Test CLI'}
-                            </button>
-                          </div>
-                        )}
-                      </div>
-
-                      <ol className="guide-step-list">
-                        {activeGuide.steps.map((st, idx) => (
-                          <li key={idx}>{st}</li>
-                        ))}
-                      </ol>
-
-                      <div className="guide-code-chip">
-                        <span>{activeGuide.cliCommand}</span>
-                        <button
-                          type="button"
-                          className="text-link-btn accent"
-                          onClick={() => copyCommand(activeGuide.cliCommand)}
-                        >
-                          {copiedCmd ? 'Copied' : 'Copy'}
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Right: Clean Workspace Binding Form */}
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                      <div className="guide-field">
-                        <label>Display Name</label>
-                        <input
-                          className="input-field"
-                          value={customLabel}
-                          onChange={(e) => setCustomLabel(e.target.value)}
-                          placeholder={activeGuide.defaultName}
-                        />
-                      </div>
-
-                      <div className="guide-field">
-                        <label>Default Model ID</label>
-                        <input
-                          className="input-field"
-                          style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}
-                          value={customModelId}
-                          onChange={(e) => setCustomModelId(e.target.value)}
-                        />
-                      </div>
-
-                      <div className="guide-field">
-                        <label>Workspace Permission ({workspaceName})</label>
-                        <select
-                          className="select-field"
-                          style={{ height: 32 }}
-                          value={customCap}
-                          onChange={(e) => setCustomCap(e.target.value as CapabilityLevel)}
-                        >
-                          {CAP_OPTIONS.map((o) => (
-                            <option key={o.value} value={o.value}>
-                              {o.label}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 4 }}>
-                        Ryle never reads browser cookies or stores raw session tokens. Official CLIs handle auth natively on your Mac.
-                      </div>
-                    </div>
+                      role="switch"
+                      aria-checked={Boolean(settings?.executeLiveCli)}
+                      className={`sv2-switch ${settings?.executeLiveCli ? 'on' : ''}`}
+                      disabled={!settings}
+                      onClick={() =>
+                        void handleToggleRealmSetting(
+                          { executeLiveCli: !settings?.executeLiveCli },
+                          `Live Cloud CLIs switched ${!settings?.executeLiveCli ? 'On' : 'Off'}.`
+                        )
+                      }
+                    />
                   </div>
-
-                  <div className="guide-footer">
-                    <span className="mono-tag">Scoped to {workspaceName}</span>
-                    <div style={{ display: 'flex', gap: 8 }}>
-                      <button type="button" className="mini-btn" style={{ height: 30, padding: '0 12px' }} onClick={() => setModalKind(null)}>
-                        Cancel
-                      </button>
-                      <button type="submit" className="mini-btn primary" style={{ height: 30, padding: '0 14px' }}>
-                        Connect {activeGuide.label}
-                      </button>
-                    </div>
-                  </div>
-                </form>
-              </>
-            )}
-
-            {modalKind === 'env' && (
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  const cleanKey = envKey.trim().toUpperCase();
-                  if (!cleanKey || !envVal.trim()) return;
-                  const res = await onAddSecret(cleanKey, envVal.trim());
-                  if (!res.ok) {
-                    setToast(`Keychain seal failed: ${res.reason || 'OS Keychain unavailable'}`);
-                    return;
-                  }
-                  setToast(`Sealed ${cleanKey} in OS Keychain for ${workspaceName}`);
-                  setEnvKey('');
-                  setEnvVal('');
-                  setModalKind(null);
-                }}
-              >
-                <div className="guide-header">
-                  <div style={{ color: 'var(--ink-primary)', fontWeight: 500, fontSize: 15 }}>
-                    Seal Workspace Secret · {workspaceName}
-                  </div>
-                  <button type="button" className="mini-btn" onClick={() => setModalKind(null)}>Esc</button>
-                </div>
-                <div className="guide-body">
-                  <div className="guide-callout">
-                    <strong style={{ color: 'var(--ink-primary)', fontSize: 13 }}>Zero Plaintext Disk Policy</strong>
-                    <div style={{ fontSize: 12.5, color: 'var(--ink-body)' }}>
-                      Secrets are stored in macOS Keychain under service `de.verluna.ryle.{workspaceName}` and injected only into authorized child tool processes.
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                    <div className="guide-field">
-                      <label>Variable Name (UPPER_SNAKE)</label>
-                      <input className="input-field" placeholder="GEMINI_API_KEY" value={envKey} onChange={(e) => setEnvKey(e.target.value)} />
-                    </div>
-                    <div className="guide-field">
-                      <label>Secret Value</label>
-                      <input className="input-field" type="password" placeholder="Paste key or token" value={envVal} onChange={(e) => setEnvVal(e.target.value)} />
-                    </div>
-                  </div>
-                </div>
-                <div className="guide-footer">
-                  <span className="mono-tag pass">macOS Keychain</span>
-                  <div style={{ display: 'flex', gap: 8 }}>
-                    <button type="button" className="mini-btn" style={{ height: 30, padding: '0 12px' }} onClick={() => setModalKind(null)}>Cancel</button>
-                    <button type="submit" className="mini-btn primary" style={{ height: 30, padding: '0 14px' }}>Seal in Keychain</button>
-                  </div>
-                </div>
-              </form>
-            )}
-
-            {modalKind === 'mcp' && (
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  if (!mcpName.trim()) return;
-                  const ep = mcpEndpoint.trim() || (mcpTransport === 'stdio' ? 'npx -y @acme/mcp-server' : 'https://mcp.acme.dev/sse');
-                  const allowedList = Object.entries(selectedTools)
-                    .filter(([, on]) => on)
-                    .map(([name]) => name);
-                  const tokenKey = mcpTransport === 'http' ? mcpTokenSecretKey.trim().toUpperCase() : '';
-                  try {
-                    await liveRyleClient.probeMcp(mcpTransport, mcpName.trim(), ep, true, workspaceId, false, tokenKey);
-                    if (allowedList.length > 0) {
-                      await liveRyleClient.saveMcpGrant({
-                        workspaceId,
-                        name: mcpName.trim(),
-                        transport: mcpTransport,
-                        endpoint: ep,
-                        capability: 'read_only',
-                        allowedTools: allowedList,
-                        ...(tokenKey ? { tokenSecretKey: tokenKey } : {}),
-                      });
-                    }
-                    await refreshMcpGrants();
-                  } catch {
-                    // Still allow registration when daemon is offline
-                  }
-                  onAddConnector({
-                    section: 'apps',
-                    name: mcpName.trim(),
-                    subtitle: `MCP (${mcpTransport}) · ${ep} · ${allowedList.length ? `${allowedList.length} tools allowlisted` : 'workspace-scoped'}`,
-                    brand: 'mcp',
-                    capability: allowedList.length > 0 ? 'read_only' : 'disabled',
-                    scope: mcpTransport === 'stdio' ? 'local' : 'cloud',
-                    endpoint: ep,
-                  });
-                  setToast(
-                    allowedList.length > 0
-                      ? `Registered MCP "${mcpName.trim()}" for ${workspaceName} with ${allowedList.length} allowlisted tool(s)`
-                      : `Registered MCP "${mcpName.trim()}" as disabled for ${workspaceName} (connectivity only; enable explicitly to grant tools)`
-                  );
-                  setMcpName('');
-                  setMcpEndpoint('');
-                  setMcpTokenSecretKey('');
-                  setMcpProbeNote(null);
-                  setDiscoveredTools([]);
-                  setSelectedTools({});
-                  setModalKind(null);
-                }}
-              >
-                <div className="guide-header">
-                  <div style={{ color: 'var(--ink-primary)', fontWeight: 500, fontSize: 15 }}>Add Custom MCP Server</div>
-                  <button type="button" className="mini-btn" onClick={() => setModalKind(null)}>Esc</button>
-                </div>
-                <div className="guide-body">
-                  <div className="guide-callout">
-                    <strong style={{ color: 'var(--ink-primary)', fontSize: 13 }}>Safe Default: Read-Only · 1-Click Presets</strong>
-                    <div style={{ fontSize: 12.5, color: 'var(--ink-body)' }}>
-                      Pick a preset or enter any local stdio command / remote MCP URL. Every payload passes through `hygiene.py`.
-                    </div>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
-                      {[
-                        { label: 'GitHub MCP', transport: 'stdio' as const, ep: 'npx -y @modelcontextprotocol/server-github', tokenKey: '' },
-                        { label: 'Filesystem MCP', transport: 'stdio' as const, ep: 'npx -y @modelcontextprotocol/server-filesystem', tokenKey: '' },
-                        { label: 'Notion MCP', transport: 'http' as const, ep: 'https://mcp.notion.com/mcp', tokenKey: 'OAUTH_NOTION_TOKEN' },
-                        { label: 'Linear MCP', transport: 'http' as const, ep: 'https://mcp.linear.app/sse', tokenKey: 'OAUTH_LINEAR_TOKEN' },
-                      ].map((p) => (
-                        <button
-                          key={p.label}
-                          type="button"
-                          className="mini-btn"
-                          onClick={() => {
-                            setMcpTransport(p.transport);
-                            setMcpName(p.label);
-                            setMcpEndpoint(p.ep);
-                            setMcpTokenSecretKey(p.tokenKey);
-                            setMcpProbeNote(null);
-                          }}
-                        >
-                          {p.label}
-                        </button>
-                      ))}
-                    </div>
-                    {mcpProbeNote && (
-                      <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: mcpProbeNote.ok ? 'var(--pass)' : 'var(--accent)', marginTop: 4 }}>
-                        {mcpProbeNote.text}
+                  <div className="sv2-field-group" style={{ paddingBottom: 0 }}>
+                    <div className="sv2-card-row">
+                      <div>
+                        <div className="sv2-card-title">Local Models Only</div>
+                        <div className="sv2-card-sub">Keep every prompt on this Mac via Ollama.</div>
                       </div>
-                    )}
-                    {discoveredTools.length > 0 && (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 8, maxHeight: 140, overflowY: 'auto' }}>
-                        <div style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5, color: 'var(--ink-muted)' }}>
-                          DISCOVERED TOOLS (CHECK TO ALLOWLIST FOR {workspaceName.toUpperCase()})
-                        </div>
-                        {discoveredTools.map((t) => (
-                          <label
-                            key={t.name}
-                            style={{
-                              display: 'flex',
-                              alignItems: 'flex-start',
-                              gap: 7,
-                              fontSize: 11.5,
-                              color: t.quarantined ? 'var(--accent)' : 'var(--ink-body)',
-                              cursor: t.quarantined ? 'not-allowed' : 'pointer',
-                            }}
-                          >
-                            <input
-                              type="checkbox"
-                              disabled={t.quarantined}
-                              checked={Boolean(selectedTools[t.name])}
-                              onChange={(ev) => setSelectedTools((prev) => ({ ...prev, [t.name]: ev.target.checked }))}
-                            />
-                            <span>
-                              <strong style={{ color: 'var(--ink-primary)', fontFamily: 'var(--font-mono)', fontSize: 11 }}>{t.name}</strong>
-                              {t.description ? ` · ${t.description}` : ''}
-                            </span>
-                          </label>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                    <div className="guide-field">
-                      <label>Transport</label>
-                      <select className="select-field" style={{ height: 32 }} value={mcpTransport} onChange={(e) => setMcpTransport(e.target.value as 'stdio' | 'http')}>
-                        <option value="stdio">Local stdio command</option>
-                        <option value="http">Remote HTTP / SSE endpoint</option>
-                      </select>
-                    </div>
-                    <div className="guide-field">
-                      <label>Server Name</label>
-                      <input className="input-field" placeholder="Stripe Billing" value={mcpName} onChange={(e) => setMcpName(e.target.value)} />
-                    </div>
-                    <div className="guide-field">
-                      <label>{mcpTransport === 'stdio' ? 'Command' : 'Endpoint URL'}</label>
-                      <input className="input-field" placeholder={mcpTransport === 'stdio' ? 'npx -y @org/mcp' : 'https://mcp.example.com/sse'} value={mcpEndpoint} onChange={(e) => setMcpEndpoint(e.target.value)} />
-                    </div>
-                    {mcpTransport === 'http' && (
-                      <div className="guide-field">
-                        <label>Keychain Bearer Token Key (UPPER_SNAKE)</label>
-                        <input
-                          className="input-field"
-                          style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}
-                          placeholder="OAUTH_NOTION_TOKEN"
-                          value={mcpTokenSecretKey}
-                          onChange={(e) => setMcpTokenSecretKey(e.target.value)}
-                        />
-                      </div>
-                    )}
-                  </div>
-                </div>
-                <div className="guide-footer">
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <button type="button" className="mini-btn" style={{ height: 30, padding: '0 10px' }} disabled={probingMcp} onClick={() => void handleTestMcp()}>
-                      {probingMcp ? 'Testing...' : 'Test Connection'}
-                    </button>
-                    <button type="button" className="mini-btn" style={{ height: 30, padding: '0 10px' }} disabled={discoveringTools} onClick={() => void handleDiscoverTools()}>
-                      {discoveringTools ? 'Discovering...' : 'Discover Tools'}
-                    </button>
-                  </div>
-                  <div style={{ display: 'flex', gap: 8 }}>
-                    <button type="button" className="mini-btn" style={{ height: 30, padding: '0 12px' }} onClick={() => setModalKind(null)}>Cancel</button>
-                    <button type="submit" className="mini-btn primary" style={{ height: 30, padding: '0 14px' }}>Register MCP</button>
-                  </div>
-                </div>
-              </form>
-            )}
-
-            {modalKind === 'run_mcp' && runnerGrant && (
-              <div>
-                <div className="guide-header">
-                  <div>
-                    <div style={{ color: 'var(--ink-primary)', fontWeight: 500, fontSize: 15 }}>
-                      Run Allowlisted MCP Tool · {runnerGrant.name}
-                    </div>
-                    <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-                      Ring-0 gated in {workspaceName}: sanitized env, shared timeout, hygiene.py scan on inputs and output.
-                    </div>
-                  </div>
-                  <button type="button" className="mini-btn" onClick={() => setModalKind(null)}>Esc</button>
-                </div>
-                <div className="guide-body">
-                  <div className="guide-callout">
-                    <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--ink-muted)' }}>
-                      CAPABILITY: {runnerGrant.capability.toUpperCase()} · ENDPOINT: {runnerGrant.endpoint}
-                    </div>
-                    {runnerResult ? (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
-                        <div
-                          style={{
-                            fontFamily: 'var(--font-mono)',
-                            fontSize: 11,
-                            color: runnerResult.ok ? 'var(--pass)' : 'var(--accent)',
-                          }}
-                        >
-                          {runnerResult.ok ? 'ALLOW · HYGIENE CLEAN' : `DENIED / ${runnerResult.status.toUpperCase()}`}
-                          {typeof runnerResult.latencyMs === 'number' ? ` · ${runnerResult.latencyMs}ms` : ''}
-                        </div>
-                        <div style={{ fontSize: 12, color: 'var(--ink-body)' }}>{runnerResult.note}</div>
-                        {runnerResult.output && (
-                          <pre
-                            style={{
-                              margin: 0,
-                              padding: '8px 10px',
-                              borderRadius: 8,
-                              background: 'rgba(0,0,0,0.22)',
-                              fontFamily: 'var(--font-mono)',
-                              fontSize: 11,
-                              color: 'var(--ink-primary)',
-                              maxHeight: 170,
-                              overflow: 'auto',
-                              whiteSpace: 'pre-wrap',
-                              wordBreak: 'break-word',
-                            }}
-                          >
-                            {runnerResult.output}
-                          </pre>
-                        )}
-                      </div>
-                    ) : (
-                      <div style={{ fontSize: 12.5, color: 'var(--ink-body)', marginTop: 4 }}>
-                        Pick an allowlisted tool on the right and pass a JSON object for arguments. Every call writes a hash-chained receipt to trace-audit.jsonl.
-                      </div>
-                    )}
-                  </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                    <div className="guide-field">
-                      <label>Allowlisted Tool</label>
-                      <select
-                        className="select-field"
-                        style={{ height: 32 }}
-                        value={runnerTool}
-                        onChange={(e) => setRunnerTool(e.target.value)}
-                      >
-                        {runnerGrant.allowedTools.map((t) => (
-                          <option key={t} value={t}>
-                            {t}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="guide-field">
-                      <label>Arguments (JSON object)</label>
-                      <textarea
-                        className="input-field"
-                        style={{ minHeight: 88, fontFamily: 'var(--font-mono)', fontSize: 11.5, paddingTop: 8 }}
-                        value={runnerArgsText}
-                        onChange={(e) => setRunnerArgsText(e.target.value)}
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={settings?.dailySpendCapUsd === 0}
+                        className={`sv2-switch ${settings?.dailySpendCapUsd === 0 ? 'on' : ''}`}
+                        disabled={!settings}
+                        onClick={() =>
+                          void handleToggleRealmSetting(
+                            { dailySpendCapUsd: settings?.dailySpendCapUsd === 0 ? -1 : 0 },
+                            settings?.dailySpendCapUsd === 0 ? 'Cloud models permitted when Live CLIs are on.' : 'Locked to local Ollama models only.'
+                          )
+                        }
                       />
                     </div>
                   </div>
                 </div>
-                <div className="guide-footer">
-                  <span className="mono-tag pass">Ring-0 trace receipt</span>
-                  <div style={{ display: 'flex', gap: 8 }}>
-                    <button type="button" className="mini-btn" style={{ height: 30, padding: '0 12px' }} onClick={() => setModalKind(null)}>
-                      Close
+
+                {/* Runtime Rows */}
+                <div className="sv2-list">
+                  {RUNTIMES.map((rt) => {
+                    const st = runtimeStatus(rt);
+                    const isSel = selectedRuntimeId === rt.id;
+                    return (
+                      <div
+                        key={rt.id}
+                        className={`sv2-card ${isSel ? 'selected' : ''}`}
+                        onClick={() => setSelectedRuntimeId(rt.id)}
+                      >
+                        <div className="sv2-card-row clickable">
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
+                            <span className="apple-icon-well">
+                              <BrandLogo brand={rt.brand} size={18} />
+                            </span>
+                            <div className="sv2-card-main">
+                              <div className="sv2-card-title">
+                                <span>{rt.name}</span>
+                                <span className="sv2-tag">{rt.badge}</span>
+                              </div>
+                              <div className="sv2-card-sub">
+                                <span className="sv2-ready">
+                                  <i className={`sv2-dot ${st.dot}`} />
+                                  {st.label}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                          <span className="sv2-hint">Inspect</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* 2. MCP SERVERS */}
+            {section === 'mcp' && (
+              <div className="sv2-section">
+                <div className="sv2-sec-head">
+                  <div>
+                    <h3>MCP Servers</h3>
+                    <p>Workspace-scoped servers in {workspaceName}. Switch On to allowlisted tools only; every chat call still asks for your click.</p>
+                  </div>
+                  <span className="sv2-tag">Workspace</span>
+                </div>
+
+                {grantsState === 'loading' && <div className="sv2-empty"><p>Loading workspace MCP servers...</p></div>}
+                {grantsState === 'offline' && <div className="sv2-empty"><p>Daemon offline. Start Ryle to manage MCP servers.</p></div>}
+                {grantsState === 'error' && (
+                  <div className="sv2-empty">
+                    <p>{grantsError || 'Failed to read MCP servers.'}</p>
+                    <button type="button" className="sv2-secondary-btn" onClick={() => void loadGrants(genRef.current)}>
+                      Retry
                     </button>
-                    <button
-                      type="button"
-                      className="mini-btn primary"
-                      style={{ height: 30, padding: '0 14px' }}
-                      disabled={runnerBusy || !runnerTool}
-                      onClick={() => void handleRunMcpTool()}
-                    >
-                      {runnerBusy ? 'Running...' : 'Execute Tool'}
+                  </div>
+                )}
+
+                {grantsState === 'ready' && grants.length === 0 && (
+                  <div className="sv2-empty">
+                    <p>No MCP servers connected to {workspaceName} yet.</p>
+                    <div className="sv2-btn-row">
+                      <button
+                        type="button"
+                        className="sv2-primary-btn sm"
+                        onClick={() => {
+                          setCreatingMcp(true);
+                          setSelectedGrantName(null);
+                        }}
+                      >
+                        + Add MCP Server
+                      </button>
+                      <button type="button" className="sv2-secondary-btn" onClick={() => onNavigateTab('market')}>
+                        Browse Ryle Market
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {grantsState === 'ready' && grants.length > 0 && (
+                  <div className="sv2-list">
+                    {grants.map((g) => {
+                      const isOn = g.capability !== 'disabled';
+                      const isSel = !creatingMcp && selectedGrantName === g.name;
+                      const brand = inferBrand(`${g.name} ${g.endpoint}`, 'mcp');
+                      const stat = mcpStats[g.name];
+                      return (
+                        <div
+                          key={g.name}
+                          className={`sv2-card ${isSel ? 'selected' : ''} ${!isOn ? 'muted' : ''}`}
+                          onClick={() => {
+                            setCreatingMcp(false);
+                            setSelectedGrantName(g.name);
+                          }}
+                        >
+                          <div className="sv2-card-row clickable">
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
+                              <span className="apple-icon-well">
+                                <BrandLogo brand={brand} size={18} />
+                              </span>
+                              <div className="sv2-card-main">
+                                <div className="sv2-card-title">
+                                  <span>{g.name}</span>
+                                  <span className="sv2-tag">{g.transport === 'http' ? 'Streamable HTTP' : 'stdio'}</span>
+                                  {g.tokenStatus === 'missing' && <span className="sv2-tag tone-warn">Secret missing</span>}
+                                </div>
+                                <div className="sv2-card-sub">
+                                  {g.allowedTools.length} {g.allowedTools.length === 1 ? 'tool' : 'tools'} allowed
+                                  {g.usedBy && g.usedBy.length > 0 ? ` · ${g.usedBy.length} harness${g.usedBy.length === 1 ? '' : 'es'}` : ''}
+                                  {stat && (stat.allow > 0 || stat.deny > 0) ? ` · ${stat.allow} ok / ${stat.deny} deny` : ''}
+                                </div>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={isOn}
+                              aria-label={`Toggle ${g.name}`}
+                              className={`sv2-switch ${isOn ? 'on' : ''}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleToggleGrantOnOff(g);
+                              }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {staleBindings.length > 0 && (
+                  <div className="sv2-card">
+                    <div className="sv2-card-title">Not available in this repo ({staleBindings.length})</div>
+                    <div className="sv2-card-sub">
+                      These harness tool bindings have no matching grant in {workspaceName}. They may still apply in another repo.
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* 3. SECRETS */}
+            {section === 'secrets' && (
+              <div className="sv2-section">
+                <div className="sv2-sec-head">
+                  <div>
+                    <h3>Secrets (macOS Keychain)</h3>
+                    <p>Write-only Keychain items scoped to {workspaceName}. Values are never shown back in Ryle.</p>
+                  </div>
+                  <span className="sv2-tag">{secretsBackend}</span>
+                </div>
+
+                {/* Inline Add Secret */}
+                <form
+                  className="sv2-card"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleSaveSecret(newKey, newVal, () => {
+                      setNewKey('');
+                      setNewVal('');
+                    });
+                  }}
+                >
+                  <div className="sv2-field-row">
+                    <input
+                      className="sv2-input"
+                      style={{ flex: 1 }}
+                      placeholder="KEY_NAME (e.g. NOTION_TOKEN)"
+                      value={newKey}
+                      onChange={(e) => setNewKey(e.target.value)}
+                    />
+                    <input
+                      type="password"
+                      className="sv2-input"
+                      style={{ flex: 1 }}
+                      placeholder="Secret value (hidden after save)"
+                      value={newVal}
+                      onChange={(e) => setNewVal(e.target.value)}
+                    />
+                    <button type="submit" className="sv2-primary-btn sm" disabled={savingSecret || !newKey.trim() || !newVal}>
+                      {savingSecret ? 'Storing...' : 'Store'}
                     </button>
+                  </div>
+                </form>
+
+                {unverifiedSecrets > 0 && (
+                  <div className="sv2-confirm-strip">
+                    <span>Some saved secrets ({unverifiedSecrets}) could not be verified while Keychain is locked or unavailable.</span>
+                  </div>
+                )}
+
+                {secretsState === 'loading' && <div className="sv2-empty"><p>Checking macOS Keychain metadata...</p></div>}
+                {secretsState === 'offline' && <div className="sv2-empty"><p>Daemon offline. Start Ryle to manage Keychain secrets.</p></div>}
+                {secretsState === 'error' && (
+                  <div className="sv2-empty">
+                    <p>{secretsError || 'Could not load Keychain secrets.'}</p>
+                    <button type="button" className="sv2-secondary-btn" onClick={() => void loadSecrets(genRef.current)}>Retry</button>
+                  </div>
+                )}
+
+                {secretsState === 'ready' && secrets.length === 0 && (
+                  <div className="sv2-empty">
+                    <p>No Keychain secrets stored in {workspaceName} yet.</p>
+                  </div>
+                )}
+
+                {secretsState === 'ready' && secrets.length > 0 && (
+                  <div className="sv2-list">
+                    {secrets.map((sec) => {
+                      const isSel = selectedSecretKey === sec.key;
+                      const brand = inferBrand(sec.key, 'ryle');
+                      return (
+                        <div
+                          key={sec.key}
+                          className={`sv2-card ${isSel ? 'selected' : ''}`}
+                          onClick={() => setSelectedSecretKey(sec.key)}
+                        >
+                          <div className="sv2-card-row clickable">
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
+                              <span className="apple-icon-well">
+                                <BrandLogo brand={brand} size={17} />
+                              </span>
+                              <div className="sv2-card-main">
+                                <div className="sv2-card-title">
+                                  <span style={{ fontFamily: 'var(--font-mono)', fontSize: 12.5 }}>{sec.key}</span>
+                                  <span className={`sv2-tag ${sec.status === 'stored' ? 'tone-pass' : 'tone-warn'}`}>
+                                    {sec.status === 'stored' ? 'Stored' : sec.status === 'missing' ? 'Missing' : sec.status}
+                                  </span>
+                                </div>
+                                <div className="sv2-card-sub">
+                                  {sec.usedBy.length > 0
+                                    ? `Used by ${sec.usedBy.map((u) => u.name).join(', ')}`
+                                    : 'Hidden in Ryle · macOS Keychain'}
+                                </div>
+                              </div>
+                            </div>
+                            <span className="sv2-hint">Inspect</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </section>
+
+        <div className="sv2-splitter" role="separator" aria-orientation="vertical" onMouseDown={startSplitDrag} />
+
+        {/* RIGHT PANE: LIVE CONNECTION INSPECTOR */}
+        <section className="sv2-right" style={{ width: `${100 - splitPct}%` }}>
+          <div className="sv2-right-head">
+            <span className="sv2-label">
+              {section === 'models' ? 'Model Inspector' : section === 'mcp' ? (creatingMcp ? 'New MCP Server' : 'MCP Server Inspector') : 'Secret Inspector'}
+            </span>
+          </div>
+
+          <div className="sv2-left-scroll" style={{ paddingTop: 14 }}>
+            {/* RIGHT: MODEL INSPECTOR */}
+            {section === 'models' && (
+              <div className="sv2-section">
+                <div className="sv2-card">
+                  <div className="sv2-card-row">
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                      <span className="apple-icon-well">
+                        <BrandLogo brand={selectedRuntime.brand} size={22} />
+                      </span>
+                      <div>
+                        <div className="sv2-card-title">{selectedRuntime.name}</div>
+                        <div className="sv2-card-sub">{runtimeStatus(selectedRuntime).detail}</div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="sv2-editor">
+                    <div className="sv2-field-group">
+                      <div className="sv2-field-head">
+                        <span className="sv2-label">Runtime Probe</span>
+                        <span className="sv2-ready">
+                          <i className={`sv2-dot ${runtimeStatus(selectedRuntime).dot}`} />
+                          {runtimeStatus(selectedRuntime).label}
+                        </span>
+                      </div>
+                      {probeMap?.[selectedRuntime.id]?.path && (
+                        <div className="sv2-card-sub" style={{ fontFamily: 'var(--font-mono)' }}>
+                          {probeMap[selectedRuntime.id].path} {probeMap[selectedRuntime.id].version ? `(${probeMap[selectedRuntime.id].version})` : ''}
+                        </div>
+                      )}
+                      <div className="sv2-field-row">
+                        <code className="sv2-tag">{selectedRuntime.loginCmd}</code>
+                        <button
+                          type="button"
+                          className="sv2-secondary-btn sm"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(selectedRuntime.loginCmd);
+                            setCopiedCmd(true);
+                            window.setTimeout(() => setCopiedCmd(false), 1200);
+                          }}
+                        >
+                          {copiedCmd ? 'Copied' : 'Copy command'}
+                        </button>
+                      </div>
+                    </div>
+
+                    {selectedRuntime.id === 'ollama' && (
+                      <div className="sv2-field-group">
+                        <div className="sv2-field-head">
+                          <span className="sv2-label">Installed Local Models</span>
+                          <span className="sv2-hint">{liveOllamaModels.length} ready</span>
+                        </div>
+                        <div className="sv2-chip-row">
+                          {liveOllamaModels.length === 0 ? (
+                            <span className="sv2-muted-note">No local models detected yet.</span>
+                          ) : (
+                            liveOllamaModels.map((m) => (
+                              <span key={m} className="sv2-chip active">{m}</span>
+                            ))
+                          )}
+                        </div>
+                        <form
+                          className="sv2-inline-form"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void handleStartPull(pullTag);
+                          }}
+                        >
+                          <input
+                            className="sv2-input"
+                            value={pullTag}
+                            onChange={(e) => setPullTag(e.target.value)}
+                            placeholder="Ollama model tag (e.g. qwen2.5-coder:14b)"
+                          />
+                          <button
+                            type="submit"
+                            className="sv2-primary-btn sm"
+                            disabled={pullState?.status === 'pulling' || !pullTag.trim()}
+                          >
+                            {pullState?.status === 'pulling' ? 'Pulling...' : 'Pull Model'}
+                          </button>
+                        </form>
+                        <div className="sv2-chip-row">
+                          {QUICK_OLLAMA_TAGS.map((t) => (
+                            <button key={t} type="button" className="sv2-chip sm" onClick={() => setPullTag(t)}>
+                              {t}
+                            </button>
+                          ))}
+                        </div>
+                        {pullState && (
+                          <div className="sv2-card-sub">
+                            {pullState.status === 'pulling'
+                              ? `Downloading ${pullState.model}: ${formatBytes(pullState.completedBytes)}${pullState.totalBytes ? ` / ${formatBytes(pullState.totalBytes)}` : ''}`
+                              : `${pullState.model}: ${pullState.status}`}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="sv2-field-group">
+                      <div className="sv2-field-head">
+                        <span className="sv2-label">Configured Harnesses</span>
+                        <button type="button" className="sv2-link-btn" onClick={() => onNavigateTab('agents')}>
+                          Open Harnesses
+                        </button>
+                      </div>
+                      {selectedRuntimeHarnesses.length === 0 ? (
+                        <span className="sv2-muted-note">No saved harnesses currently reference this runtime.</span>
+                      ) : (
+                        <div className="sv2-chip-row">
+                          {selectedRuntimeHarnesses.map((h) => (
+                            <span key={h.id} className="sv2-chip">{h.name || h.id}</span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
               </div>
             )}
 
-            {modalKind === 'skill' && (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (!skillName.trim()) return;
-                  const src = skillSource.trim() || '~/.agents/skills/custom/SKILL.md';
-                  onAddConnector({
-                    section: 'skills',
-                    name: skillName.trim(),
-                    subtitle: `hygiene.py clean · ${src}${skillTriggers.trim() ? ` · ${skillTriggers.trim()}` : ''}`,
-                    brand: 'ryle',
-                    capability: 'write_gated',
-                    scope: 'local',
-                  });
-                  setToast(`Scanned and attached custom skill "${skillName.trim()}"`);
-                  setSkillName('');
-                  setSkillSource('');
-                  setSkillTriggers('');
-                  setModalKind(null);
-                }}
-              >
-                <div className="guide-header">
-                  <div style={{ color: 'var(--ink-primary)', fontWeight: 500, fontSize: 15 }}>Add Custom Skill</div>
-                  <button type="button" className="mini-btn" onClick={() => setModalKind(null)}>Esc</button>
-                </div>
-                <div className="guide-body">
-                  <div className="guide-callout">
-                    <strong style={{ color: 'var(--ink-primary)', fontSize: 13 }}>Bring Your Own `SKILL.md`</strong>
-                    <div style={{ fontSize: 12.5, color: 'var(--ink-body)' }}>
-                      Point Ryle to a local `SKILL.md` file or write concise rules inline. Skills only activate inside workspaces where they are enabled.
+            {/* RIGHT: MCP SERVER INSPECTOR */}
+            {section === 'mcp' && (
+              <div className="sv2-section">
+                {!creatingMcp && !selectedGrant ? (
+                  <div className="sv2-empty">
+                    <p>Select an MCP server on the left or click + Add MCP Server to connect one to {workspaceName}.</p>
+                  </div>
+                ) : (
+                  <div className="sv2-card">
+                    <div className="sv2-card-row">
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                        <span className="apple-icon-well">
+                          <BrandLogo brand={inferBrand(`${draftName} ${draftEndpoint}`, 'mcp')} size={22} />
+                        </span>
+                        <div>
+                          <div className="sv2-card-title">{creatingMcp ? 'Add MCP Server' : selectedGrant?.name}</div>
+                          <div className="sv2-card-sub">
+                            {draftTransport === 'stdio'
+                              ? 'Local stdio server (runs with your OS user privileges, no credentials passed).'
+                              : 'Remote Streamable HTTP server (public HTTPS, pinned destination).'}
+                          </div>
+                        </div>
+                      </div>
+                      {selectedGrant?.revision && <span className="sv2-tag">rev {selectedGrant.revision}</span>}
+                    </div>
+
+                    <div className="sv2-editor">
+                      {creatingMcp && (
+                        <div className="sv2-field-group">
+                          <span className="sv2-label">Server Name</span>
+                          <input
+                            className="sv2-input"
+                            placeholder="e.g. github-mcp or local-docs"
+                            value={draftName}
+                            onChange={(e) => setDraftName(e.target.value)}
+                          />
+                        </div>
+                      )}
+
+                      <div className="sv2-field-group">
+                        <div className="sv2-field-head">
+                          <span className="sv2-label">Transport &amp; Endpoint</span>
+                          <div className="sv2-seg">
+                            <button
+                              type="button"
+                              className={draftTransport === 'stdio' ? 'active' : ''}
+                              onClick={() => {
+                                setDraftTransport('stdio');
+                                setDraftTokenKey('');
+                              }}
+                            >
+                              Local stdio
+                            </button>
+                            <button
+                              type="button"
+                              className={draftTransport === 'http' ? 'active' : ''}
+                              onClick={() => setDraftTransport('http')}
+                            >
+                              Streamable HTTP
+                            </button>
+                          </div>
+                        </div>
+                        <input
+                          className="sv2-input"
+                          placeholder={draftTransport === 'stdio' ? 'python3 path/to/server.py' : 'https://mcp.example.com/v1'}
+                          value={draftEndpoint}
+                          onChange={(e) => setDraftEndpoint(e.target.value)}
+                        />
+                        {draftTransport === 'http' && (
+                          <input
+                            className="sv2-input"
+                            placeholder="Optional Keychain secret key (e.g. NOTION_TOKEN)"
+                            value={draftTokenKey}
+                            onChange={(e) => setDraftTokenKey(e.target.value)}
+                          />
+                        )}
+                        <div className="sv2-btn-row">
+                          <button type="button" className="sv2-secondary-btn sm" onClick={() => void handleValidateMcp()}>
+                            Validate
+                          </button>
+                          <button
+                            type="button"
+                            className="sv2-secondary-btn sm"
+                            disabled={discovering || savingMcp}
+                            onClick={() => void handleDiscoverTools()}
+                          >
+                            {discovering ? 'Discovering...' : 'Discover Tools'}
+                          </button>
+                          <button
+                            type="button"
+                            className="sv2-primary-btn sm"
+                            disabled={savingMcp}
+                            onClick={() => void handleSaveGrant()}
+                          >
+                            {savingMcp ? 'Saving...' : 'Save Server'}
+                          </button>
+                        </div>
+                        {probeNote && (
+                          <div className="sv2-card-sub" style={{ color: probeNote.ok ? 'var(--ink-primary)' : 'var(--warn)' }}>
+                            {probeNote.text}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Discovered & Allowed Tools */}
+                      <div className="sv2-field-group">
+                        <div className="sv2-field-head">
+                          <span className="sv2-label">Allowed Tools ({draftTools.length})</span>
+                          <button type="button" className="sv2-link-btn" onClick={() => onNavigateTab('agents')}>
+                            Bind per harness
+                          </button>
+                        </div>
+                        {discovered.some((d) => d.quarantined) && (
+                          <div className="sv2-confirm-strip">
+                            <span>Blocked quarantined tool descriptions detected by hygiene.py.</span>
+                          </div>
+                        )}
+                        {discoveredNames.length === 0 ? (
+                          <span className="sv2-muted-note">Click Discover Tools to inspect and allowlist tools from this server.</span>
+                        ) : (
+                          <div className="sv2-chip-row">
+                            {discoveredNames.map((tname) => {
+                              const checked = draftTools.includes(tname);
+                              return (
+                                <button
+                                  key={tname}
+                                  type="button"
+                                  className={`sv2-chip ${checked ? 'active' : ''}`}
+                                  onClick={() =>
+                                    setDraftTools((prev) => (prev.includes(tname) ? prev.filter((x) => x !== tname) : [...prev, tname]))
+                                  }
+                                >
+                                  {checked ? '✓ ' : '+ '}
+                                  {tname}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Run a tool (honest, never "Sandboxed") */}
+                      {selectedGrant && selectedGrant.capability !== 'disabled' && selectedGrant.allowedTools.length > 0 && (
+                        <div className="sv2-field-group">
+                          <div className="sv2-field-head">
+                            <span className="sv2-label">Run a Tool</span>
+                            <span className="sv2-hint">Runs with your OS privileges</span>
+                          </div>
+                          <div className="sv2-inline-form">
+                            <select
+                              className="sv2-select"
+                              value={runnerTool}
+                              onChange={(e) => setRunnerTool(e.target.value)}
+                            >
+                              {selectedGrant.allowedTools.map((t) => (
+                                <option key={t} value={t}>{t}</option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              className="sv2-secondary-btn"
+                              disabled={runnerBusy || !runnerTool}
+                              onClick={() => void handleRunTool()}
+                            >
+                              {runnerBusy ? 'Running...' : 'Run'}
+                            </button>
+                          </div>
+                          <input
+                            className="sv2-input"
+                            style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}
+                            value={runnerArgs}
+                            onChange={(e) => setRunnerArgs(e.target.value)}
+                            placeholder='{"key": "value"}'
+                          />
+                          {runnerRes && (
+                            <pre
+                              style={{
+                                margin: 0,
+                                padding: 10,
+                                borderRadius: 8,
+                                background: 'var(--bg-recessed)',
+                                fontFamily: 'var(--font-mono)',
+                                fontSize: 11.5,
+                                whiteSpace: 'pre-wrap',
+                                maxHeight: 150,
+                                overflow: 'auto',
+                              }}
+                            >
+                              {runnerRes.output || runnerRes.note}
+                            </pre>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Revoke Server */}
+                      {selectedGrant && (
+                        <div className="sv2-field-group">
+                          {confirmDeleteMcp ? (
+                            <div className="sv2-confirm-strip">
+                              <div>
+                                <strong>Revoke {selectedGrant.name}?</strong>
+                                <p>
+                                  {selectedGrant.usedBy && selectedGrant.usedBy.length > 0
+                                    ? `Affects harnesses: ${selectedGrant.usedBy.map((u) => u.name || u.harnessId).join(', ')}. Pending approvals will be canceled.`
+                                    : 'Removes this server grant and cancels any pending approvals.'}
+                                </p>
+                              </div>
+                              <div className="sv2-notice-actions">
+                                <button type="button" className="sv2-secondary-btn sm" onClick={() => setConfirmDeleteMcp(false)}>Cancel</button>
+                                <button type="button" className="sv2-danger-btn" onClick={() => void handleDeleteGrant(selectedGrant)}>Revoke</button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="sv2-field-row">
+                              <span className="sv2-muted-note">
+                                {selectedGrant.usedBy && selectedGrant.usedBy.length > 0
+                                  ? `Used by: ${selectedGrant.usedBy.map((u) => u.name || u.harnessId).join(', ')}`
+                                  : 'Not bound by any harness yet.'}
+                              </span>
+                              <button type="button" className="sv2-danger-btn" onClick={() => setConfirmDeleteMcp(true)}>
+                                Revoke Server
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                    <div className="guide-field">
-                      <label>Skill Name</label>
-                      <input className="input-field" placeholder="SQL Migration Auditor" value={skillName} onChange={(e) => setSkillName(e.target.value)} />
-                    </div>
-                    <div className="guide-field">
-                      <label>`SKILL.md` Path or Inline Instruction</label>
-                      <input className="input-field" placeholder="~/.agents/skills/sql-audit/SKILL.md" value={skillSource} onChange={(e) => setSkillSource(e.target.value)} />
-                    </div>
-                    <div className="guide-field">
-                      <label>Trigger Keywords (Optional)</label>
-                      <input className="input-field" placeholder="migration, schema, alter table" value={skillTriggers} onChange={(e) => setSkillTriggers(e.target.value)} />
-                    </div>
-                  </div>
-                </div>
-                <div className="guide-footer">
-                  <span className="mono-tag pass">hygiene.py verified</span>
-                  <div style={{ display: 'flex', gap: 8 }}>
-                    <button type="button" className="mini-btn" style={{ height: 30, padding: '0 12px' }} onClick={() => setModalKind(null)}>Cancel</button>
-                    <button type="submit" className="mini-btn primary" style={{ height: 30, padding: '0 14px' }}>Scan &amp; Add Skill</button>
-                  </div>
-                </div>
-              </form>
+                )}
+              </div>
             )}
 
-            {modalKind === 'guardrail' && (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (!guardName.trim()) return;
-                  onAddConnector({
-                    section: 'guardrails',
-                    name: guardName.trim(),
-                    subtitle: `${guardEvent} · ${guardRule.trim() || 'deterministic verifier script'}`,
-                    brand: 'ryle',
-                    capability: 'autonomous_verified',
-                    scope: 'local',
-                    triggerEvent: guardEvent,
-                  });
-                  setToast(`Bound guardrail "${guardName.trim()}" on ${guardEvent}`);
-                  setGuardName('');
-                  setGuardRule('');
-                  setModalKind(null);
-                }}
-              >
-                <div className="guide-header">
-                  <div style={{ color: 'var(--ink-primary)', fontWeight: 500, fontSize: 15 }}>Add Hook or Guardrail</div>
-                  <button type="button" className="mini-btn" onClick={() => setModalKind(null)}>Esc</button>
-                </div>
-                <div className="guide-body">
-                  <div className="guide-callout">
-                    <strong style={{ color: 'var(--ink-primary)', fontSize: 13 }}>Deterministic Lifecycle Enforcement</strong>
-                    <div style={{ fontSize: 12.5, color: 'var(--ink-body)' }}>
-                      Hooks execute outside the model (p567). Use `PreToolUse` to block unsafe commands before they run, or `PostToolUse` to run test verifiers automatically.
+            {/* RIGHT: SECRET INSPECTOR */}
+            {section === 'secrets' && (
+              <div className="sv2-section">
+                {!selectedSecret ? (
+                  <div className="sv2-empty">
+                    <p>Select a Keychain secret on the left, or store a new one above.</p>
+                  </div>
+                ) : (
+                  <div className="sv2-card">
+                    <div className="sv2-card-row">
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                        <span className="apple-icon-well">
+                          <BrandLogo brand={inferBrand(selectedSecret.key, 'ryle')} size={20} />
+                        </span>
+                        <div>
+                          <div className="sv2-card-title" style={{ fontFamily: 'var(--font-mono)' }}>{selectedSecret.key}</div>
+                          <div className="sv2-card-sub">
+                            Hidden in Ryle · Stored in {secretsBackend}
+                            {selectedSecret.updatedAt ? ` · Updated ${selectedSecret.updatedAt.slice(0, 10)}` : ''}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="sv2-editor">
+                      <div className="sv2-field-group">
+                        <span className="sv2-label">Used By</span>
+                        {selectedSecret.usedBy.length === 0 ? (
+                          <span className="sv2-muted-note">No MCP server or integration in {workspaceName} references this key.</span>
+                        ) : (
+                          <div className="sv2-chip-row">
+                            {selectedSecret.usedBy.map((u) => (
+                              <span key={`${u.kind}-${u.name}`} className="sv2-chip">
+                                <BrandLogo brand={inferBrand(u.name, 'mcp')} size={13} />
+                                {u.name}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="sv2-field-group">
+                        <span className="sv2-label">Rotate Secret</span>
+                        <form
+                          className="sv2-inline-form"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void handleSaveSecret(selectedSecret.key, rotateVal, () => setRotateVal(''));
+                          }}
+                        >
+                          <input
+                            type="password"
+                            className="sv2-input"
+                            placeholder="Paste new secret value"
+                            value={rotateVal}
+                            onChange={(e) => setRotateVal(e.target.value)}
+                          />
+                          <button type="submit" className="sv2-secondary-btn" disabled={savingSecret || !rotateVal}>
+                            Rotate
+                          </button>
+                        </form>
+                      </div>
+
+                      <div className="sv2-field-group">
+                        {confirmDeleteSecret ? (
+                          <div className="sv2-confirm-strip">
+                            <div>
+                              <strong>Remove {selectedSecret.key} from Keychain?</strong>
+                              <p>
+                                {selectedSecret.usedBy.length > 0
+                                  ? `Calls from ${selectedSecret.usedBy.map((u) => u.name).join(', ')} will fail until a new value is stored.`
+                                  : 'Removes this item from macOS Keychain for this repo.'}
+                              </p>
+                            </div>
+                            <div className="sv2-notice-actions">
+                              <button type="button" className="sv2-secondary-btn sm" onClick={() => setConfirmDeleteSecret(false)}>Cancel</button>
+                              <button type="button" className="sv2-danger-btn" onClick={() => void handleDeleteSecret(selectedSecret.key)}>Remove</button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="sv2-field-row">
+                            <span className="sv2-muted-note">Removing does not revoke the token at the provider.</span>
+                            <button type="button" className="sv2-danger-btn" onClick={() => setConfirmDeleteSecret(true)}>
+                              Remove from Keychain
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                    <div className="guide-field">
-                      <label>Lifecycle Event</label>
-                      <select className="select-field" style={{ height: 32 }} value={guardEvent} onChange={(e) => setGuardEvent(e.target.value)}>
-                        <option value="PreToolUse">PreToolUse (before tool runs)</option>
-                        <option value="PostToolUse">PostToolUse (after tool runs)</option>
-                        <option value="PreContextHydrate">PreContextHydrate (sanitize input)</option>
-                        <option value="SessionEnd">SessionEnd (memory boundary)</option>
-                      </select>
-                    </div>
-                    <div className="guide-field">
-                      <label>Guardrail Name</label>
-                      <input className="input-field" placeholder="Require Pytest Before Merge" value={guardName} onChange={(e) => setGuardName(e.target.value)} />
-                    </div>
-                    <div className="guide-field">
-                      <label>Command or Policy Rule</label>
-                      <input className="input-field" placeholder="pytest -q tests/" value={guardRule} onChange={(e) => setGuardRule(e.target.value)} />
-                    </div>
-                  </div>
-                </div>
-                <div className="guide-footer">
-                  <span className="mono-tag pass">Outside-model gate</span>
-                  <div style={{ display: 'flex', gap: 8 }}>
-                    <button type="button" className="mini-btn" style={{ height: 30, padding: '0 12px' }} onClick={() => setModalKind(null)}>Cancel</button>
-                    <button type="submit" className="mini-btn primary" style={{ height: 30, padding: '0 14px' }}>Bind Guardrail</button>
-                  </div>
-                </div>
-              </form>
+                )}
+              </div>
             )}
           </div>
-        </div>
-      )}
+        </section>
+      </div>
     </div>
   );
 };

@@ -9,8 +9,8 @@ first-party CLI subscriptions (claude, agy, codex).
 from __future__ import annotations
 
 import base64
-from concurrent.futures import Future, TimeoutError as FutureTimeout
-from contextlib import closing, contextmanager
+from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
+from contextlib import closing, contextmanager, suppress
 from decimal import Decimal
 import difflib
 import fcntl
@@ -26,6 +26,7 @@ import secrets
 import selectors
 import shlex
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -44,7 +45,7 @@ from typing import Any, Callable, Iterator
 from . import __version__, classifier, classifier_math as cm, eval_engine, gate as safe_gate, hygiene, langfuse_client, mcp_http, oauth_pkce, observability, rag_index, refine, routing, shadow_eval, trace
 
 MEMORY_CAP_BYTES = 8192
-SAFE_MODEL_TAG_RE = re.compile(r"^[a-zA-Z0-9._:/-]{1,80}$")
+SAFE_MODEL_TAG_RE = re.compile(r"^(?=.{1,80}$)[a-zA-Z0-9][a-zA-Z0-9._-]*(:[a-zA-Z0-9._-]+)?$")  # default registry only
 ALLOWED_MCP_STDIO_BINARIES = {"npx", "uvx", "uv", "node", "python3", "deno", "docker", "pnpm"}
 
 VALID_REALMS = {"personal", "work"}
@@ -73,6 +74,8 @@ LOCAL_FALLBACK = {"id": "local-fallback", "primaryId": "local-ollama", "backupId
 FALLBACK_RULES = {"all_harnesses_disabled_fallback", "no_enabled_match"}
 SAFETY_POSTURES = {"disabled": "disabled", "read_only": "read_only", "write_gated": "ask_before_write", "autonomous_verified": "full"}
 MAX_HARNESSES = 40
+STDIO_TOKEN_ERROR = "stdio_credentials_unsupported: this version can't supply credentials to local MCP servers."
+LANGFUSE_KEYS = ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY")
 MAX_PAIRED_CASES = 500
 ACTION_TTL_S = 86400
 READINESS_TTL_S = 120
@@ -101,8 +104,11 @@ DEFAULT_REALM_SETTINGS: dict[str, Any] = {
 
 def _sanitize_realm_settings(raw: dict[str, Any], current: dict[str, Any] | None = None) -> dict[str, Any]:
     out = {**DEFAULT_REALM_SETTINGS, **(current or {})}
-    if "executeLiveCli" in raw:
-        out["executeLiveCli"] = bool(raw["executeLiveCli"])
+    for key in ("executeLiveCli", "swarmCrossFamilyReview", "swarmAutoPauseOnFailure", "shadowRequireWorkspaceReplay", "autoIngestAttachments"):
+        if key in raw:
+            if type(raw[key]) is not bool:
+                raise ValueError(f"{key} must be true or false.")  # bool("false") is True
+            out[key] = raw[key]
     if "dailySpendCapUsd" in raw:
         cap = float(raw["dailySpendCapUsd"])
         if cap > 0.0:
@@ -116,18 +122,10 @@ def _sanitize_realm_settings(raw: dict[str, Any], current: dict[str, Any] | None
         out["swarmMaxConcurrency"] = max(1, min(6, int(raw["swarmMaxConcurrency"])))
     if "swarmWritePosture" in raw and raw["swarmWritePosture"] in {"ask_every_edit", "write_gated", "autonomous_verified"}:
         out["swarmWritePosture"] = str(raw["swarmWritePosture"])
-    if "swarmCrossFamilyReview" in raw:
-        out["swarmCrossFamilyReview"] = bool(raw["swarmCrossFamilyReview"])
-    if "swarmAutoPauseOnFailure" in raw:
-        out["swarmAutoPauseOnFailure"] = bool(raw["swarmAutoPauseOnFailure"])
     if "hygieneMode" in raw and raw["hygieneMode"] in {"strict", "warn"}:
         out["hygieneMode"] = str(raw["hygieneMode"])
     if "mcpDefaultCapability" in raw and raw["mcpDefaultCapability"] in {"disabled", "read_only"}:
         out["mcpDefaultCapability"] = str(raw["mcpDefaultCapability"])
-    if "shadowRequireWorkspaceReplay" in raw:
-        out["shadowRequireWorkspaceReplay"] = bool(raw["shadowRequireWorkspaceReplay"])
-    if "autoIngestAttachments" in raw:
-        out["autoIngestAttachments"] = bool(raw["autoIngestAttachments"])
     if "ocrPreference" in raw and raw["ocrPreference"] in {"auto", "ollama", "apple-vision"}:
         out["ocrPreference"] = str(raw["ocrPreference"])
     if "voiceEngine" in raw and raw["voiceEngine"] in {"macos-dictation", "parakeet-mlx", "whisper-cpp"}:
@@ -191,6 +189,8 @@ def _validate_safe_id(raw: str, label: str) -> str:
     val = (raw or "").strip()
     if not SAFE_ID_RE.match(val) or ".." in val:
         raise ValueError(f"Invalid {label}: {raw!r}")
+    if label == "workspaceId" and val.startswith("_"):  # Ryle keeps its own secrets, such as the mesh token, under these ids
+        raise ValueError(f"Workspace id '{val}' is reserved.")
     return val
 
 
@@ -229,6 +229,39 @@ def _scope_size(harness: dict[str, Any]) -> float:
     if harness.get("workspaceScopes"):
         return len(harness["workspaceScopes"])
     return math.inf if harness.get("workspaceScope", "all") == "all" else 1
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+_LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+
+
+def _mcp_argv(endpoint: str) -> list[str]:
+    """Split a stdio command. Only a bare allowlisted runner name is accepted, so a file named npx elsewhere cannot run."""
+    if safe_gate.SHELL_META_RE.search(endpoint):
+        raise ValueError("MCP stdio command contains forbidden shell metacharacters.")
+    argv = shlex.split(endpoint)
+    if not argv:
+        raise ValueError("MCP stdio command cannot be empty.")
+    if argv[0] not in ALLOWED_MCP_STDIO_BINARIES:
+        raise ValueError(f"MCP stdio runner '{argv[0]}' must be one of {', '.join(sorted(ALLOWED_MCP_STDIO_BINARIES))}, without a path.")
+    return argv
+
+
+def _grant_ref(grant: dict[str, Any]) -> str:
+    """Identity of one saved version of one grant. A server recreated under the same name never matches an old approval."""
+    return f"{grant.get('grantId') or ''}:{grant.get('revision') or 1}"
+
+
+def _vault_workspace(params: dict[str, Any]) -> str:
+    """Workspace that owns a grant or secret. Never guessed."""
+    raw = params.get("workspaceId")
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("workspaceId is required.")
+    return _validate_safe_id(raw, "workspaceId")
 
 
 def _has_phrase(phrase: str, prompt: str) -> bool:
@@ -675,7 +708,7 @@ def _probe_cli_auth(name: str, bin_path: str | None) -> tuple[str, str]:
             if proc.returncode == 0 and "logged in" in low and "not logged in" not in low:
                 first_line = next((ln.strip() for ln in combined.splitlines() if ln.strip()), "Logged in")
                 return "signed_in", first_line[:80]
-            if "not logged in" in low or proc.returncode != 0:
+            if "not logged in" in low:
                 return "signed_out", "Not signed in. Run `codex login` in Terminal."
         except (OSError, subprocess.TimeoutExpired):
             pass
@@ -687,8 +720,8 @@ def _probe_cli_auth(name: str, bin_path: str | None) -> tuple[str, str]:
 
 def probe_clis() -> dict[str, dict[str, Any]]:
     """Probe installed first-party CLIs, non-interactive auth status, local Ollama models, and offline voice engines."""
-    out: dict[str, dict[str, Any]] = {}
-    for name in ("claude", "agy", "codex", "ollama", "parakeet-mlx", "whisper-cli"):
+
+    def _probe(name: str) -> dict[str, Any]:
         bin_path = detect_cli_binary(name)
         version = ""
         if bin_path:
@@ -698,13 +731,17 @@ def probe_clis() -> dict[str, dict[str, Any]]:
             except (OSError, subprocess.TimeoutExpired):
                 version = "installed"
         auth_status, auth_detail = _probe_cli_auth(name, bin_path)
-        out[name] = {
+        return {
             "installed": bool(bin_path),
             "path": bin_path or "",
             "version": version,
             "authStatus": auth_status,
             "authDetail": auth_detail,
         }
+
+    names = ("claude", "agy", "codex", "ollama", "parakeet-mlx", "whisper-cli")
+    with ThreadPoolExecutor(len(names)) as pool:
+        out = dict(zip(names, pool.map(_probe, names)))
     ollama_ok, ollama_models = detect_ollama()
     out["ollama"]["running"] = ollama_ok
     out["ollama"]["models"] = ollama_models
@@ -758,7 +795,9 @@ def detect_ollama(timeout_s: float = 0.8) -> tuple[bool, list[str]]:
 
 
 def keychain_service(realm: str, workspace_id: str) -> str:
-    safe_ws = re.sub(r"[^a-zA-Z0-9_.-]", "_", workspace_id)[:48] or "default"
+    if len(workspace_id) > 48:  # never truncate alone; ids cannot contain ":", so this cannot equal a short id
+        return f"de.verluna.ryle.{realm}.{workspace_id[:32]}:{hashlib.sha256(workspace_id.encode('utf-8')).hexdigest()[:12]}"
+    safe_ws = re.sub(r"[^a-zA-Z0-9_.-]", "_", workspace_id) or "default"
     return f"de.verluna.ryle.{realm}.{safe_ws}"
 
 
@@ -766,6 +805,9 @@ def keychain_set_secret(realm: str, workspace_id: str, key: str, value: str) -> 
     """Seal a workspace secret in macOS Keychain; fail closed if Keychain is unavailable (CAX-008)."""
     if not KEY_NAME_RE.match(key):
         raise ValueError("Secret key must be uppercase ASCII letters, digits, or underscores.")
+    # `security -i` reads one command per line, so a line break in the value would run the rest as a new command
+    if not value or not value.isascii() or not value.isprintable() or value != value.strip():
+        raise ValueError("Secret value must be plain printable text on one line, without spaces at either end.")
     if sys.platform != "darwin" or not Path("/usr/bin/security").exists():
         return {
             "ok": False,
@@ -777,18 +819,29 @@ def keychain_set_secret(realm: str, workspace_id: str, key: str, value: str) -> 
         }
     service = keychain_service(realm, workspace_id)
     # CAX-040: pass secret via stdin (`security -i`) instead of CLI argv `-w` so it never appears in `ps` output
-    quoted_key = shlex.quote(key)
-    quoted_svc = shlex.quote(service)
-    quoted_val = shlex.quote(value)
-    stdin_cmd = f"add-generic-password -U -a {quoted_key} -s {quoted_svc} -w {quoted_val}\n"
-    proc = subprocess.run(
-        ["/usr/bin/security", "-i"],
-        input=stdin_cmd,
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=False,
-    )
+    # It is not a shell: only backslash escapes inside double quotes round-trip, and lines over 4096 bytes are split
+    quoted_val = value.replace("\\", "\\\\").replace('"', '\\"')
+    stdin_cmd = f'add-generic-password -U -a "{key}" -s "{service}" -w "{quoted_val}"\n'
+    if len(stdin_cmd) > 4000:
+        raise ValueError("Secret value is too long for macOS Keychain input (about 3800 characters).")
+    try:
+        proc = subprocess.run(
+            ["/usr/bin/security", "-i"],
+            input=stdin_cmd,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return {
+            "ok": False,
+            "stored": False,
+            "status": "failed",
+            "backend": "macOS Keychain",
+            "key": key,
+            "reason": "macOS Keychain did not respond. It may be locked. Unlock it and try again.",
+        }
     if proc.returncode != 0:
         return {
             "ok": False,
@@ -822,6 +875,31 @@ def keychain_get_secret(realm: str, workspace_id: str, key: str) -> str | None:
         return None
     val = (proc.stdout or "").strip()
     return val or None
+
+
+def _keychain_status(args: list[str]) -> str:
+    """Run a Keychain command that never returns a value: stored, missing, locked or unavailable."""
+    if sys.platform != "darwin" or not Path("/usr/bin/security").exists():
+        return "unavailable"
+    try:
+        code = subprocess.run(["/usr/bin/security", *args], capture_output=True, timeout=5, check=False).returncode
+    except (OSError, subprocess.TimeoutExpired):
+        return "unavailable"
+    # Exit codes are the low byte of the OSStatus: item not found, interaction not allowed, authentication failed
+    return {0: "stored", 44: "missing", 36: "locked", 51: "locked"}.get(code, "unavailable")
+
+
+def keychain_status(realm: str, workspace_id: str, key: str) -> str:
+    """Check that a secret exists without reading it."""
+    return _keychain_status(["find-generic-password", "-a", key, "-s", keychain_service(realm, workspace_id)])
+
+
+def keychain_delete_secret(realm: str, workspace_id: str, key: str) -> str:
+    """Delete one exact item. Returns removed, not_found, locked, failed or unavailable."""
+    status = _keychain_status(["delete-generic-password", "-a", key, "-s", keychain_service(realm, workspace_id)])
+    if status == "stored":  # exit 0: deleted. Confirm, because another keychain in the search list may hold a copy
+        return {"missing": "removed", "stored": "failed"}.get(keychain_status(realm, workspace_id, key), "failed")
+    return "not_found" if status == "missing" else status
 
 
 def _compile_observable_verifier(spec: dict[str, Any]) -> Callable[[Any], bool]:
@@ -1339,57 +1417,55 @@ def _parse_mcp_json_messages(raw_output: str) -> list[dict[str, Any]]:
     return msgs
 
 
-def discover_mcp_stdio_tools(endpoint: str, timeout_s: float = 6.0, max_output_bytes: int = 262144) -> dict[str, Any]:
-    """Run a bounded JSON-RPC initialize + tools/list handshake with sanitized env and capped stdout (CAX-024)."""
-    if any(ch in endpoint for ch in (";", "|", "&", "`", "$(", "\n")):
-        raise ValueError("Shell metacharacters are forbidden in MCP stdio commands.")
-    argv = shlex.split(endpoint)
-    if not argv:
-        raise ValueError("Empty MCP stdio command.")
-    bin_name = Path(argv[0]).name
-    if bin_name not in ALLOWED_MCP_STDIO_BINARIES:
-        raise ValueError(f"MCP stdio runner '{bin_name}' is not in allowlist ({', '.join(sorted(ALLOWED_MCP_STDIO_BINARIES))}).")
-    if not shutil.which(argv[0]):
-        return {"ok": False, "tools": [], "status": "missing-binary", "note": f"Binary '{bin_name}' is not installed on PATH."}
+def _stop_process_group(proc: subprocess.Popen) -> None:
+    """Close stdin, then stop the server and everything it started. Runners such as npx leave the real server as a child."""
+    for sig, grace in ((None, 0.2), (signal.SIGTERM, 0.5), (signal.SIGKILL, 2.0)):
+        if sig is None:
+            with suppress(OSError):
+                proc.stdin.close()
+        else:
+            with suppress(OSError):
+                os.killpg(proc.pid, sig)
+        with suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=grace)
+    for pipe in (proc.stdout, proc.stderr):
+        with suppress(OSError):
+            pipe.close()
 
+
+def _mcp_stdio_request(endpoint: str, method: str, params: dict[str, Any], timeout_s: float, max_output_bytes: int) -> tuple[dict[str, Any] | None, str, str]:
+    """Run one JSON-RPC request against a stdio server and stop at its reply. Returns (reply, status, note)."""
+    argv = _mcp_argv(endpoint)
+    if not shutil.which(argv[0]):
+        return None, "missing-binary", f"Binary '{argv[0]}' is not installed on PATH."
     # CAX-024: never leak RYLE_DAEMON_TOKEN or API keys from parent environment into untrusted MCP child processes
     safe_env = {k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL") if k in os.environ}
-
-    payload = (
-        json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "ryle", "version": __version__}}})
-        + "\n"
-        + json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
-        + "\n"
-        + json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
-        + "\n"
+    init = {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "ryle", "version": __version__}}
+    payload = "".join(
+        json.dumps({"jsonrpc": "2.0", **msg}) + "\n"
+        for msg in (
+            {"id": 1, "method": "initialize", "params": init},
+            {"method": "notifications/initialized", "params": {}},
+            {"id": 2, "method": method, "params": params},
+        )
     ).encode("utf-8")
     try:
-        proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=safe_env)
+        proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=safe_env, start_new_session=True)
     except OSError as exc:
-        return {"ok": False, "tools": [], "status": "spawn-error", "note": str(exc)}
-
-    out_buf = bytearray()
-    err_buf = bytearray()
+        return None, "spawn-error", str(exc)
+    out_buf, err_buf = bytearray(), bytearray()
     deadline = time.monotonic() + max(0.2, timeout_s)
-    timed_out = False
     try:
-        if proc.stdin:
-            try:
-                proc.stdin.write(payload)
-            except BrokenPipeError:
-                pass
-            finally:
-                proc.stdin.close()
+        with suppress(BrokenPipeError):
+            proc.stdin.write(payload)
+            proc.stdin.flush()  # stdin stays open: some servers exit at end of input before they reply
         with selectors.DefaultSelector() as sel:
-            if proc.stdout:
-                sel.register(proc.stdout, selectors.EVENT_READ, "stdout")
-            if proc.stderr:
-                sel.register(proc.stderr, selectors.EVENT_READ, "stderr")
+            sel.register(proc.stdout, selectors.EVENT_READ, out_buf)
+            sel.register(proc.stderr, selectors.EVENT_READ, err_buf)
             while sel.get_map():
                 rem = deadline - time.monotonic()
                 if rem <= 0:
-                    timed_out = True
-                    break
+                    return None, "timeout", f"MCP server did not reply within {timeout_s:.1f}s."
                 events = sel.select(timeout=min(0.2, rem))
                 if not events and proc.poll() is not None:
                     break
@@ -1397,44 +1473,30 @@ def discover_mcp_stdio_tools(endpoint: str, timeout_s: float = 6.0, max_output_b
                     chunk = os.read(key.fd, 8192)
                     if not chunk:
                         sel.unregister(key.fileobj)
-                        continue
-                    if key.data == "stdout":
-                        if len(out_buf) < max_output_bytes:
-                            out_buf.extend(chunk[: max_output_bytes - len(out_buf)])
+                    elif key.data is err_buf:
+                        err_buf.extend(chunk[: max(0, 8192 - len(err_buf))])
                     else:
-                        if len(err_buf) < 8192:
-                            err_buf.extend(chunk[: 8192 - len(err_buf)])
-        rem_wait = deadline - time.monotonic()
-        if timed_out or rem_wait <= 0:
-            proc.kill()
-            proc.wait(timeout=2)
-        else:
-            try:
-                proc.wait(timeout=max(0.1, rem_wait))
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                proc.kill()
-                proc.wait(timeout=2)
+                        out_buf.extend(chunk)
+                        for msg in _parse_mcp_json_messages(out_buf.decode("utf-8", errors="replace")):
+                            if msg.get("id") == 2 and ("result" in msg or "error" in msg):
+                                return msg, "ok", ""
+                        if len(out_buf) > max_output_bytes:
+                            return None, "response-too-large", "MCP server sent more output than Ryle accepts."
     finally:
-        for pipe in (proc.stdin, proc.stdout, proc.stderr):
-            if pipe is not None:
-                try:
-                    pipe.close()
-                except OSError:
-                    pass
-    stdout = bytes(out_buf).decode("utf-8", errors="replace")
-    stderr = bytes(err_buf).decode("utf-8", errors="replace")
-    if timed_out and not stdout.strip():
-        return {"ok": False, "tools": [], "status": "timeout", "note": f"MCP stdio discovery timed out after {timeout_s:.1f}s."}
+        _stop_process_group(proc)
+    err_tail = err_buf.decode("utf-8", errors="replace").strip()[:180]
+    return None, "no-mcp-response", f"Server exited without a JSON-RPC {method} response{f': {err_tail}' if err_tail else ''}."
 
-    messages = _parse_mcp_json_messages(stdout or "")
-    raw_tools: list[dict[str, Any]] = []
-    for msg in messages:
-        if msg.get("id") == 2 and isinstance(msg.get("result"), dict):
-            tlist = msg["result"].get("tools")
-            if isinstance(tlist, list):
-                raw_tools = tlist
-                break
+
+def discover_mcp_stdio_tools(endpoint: str, timeout_s: float = 6.0, max_output_bytes: int = 262144) -> dict[str, Any]:
+    """Run a bounded JSON-RPC initialize + tools/list handshake with sanitized env and capped stdout (CAX-024)."""
+    msg, status, note = _mcp_stdio_request(endpoint, "tools/list", {}, timeout_s, max_output_bytes)
+    if msg is None:
+        return {"ok": False, "tools": [], "status": status, "note": note}
+    result = msg.get("result")
+    raw_tools = result.get("tools") if isinstance(result, dict) else None
+    if not isinstance(raw_tools, list):
+        return {"ok": False, "tools": [], "status": "rpc-error", "note": "MCP server did not return a tool list."}
 
     sanitized_tools: list[dict[str, Any]] = []
     for t in raw_tools[:64]:
@@ -1452,14 +1514,6 @@ def discover_mcp_stdio_tools(endpoint: str, timeout_s: float = 6.0, max_output_b
             }
         )
 
-    if not sanitized_tools and not messages:
-        err_tail = (stderr or "").strip()[:180]
-        return {
-            "ok": False,
-            "tools": [],
-            "status": "no-mcp-response",
-            "note": f"Server exited without JSON-RPC tools/list response{f': {err_tail}' if err_tail else ''}.",
-        }
     return {
         "ok": True,
         "tools": sanitized_tools,
@@ -1476,105 +1530,9 @@ def invoke_mcp_stdio_tool(
     max_output_bytes: int = 262144,
 ) -> dict[str, Any]:
     """Run a bounded JSON-RPC initialize + tools/call with sanitized env, capped output, and hygiene scan."""
-    if any(ch in endpoint for ch in (";", "|", "&", "`", "$(", "\n")):
-        raise ValueError("Shell metacharacters are forbidden in MCP stdio commands.")
-    argv = shlex.split(endpoint)
-    if not argv:
-        raise ValueError("Empty MCP stdio command.")
-    bin_name = Path(argv[0]).name
-    if bin_name not in ALLOWED_MCP_STDIO_BINARIES:
-        raise ValueError(f"MCP stdio runner '{bin_name}' is not in allowlist ({', '.join(sorted(ALLOWED_MCP_STDIO_BINARIES))}).")
-    if not shutil.which(argv[0]):
-        return {"ok": False, "status": "missing-binary", "quarantined": False, "hygieneCodes": [], "output": "", "note": f"Binary '{bin_name}' is not installed on PATH."}
-
-    # CAX-024: sanitized child environment (never pass RYLE_DAEMON_TOKEN or API keys)
-    safe_env = {k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL") if k in os.environ}
-
-    payload = (
-        json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "ryle", "version": __version__}}})
-        + "\n"
-        + json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
-        + "\n"
-        + json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool_name, "arguments": arguments}})
-        + "\n"
-    ).encode("utf-8")
-    try:
-        proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=safe_env)
-    except OSError as exc:
-        return {"ok": False, "status": "spawn-error", "quarantined": False, "hygieneCodes": [], "output": "", "note": str(exc)}
-
-    out_buf = bytearray()
-    err_buf = bytearray()
-    deadline = time.monotonic() + max(0.2, timeout_s)
-    timed_out = False
-    try:
-        if proc.stdin:
-            try:
-                proc.stdin.write(payload)
-            except BrokenPipeError:
-                pass
-            finally:
-                proc.stdin.close()
-        with selectors.DefaultSelector() as sel:
-            if proc.stdout:
-                sel.register(proc.stdout, selectors.EVENT_READ, "stdout")
-            if proc.stderr:
-                sel.register(proc.stderr, selectors.EVENT_READ, "stderr")
-            while sel.get_map():
-                rem = deadline - time.monotonic()
-                if rem <= 0:
-                    timed_out = True
-                    break
-                events = sel.select(timeout=min(0.2, rem))
-                if not events and proc.poll() is not None:
-                    break
-                for key, _ in events:
-                    chunk = os.read(key.fd, 8192)
-                    if not chunk:
-                        sel.unregister(key.fileobj)
-                        continue
-                    if key.data == "stdout":
-                        if len(out_buf) < max_output_bytes:
-                            out_buf.extend(chunk[: max_output_bytes - len(out_buf)])
-                    else:
-                        if len(err_buf) < 8192:
-                            err_buf.extend(chunk[: 8192 - len(err_buf)])
-        rem_wait = deadline - time.monotonic()
-        if timed_out or rem_wait <= 0:
-            proc.kill()
-            proc.wait(timeout=2)
-        else:
-            try:
-                proc.wait(timeout=max(0.1, rem_wait))
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                proc.kill()
-                proc.wait(timeout=2)
-    finally:
-        for pipe in (proc.stdin, proc.stdout, proc.stderr):
-            if pipe is not None:
-                try:
-                    pipe.close()
-                except OSError:
-                    pass
-
-    stdout = bytes(out_buf).decode("utf-8", errors="replace")
-    stderr = bytes(err_buf).decode("utf-8", errors="replace")
-    if timed_out and not stdout.strip():
-        return {"ok": False, "status": "timeout", "quarantined": False, "hygieneCodes": [], "output": "", "note": f"MCP tool call timed out after {timeout_s:.1f}s."}
-
-    messages = _parse_mcp_json_messages(stdout or "")
-    call_msg = next((m for m in messages if m.get("id") == 2), None)
+    call_msg, status, note = _mcp_stdio_request(endpoint, "tools/call", {"name": tool_name, "arguments": arguments}, timeout_s, max_output_bytes)
     if call_msg is None:
-        err_tail = (stderr or "").strip()[:180]
-        return {
-            "ok": False,
-            "status": "no-mcp-response",
-            "quarantined": False,
-            "hygieneCodes": [],
-            "output": "",
-            "note": f"Server exited without JSON-RPC tools/call response{f': {err_tail}' if err_tail else ''}.",
-        }
+        return {"ok": False, "status": status, "quarantined": False, "hygieneCodes": [], "output": "", "note": note}
     if isinstance(call_msg.get("error"), dict):
         err_msg = str(call_msg["error"].get("message") or "MCP tool returned JSON-RPC error")[:240]
         return {"ok": False, "status": "rpc-error", "quarantined": False, "hygieneCodes": [], "output": "", "note": err_msg}
@@ -1828,6 +1786,8 @@ class RyleDaemonState:
         self._cli_prober: Callable[[], dict[str, dict[str, Any]]] = probe_clis
         self._readiness: dict[str, Any] = {"checkedAt": None, "clis": {}, "refreshing": False}
         self._readiness_lock = threading.Lock()
+        self._pulls: dict[str, dict[str, Any]] = {}
+        self._pulls_lock = threading.Lock()
         self._classifier_worker = classifier.DeadlineWorker()
         self._calibrating: set[str] = set()
 
@@ -1937,6 +1897,7 @@ class RyleDaemonState:
             "ALTER TABLE request_telemetry ADD COLUMN first_model_id TEXT",
             "ALTER TABLE request_telemetry ADD COLUMN fell_back INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE request_telemetry ADD COLUMN first_reached INTEGER NOT NULL DEFAULT 1",
+            "ALTER TABLE action_proposals ADD COLUMN grant_ref TEXT NOT NULL DEFAULT ''",
         ):
             try:
                 conn.execute(alter_sql)
@@ -2143,7 +2104,6 @@ class RyleDaemonState:
             "capabilities": {},
             "installedPacks": ["mk-1"],
             "routines": {},
-            "secretKeys": ["ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GITHUB_TOKEN", "OLLAMA_HOST"],
             "uiState": {},
         }
 
@@ -2600,6 +2560,7 @@ class RyleDaemonState:
             action_id = str(params.get("actionId") or "").strip()[:64]
             kind = str(params.get("kind") or "unknown").strip()[:32]
             target_label = str(params.get("target") or "").strip()[:120]
+            voided = self._void_proposals(realm, "action_id = ? AND workspace_id = ?", (action_id, ws_id))
             trace.append_trace(
                 {
                     "host": "ryle-desktop",
@@ -2610,10 +2571,14 @@ class RyleDaemonState:
                 "deny",
                 log_path=self._trace_file(realm),
             )
-            return {"ok": True, "actionId": action_id, "status": "rejected"}
+            return {"ok": True, "actionId": action_id, "status": "rejected", "voided": bool(voided)}
 
         if method == "cli.probe":
-            return {"clis": probe_clis()}
+            clis = self._cli_prober()
+            now_ms = int(time.time() * 1000)
+            with self._readiness_lock:  # a dry run right after signing in must see the new status
+                self._readiness.update(checkedAt=now_ms, clis=clis)
+            return {"clis": clis, "checkedAt": now_ms}
 
         if method == "fs.pickDirectory":
             if sys.platform != "darwin":
@@ -2638,92 +2603,54 @@ class RyleDaemonState:
             model_tag = str(params.get("model") or "").strip()
             if not SAFE_MODEL_TAG_RE.match(model_tag) or ".." in model_tag:
                 raise ValueError(f"Invalid Ollama model tag: {model_tag!r}")
-            if not self.live_dispatch:
-                return {"ok": True, "model": model_tag, "status": "simulated", "models": [model_tag]}
-            ollama_ok, models = detect_ollama()
-            if not ollama_ok:
-                return {"ok": False, "model": model_tag, "status": "Ollama is not running on 127.0.0.1:11434.", "models": []}
-            if any(m == model_tag or m.startswith(f"{model_tag}:") for m in models):
-                return {"ok": True, "model": model_tag, "status": "already_installed", "models": models}
-            req = urllib.request.Request(
-                f"{OLLAMA_BASE_URL}/api/pull",
-                data=json.dumps({"name": model_tag, "stream": False}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            try:
-                with urllib.request.urlopen(req, timeout=300) as resp:
-                    payload = json.loads(resp.read().decode("utf-8"))
-                _, refreshed = detect_ollama()
-                return {"ok": True, "model": model_tag, "status": str(payload.get("status") or "success"), "models": refreshed}
-            except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
-                return {"ok": False, "model": model_tag, "status": f"Pull failed: {exc}", "models": models}
+            if _CLOUD_TAG_RE.search(model_tag):
+                raise ValueError("Ollama cloud models do not run on this Mac, so they cannot be pulled here.")
+            return self._pull_model(model_tag)
 
         if method == "mcp.probe":
             ws_id = _validate_safe_id(str(params.get("workspaceId") or "ws-acme"), "workspaceId")
             transport = str(params.get("transport") or "stdio").strip().lower()
             endpoint = str(params.get("endpoint") or "").strip()
             name = str(params.get("name") or "Custom MCP").strip()
-            allowed_tools = params.get("allowedTools") if isinstance(params.get("allowedTools"), list) else []
             if not endpoint:
                 raise ValueError("MCP endpoint or command cannot be empty.")
             hyg = hygiene.scan_text(f"{name}\n{endpoint}", doc_mode=True)
             if hyg.get("quarantined"):
-                return {"ok": False, "reachable": False, "status": "quarantined", "trust": "untrusted", "note": f"Blocked by hygiene.py ({hyg['findings'][0]['code']})"}
+                return {"ok": False, "reachable": False, "contacted": False, "saved": False, "status": "quarantined", "trust": "untrusted", "workspaceId": ws_id, "note": f"Blocked by hygiene.py ({hyg['findings'][0]['code']})"}
             if transport == "stdio":
-                if safe_gate.SHELL_META_RE.search(endpoint):
-                    raise ValueError("MCP stdio command contains forbidden shell metacharacters.")
-                argv = shlex.split(endpoint)
-                if not argv:
-                    raise ValueError("MCP stdio command cannot be empty.")
-                base_bin = Path(argv[0]).name
-                if base_bin not in ALLOWED_MCP_STDIO_BINARIES:
-                    raise ValueError(f"MCP stdio runner '{base_bin}' is not in allowlist {sorted(ALLOWED_MCP_STDIO_BINARIES)}.")
+                argv = _mcp_argv(endpoint)
                 bin_path = shutil.which(argv[0])
-                reachable = bool(bin_path)
-                note = f"Connectivity check only: found `{base_bin}` ({bin_path}). Output remains untrusted until scoped." if reachable else f"Runner `{base_bin}` not found in PATH"
+                valid = reachable = bool(bin_path)
+                status = "connectivity_ok" if valid else "unreachable"
+                note = f"Connectivity check only: found `{argv[0]}` ({bin_path}). Output remains untrusted until scoped." if valid else f"Runner `{argv[0]}` not found in PATH"
             elif transport == "http":
-                # Slice 0 hardening: enforce mcp_http SSRF & IP-pinning validator (blocks RFC1918 LAN, link-local, plaintext remote)
-                validated_url = mcp_http.validate_remote_mcp_url(endpoint, allow_loopback=self._allow_loopback_mcp_http)
-                parsed = urllib.parse.urlparse(validated_url)
-                reachable = True
-                note = (
-                    f"URL validated ({parsed.scheme}://{parsed.netloc}). "
-                    f"Local HTTP/SSE protocol verified; seal Keychain token and click Discover Tools to test live interop."
-                )
+                # SSRF and IP-pinning validator (blocks RFC1918 LAN, link-local, plaintext remote). Nothing is sent to the server
+                mcp_http.validate_remote_mcp_url(endpoint, allow_loopback=self._allow_loopback_mcp_http)
+                valid, reachable, status = True, False, "url_valid"
+                note = "The address is valid and public. Ryle has not contacted the server; use Discover Tools to test it."
             else:
                 raise ValueError(f"Unsupported MCP transport: {transport}")
 
-            # CAX-009: scope MCP grants strictly by (realm, workspaceId, server, tools); never bleed across workspaces
-            token_secret_key = str(params.get("tokenSecretKey") or "").strip().upper()
-            if token_secret_key and not KEY_NAME_RE.match(token_secret_key):
-                raise ValueError("tokenSecretKey must be UPPER_SNAKE ASCII.")
-            if params.get("save", False) and reachable:
-                mcp_path = resolve_realm_dir(realm, base_dir=self.base_dir) / "mcp.json"
-                with self._realm_lock(realm, shared=False):
-                    existing = json.loads(mcp_path.read_text(encoding="utf-8")) if mcp_path.is_file() else {"workspaces": {}}
-                    ws_map = existing.setdefault("workspaces", {})
-                    prev = next((s for s in ws_map.get(ws_id, []) if s.get("name") == name), {})
-                    servers = [s for s in ws_map.get(ws_id, []) if s.get("name") != name]
-                    servers.append(
-                        {
-                            "name": name,
-                            "transport": transport,
-                            "endpoint": endpoint,
-                            "workspaceId": ws_id,
-                            "capability": "disabled",
-                            "discoveryApproved": bool(params.get("approveDiscovery", False)),
-                            "allowedTools": [str(t) for t in allowed_tools],
-                            "tokenSecretKey": token_secret_key or str(prev.get("tokenSecretKey") or ""),
-                            "trust": "untrusted_content",
-                        }
-                    )
-                    ws_map[ws_id] = servers
-                    mcp_path.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
+            if transport == "stdio" and params.get("tokenSecretKey"):
+                raise ValueError(STDIO_TOKEN_ERROR)
+            saved = False
+            if params.get("save", False) and valid:
+                # Older clients save while probing. That may add a disabled server or record consent, never change a grant
+                patch: dict[str, Any] = {"name": name, "transport": transport, "endpoint": endpoint}
+                if str(params.get("tokenSecretKey") or "").strip():
+                    patch["tokenSecretKey"] = str(params["tokenSecretKey"]).strip().upper()
+                if params.get("approveDiscovery") is True:
+                    patch["approveDiscovery"] = True
+                prev = next((g for g in self._workspace_mcp_grants(realm, ws_id) if g.get("name") == name), None)
+                if prev is None or ("approveDiscovery" in patch and all(prev.get(k) == patch.get(k, "") for k in ("transport", "endpoint", "tokenSecretKey"))):
+                    self._save_grant(realm, ws_id, patch)
+                    saved = True
             return {
-                "ok": reachable,
+                "ok": valid,
                 "reachable": reachable,
-                "status": "connectivity_ok" if reachable else "unreachable",
+                "contacted": False,
+                "saved": saved,
+                "status": status,
                 "trust": "untrusted_until_granted",
                 "workspaceId": ws_id,
                 "note": note,
@@ -2750,6 +2677,11 @@ class RyleDaemonState:
             endpoint = str(params.get("endpoint") or "").strip()
             if not endpoint:
                 raise ValueError("MCP endpoint or command is required.")
+            if transport == "stdio" and (
+                params.get("tokenSecretKey")
+                or any(g.get("tokenSecretKey") for g in self._workspace_mcp_grants(realm, ws_id) if g.get("transport") == "stdio" and g.get("endpoint") == endpoint)
+            ):
+                raise ValueError(STDIO_TOKEN_ERROR)
             if transport == "stdio":
                 # CAX-024: require explicit workspace discovery consent (not registration of a disabled server alone)
                 mcp_path = resolve_realm_dir(realm, base_dir=self.base_dir) / "mcp.json"
@@ -2791,6 +2723,7 @@ class RyleDaemonState:
                                 if isinstance(s, dict)
                                 and s.get("transport") == "http"
                                 and s.get("endpoint") == endpoint
+                                and (not params.get("tokenSecretKey") or s.get("tokenSecretKey") == str(params["tokenSecretKey"]).strip().upper())
                                 and (bool(s.get("discoveryApproved")) or s.get("capability") not in (None, "disabled"))
                             ),
                             None,
@@ -2806,7 +2739,7 @@ class RyleDaemonState:
                     raise ValueError(
                         f"Remote HTTP MCP server requires explicit discovery consent for workspace '{ws_id}' before tools/list."
                     )
-                token_key = str(params.get("tokenSecretKey") or matched_grant.get("tokenSecretKey") or "").strip().upper()
+                token_key = str(matched_grant.get("tokenSecretKey") or "").strip().upper()
                 token_val = keychain_get_secret(realm, ws_id, token_key) if token_key else None
                 if not token_val:
                     res = {
@@ -2864,59 +2797,31 @@ class RyleDaemonState:
             return {**res, "workspaceId": ws_id, "realm": realm}
 
         if method == "mcp.saveGrant":
-            ws_id = _validate_safe_id(str(params.get("workspaceId") or "ws-acme"), "workspaceId")
-            name = str(params.get("name") or "").strip()[:64]
-            if not name:
-                raise ValueError("MCP server name is required.")
-            capability = str(params.get("capability") or "disabled").strip()
-            if capability not in {"disabled", "read_only", "write_gated", "autonomous_verified"}:
-                raise ValueError(f"Invalid capability: {capability}")
-            allowed_tools = [str(t)[:100] for t in (params.get("allowedTools") or []) if isinstance(t, str) and t.strip()]
-            transport = str(params.get("transport") or "stdio").strip().lower()
-            endpoint = str(params.get("endpoint") or "").strip()
-            token_secret_key = str(params.get("tokenSecretKey") or "").strip().upper()
-            if token_secret_key and not KEY_NAME_RE.match(token_secret_key):
-                raise ValueError("tokenSecretKey must be UPPER_SNAKE ASCII.")
-            mcp_path = resolve_realm_dir(realm, base_dir=self.base_dir) / "mcp.json"
-            with self._realm_lock(realm, shared=False):
-                existing = json.loads(mcp_path.read_text(encoding="utf-8")) if mcp_path.is_file() else {"workspaces": {}}
-                ws_map = existing.setdefault("workspaces", {})
-                prev = next((s for s in ws_map.get(ws_id, []) if s.get("name") == name), {})
-                servers = [s for s in ws_map.get(ws_id, []) if s.get("name") != name]
-                grant = {
-                    "name": name,
-                    "transport": transport or prev.get("transport", "stdio"),
-                    "endpoint": endpoint or prev.get("endpoint", ""),
-                    "workspaceId": ws_id,
-                    "capability": capability,
-                    "discoveryApproved": bool(params.get("approveDiscovery", prev.get("discoveryApproved", capability != "disabled"))),
-                    "allowedTools": allowed_tools,
-                    "tokenSecretKey": token_secret_key or str(prev.get("tokenSecretKey") or ""),
-                    "trust": "untrusted_content",
-                }
-                servers.append(grant)
-                ws_map[ws_id] = servers
-                tmp_mcp = mcp_path.with_suffix(".tmp")
-                tmp_mcp.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
-                tmp_mcp.replace(mcp_path)
+            ws_id = _vault_workspace(params)
+            saved_grant = self._save_grant(realm, ws_id, params)
+            grant = saved_grant["grant"]
             trace.append_trace(
-                {"host": "ryle-desktop", "event": "PostToolUse", "tool": "mcp.saveGrant", "args": {"realm": realm, "workspaceId": ws_id, "name": name, "capability": capability, "tools": len(allowed_tools)}},
+                {"host": "ryle-desktop", "event": "PostToolUse", "tool": "mcp.saveGrant", "args": {"realm": realm, "workspaceId": ws_id, "name": grant["name"], "capability": grant["capability"], "tools": len(grant["allowedTools"])}},
                 "allow",
                 log_path=self._trace_file(realm),
             )
-            return {"ok": True, "grant": grant}
+            return {"ok": True, **saved_grant, "grant": self._describe_grants(realm, ws_id, [grant])[0][0]}
+
+        if method == "mcp.deleteGrant":
+            ws_id = _vault_workspace(params)
+            name = str(params.get("name") or "").strip()
+            deleted = self._delete_grant(realm, ws_id, name, params.get("expectedRev"))
+            trace.append_trace(
+                {"host": "ryle-desktop", "event": "PostToolUse", "tool": "mcp.deleteGrant", "args": {"realm": realm, "workspaceId": ws_id, "name": name[:80], "removed": deleted["removed"]}},
+                "allow",
+                log_path=self._trace_file(realm),
+            )
+            return {"ok": True, "name": name, **deleted}
 
         if method == "mcp.listGrants":
             ws_id = _validate_safe_id(str(params.get("workspaceId") or "ws-acme"), "workspaceId")
-            mcp_path = resolve_realm_dir(realm, base_dir=self.base_dir) / "mcp.json"
-            grants: list[dict[str, Any]] = []
-            if mcp_path.is_file():
-                try:
-                    mcp_doc = json.loads(mcp_path.read_text(encoding="utf-8"))
-                    ws_servers = (mcp_doc.get("workspaces") or {}).get(ws_id) or []
-                    grants = [s for s in ws_servers if isinstance(s, dict)]
-                except json.JSONDecodeError:
-                    grants = []
+            rows = (self._read_mcp_doc(realm).get("workspaces") or {}).get(ws_id) or []
+            grants, stale = self._describe_grants(realm, ws_id, [g for g in rows if isinstance(g, dict)])
             stats: dict[str, dict[str, int]] = {}
             tfile = self._trace_file(realm)
             if tfile.is_file():
@@ -2940,11 +2845,7 @@ class RyleDaemonState:
                             bucket["deny"] += 1
                 except (OSError, json.JSONDecodeError):
                     pass
-            grants = [
-                {**g, "safetyPosture": safety_posture(g), "tools": [{"toolName": str(t), "safetyPosture": safety_posture(g)} for t in g.get("allowedTools") or []]}
-                for g in grants
-            ]
-            return {"ok": True, "realm": realm, "workspaceId": ws_id, "grants": grants, "stats": stats, "builtInCapabilities": self._builtin_capabilities(realm, ws_id)}
+            return {"ok": True, "realm": realm, "workspaceId": ws_id, "grants": grants, "stats": stats, "builtInCapabilities": self._builtin_capabilities(realm, ws_id), "staleBindings": stale}
 
         if method == "mcp.callTool":
             ws_id = _validate_safe_id(str(params.get("workspaceId") or "ws-acme"), "workspaceId")
@@ -2985,15 +2886,10 @@ class RyleDaemonState:
                     "note": note,
                 }
 
-            mcp_path = resolve_realm_dir(realm, base_dir=self.base_dir) / "mcp.json"
-            grant: dict[str, Any] | None = None
-            if mcp_path.is_file():
-                try:
-                    mcp_doc = json.loads(mcp_path.read_text(encoding="utf-8"))
-                    ws_servers = (mcp_doc.get("workspaces") or {}).get(ws_id) or []
-                    grant = next((s for s in ws_servers if isinstance(s, dict) and s.get("name") == server_name), None)
-                except json.JSONDecodeError:
-                    grant = None
+            def _current_grant() -> dict[str, Any] | None:
+                return next((g for g in self._workspace_mcp_grants(realm, ws_id) if g.get("name") == server_name), None)
+
+            grant = _current_grant()
             if grant is None:
                 return _deny_call("server_not_registered", f"MCP server '{server_name}' is not registered in workspace '{ws_id}'.")
             if safety_posture(grant) == "disabled":
@@ -3004,6 +2900,8 @@ class RyleDaemonState:
             transport = str(grant.get("transport") or "stdio").lower()
             if transport not in {"stdio", "http"}:
                 return _deny_call("transport_unsupported", f"Unsupported MCP transport: {transport}")
+            if transport == "stdio" and grant.get("tokenSecretKey"):
+                return _deny_call("stdio_credentials_unsupported", "This version can't supply credentials to local MCP servers. Remove the key from this server first.")
 
             def _collect_strings(val: Any, out: list[str]) -> None:
                 if isinstance(val, str):
@@ -3026,9 +2924,14 @@ class RyleDaemonState:
             # Clients that omit actionId are still held to an open chat proposal for the identical call
             action_id = str(params["actionId"]) if params.get("actionId") is not None else self._open_action(realm, ws_id, server_name, tool_name, raw_args)
             if action_id is not None:
-                denied = self._claim_action(realm, ws_id, action_id, server_name, tool_name, raw_args)
+                denied = self._claim_action(realm, ws_id, action_id, server_name, tool_name, raw_args, _grant_ref(grant))
                 if denied:
                     return _deny_call(denied, f"Chat-proposed call was not executed ({denied}). Ask again to get a fresh proposal.")
+
+            # Last check before dispatch: an edit or removal that finished while this call was being approved wins
+            latest = _current_grant()
+            if latest is None or _grant_ref(latest) != _grant_ref(grant):
+                return _deny_call("grant_changed", f"MCP server '{server_name}' was changed or removed. Nothing was run.")
 
             started = time.monotonic()
             if transport == "stdio":
@@ -3232,18 +3135,35 @@ class RyleDaemonState:
             return {"ok": True, "connectorId": cid, "capability": cap}
 
         if method == "secrets.set":
-            ws_id = _validate_safe_id(str(params.get("workspaceId") or "ws-default"), "workspaceId")
+            ws_id = _vault_workspace(params)
             key = str(params.get("key") or "").strip().upper()
-            val = str(params.get("value") or "")
-            res = keychain_set_secret(realm, ws_id, key, val)
+            value = params.get("value")
+            res = keychain_set_secret(realm, ws_id, key, value if isinstance(value, str) else "")
             # CAX-008: persist key metadata ONLY after confirmed Keychain storage
             if res.get("stored"):
-                def _add_secret(st: dict[str, Any]) -> None:
-                    keys = st.setdefault("secretKeys", [])
-                    if key not in keys:
-                        keys.append(key)
-                self.update_realm_state(realm, _add_secret)
+                self._secret_changed(realm, ws_id, key, stored=True)
             return res
+
+        if method == "secrets.list":
+            ws_id = _vault_workspace(params)
+            return self._list_secrets(realm, ws_id)
+
+        if method == "secrets.delete":
+            ws_id = _vault_workspace(params)
+            key = str(params.get("key") or "").strip().upper()
+            if not KEY_NAME_RE.match(key):
+                raise ValueError("Secret key must be uppercase ASCII letters, digits, or underscores.")
+            used_by = self._secret_users(realm, ws_id, key)
+            status = keychain_delete_secret(realm, ws_id, key)
+            gone = status in {"removed", "not_found"}
+            if gone:
+                self._secret_changed(realm, ws_id, key, stored=False)
+            trace.append_trace(
+                {"host": "ryle-desktop", "event": "PostToolUse", "tool": "secrets.delete", "args": {"realm": realm, "workspaceId": ws_id, "key": key, "status": status}},
+                "allow" if gone else "deny",
+                log_path=self._trace_file(realm),
+            )
+            return {"ok": gone, "key": key, "removed": status == "removed", "status": status, "usedBy": used_by}
 
         if method == "market.catalog":
             rstate = self.load_realm_state(realm)
@@ -5203,11 +5123,7 @@ class RyleDaemonState:
             key_name = re.sub(r"[^A-Z0-9_]", "_", f"OAUTH_{entry['provider'].upper()}_TOKEN")[:60]
             kc = keychain_set_secret(realm, entry["workspaceId"], key_name, str(tok_resp["access_token"]))
             if kc.get("stored"):
-                def _add_oauth_key(st: dict[str, Any]) -> None:
-                    keys = st.setdefault("secretKeys", [])
-                    if key_name not in keys:
-                        keys.append(key_name)
-                self.update_realm_state(realm, _add_oauth_key)
+                self._secret_changed(realm, entry["workspaceId"], key_name, stored=True)
             return {"ok": bool(kc.get("stored")), "status": kc.get("status", "failed"), "stored": bool(kc.get("stored")), "key": key_name}
 
         if method == "mesh.status":
@@ -5219,6 +5135,11 @@ class RyleDaemonState:
             enabled = bool(params.get("enabled", False))
             raw_url = str(params.get("peerUrl") or "").strip()
             validated = validate_mesh_peer_url(raw_url) if raw_url else ""
+            token_url = self._mesh_token_url(realm)
+            old_peer = self.load_realm_state(realm).get("remotePeer") or {}
+            if token_url and token_url != validated:
+                self._mesh_token_cache.pop(realm, None)
+                keychain_delete_secret(realm, "_mesh", "MESH_PEER_TOKEN")
             # CAX-032: remote execution remains disabled until authenticated peer identity handshake succeeds
             peer_cfg = {
                 "peerUrl": validated,
@@ -5226,6 +5147,9 @@ class RyleDaemonState:
                 "executionEnabled": False,
                 "identityVerified": False,
                 "authMode": "bearer-and-daemon-id-required",
+                # The saved token belongs to one peer. Dropping this link blocks reuse even if Keychain could not delete it
+                "tokenPeerUrl": token_url if token_url == validated else None,
+                "tokenSealed": old_peer.get("tokenSealed", True),
                 "note": "Peer URL validated (CGNAT/loopback); remote execution stays disabled until mutual bearer + daemonId verification is implemented (CAX-032).",
             }
             self.update_realm_state(realm, lambda st: st.__setitem__("remotePeer", peer_cfg))
@@ -5243,13 +5167,9 @@ class RyleDaemonState:
             validated = validate_mesh_peer_url(raw_url)
             peer_token = str(params.get("peerToken") or "").strip()
             expected_did = str(params.get("expectedDaemonId") or "").strip()
-            if peer_token:
-                # Seal in macOS Keychain when available; keep ephemeral memory fallback for test sandboxes
-                kc_res = keychain_set_secret(realm, "_mesh", "MESH_PEER_TOKEN", peer_token)
-                if not kc_res.get("stored"):
-                    self._mesh_token_cache[realm] = peer_token
-            else:
-                peer_token = keychain_get_secret(realm, "_mesh", "MESH_PEER_TOKEN") or self._mesh_token_cache.get(realm, "")
+            new_token = peer_token
+            if not peer_token:
+                peer_token = self._mesh_token(realm, validated)
             if not peer_token:
                 raise ValueError("Peer bearer token is required to verify and enable remote mesh dispatch (CAX-032).")
 
@@ -5279,6 +5199,13 @@ class RyleDaemonState:
                 r_data = json.loads(r_resp.read(65_536).decode("utf-8", errors="replace"))
             if not isinstance(r_data, dict) or "result" not in r_data:
                 raise ValueError("Remote peer rejected authenticated bootstrap handshake.")
+            sealed = existing.get("tokenSealed", True)
+            if new_token:
+                # Seal only a token that works; keep ephemeral memory fallback for test sandboxes
+                self._mesh_token_cache.pop(realm, None)
+                sealed = bool(keychain_set_secret(realm, "_mesh", "MESH_PEER_TOKEN", new_token).get("stored"))
+                if not sealed:
+                    self._mesh_token_cache[realm] = new_token
 
             peer_cfg = {
                 "peerUrl": validated,
@@ -5286,6 +5213,8 @@ class RyleDaemonState:
                 "executionEnabled": True,
                 "identityVerified": True,
                 "verifiedDaemonId": peer_did,
+                "tokenPeerUrl": validated,
+                "tokenSealed": sealed,
                 "authMode": "bearer-and-daemon-id-verified",
                 "verifiedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 "note": f"Authenticated CGNAT/loopback peer verified (daemonId {peer_did[:12]}).",
@@ -5309,7 +5238,7 @@ class RyleDaemonState:
                 raise ValueError("Remote mesh peer is not verified. Run mesh.verifyPeer before dispatching (CAX-032).")
             validated = validate_mesh_peer_url(str(peer_cfg.get("peerUrl") or ""))
             verified_did = str(peer_cfg.get("verifiedDaemonId") or "").strip()
-            peer_token = keychain_get_secret(realm, "_mesh", "MESH_PEER_TOKEN") or self._mesh_token_cache.get(realm, "")
+            peer_token = self._mesh_token(realm, validated)
             if not peer_token or not verified_did:
                 raise ValueError("Missing sealed peer token or verified daemonId (CAX-032).")
 
@@ -6164,6 +6093,285 @@ class RyleDaemonState:
         except ValueError:
             return None
 
+    # --- Connections: grants, secrets and model downloads ---
+
+    def _read_mcp_doc(self, realm: str) -> dict[str, Any]:
+        path = resolve_realm_dir(realm, base_dir=self.base_dir) / "mcp.json"
+        if not path.is_file():
+            return {"workspaces": {}}
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            doc = None
+        if not isinstance(doc, dict) or not isinstance(doc.get("workspaces", {}), dict):
+            raise ValueError("The saved MCP settings (mcp.json) cannot be read. Nothing was changed.")
+        return doc
+
+    def _write_mcp_doc(self, realm: str, doc: dict[str, Any]) -> None:
+        path = resolve_realm_dir(realm, base_dir=self.base_dir) / "mcp.json"
+        tmp = path.with_suffix(".tmp")
+        tmp.unlink(missing_ok=True)
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(doc, indent=2) + "\n")
+        tmp.replace(path)
+
+    def _void_proposals(self, realm: str, where: str, args: tuple[Any, ...]) -> int:
+        with closing(self._chat_db(realm)) as conn, conn:
+            return conn.execute(f"UPDATE action_proposals SET used = 1 WHERE used = 0 AND {where}", args).rowcount
+
+    def _void_server_proposals(self, realm: str, ws_id: str, name: str) -> int:
+        try:
+            return self._void_proposals(realm, "workspace_id = ? AND server_name = ?", (ws_id, name))
+        except sqlite3.Error:
+            return 0  # the changed grant reference already blocks them
+
+    @staticmethod
+    def _check_revision(prev: dict[str, Any] | None, expected: Any) -> None:
+        if expected is None:
+            return
+        if type(expected) is not int:
+            raise ValueError("expectedRev must be a whole number.")
+        if prev is None or (prev.get("revision") or 1) != expected:
+            raise ValueError("REVISION_CONFLICT: this MCP server was changed or removed elsewhere. Reload and try again.")
+
+    def _save_grant(self, realm: str, ws_id: str, params: dict[str, Any]) -> dict[str, Any]:
+        """The only writer of MCP grants. Omitted fields keep their value; a changed destination or token is a new server."""
+        name = params["name"].strip() if isinstance(params.get("name"), str) else ""
+        if not 1 <= len(name) <= 64 or not name.isprintable():
+            raise ValueError("MCP server name must be 1 to 64 printable characters.")
+        with self._realm_lock(realm, shared=False):
+            doc = self._read_mcp_doc(realm)
+            rows = doc.setdefault("workspaces", {}).setdefault(ws_id, [])
+            prev = next((g for g in rows if isinstance(g, dict) and g.get("name") == name), None)
+            self._check_revision(prev, params.get("expectedRev"))
+            old = prev or {}
+            transport = str(params.get("transport") or old.get("transport") or "").strip().lower()
+            endpoint = str(params.get("endpoint") or old.get("endpoint") or "").strip()
+            token = params["tokenSecretKey"] if "tokenSecretKey" in params else old.get("tokenSecretKey")
+            token = str(token or "").strip().upper()
+            if transport == "stdio" and params.get("transport") and not params.get("tokenSecretKey"):
+                token = ""
+            identity = {"transport": transport, "endpoint": endpoint, "tokenSecretKey": token}
+            changed = prev is None or any(str(old.get(k) or "") != v for k, v in identity.items())
+            if changed:  # turning a server off must work offline, so an unchanged address is not looked up again
+                self._check_destination(name, transport, endpoint, token)
+                old = {}
+            capability = params.get("capability") or old.get("capability") or "disabled"
+            if capability not in SAFETY_POSTURES:
+                raise ValueError(f"Invalid capability: {capability}")
+            tools = params["allowedTools"] if params.get("allowedTools") is not None else old.get("allowedTools") or []
+            if not isinstance(tools, list) or len(tools) > 64 or not all(isinstance(t, str) and t.strip() and len(t) <= 100 and t.isprintable() for t in tools):
+                raise ValueError("allowedTools must be at most 64 tool names of 1 to 100 characters.")
+            consent = params["approveDiscovery"] if params.get("approveDiscovery") is not None else old.get("discoveryApproved", False)
+            if type(consent) is not bool:
+                raise ValueError("approveDiscovery must be true or false.")
+            grant = {
+                "name": name,
+                **identity,
+                "workspaceId": ws_id,
+                "capability": capability,
+                "discoveryApproved": consent,
+                "allowedTools": list(dict.fromkeys(tools)),
+                "trust": "untrusted_content",
+                "grantId": (prev or {}).get("grantId") or secrets.token_hex(8),
+                "revision": ((prev or {}).get("revision") or 1) + 1 if prev else 1,
+            }
+            if prev is None:
+                rows.append(grant)
+            else:
+                rows[rows.index(prev)] = grant
+            self._write_mcp_doc(realm, doc)
+        return {"grant": grant, "serverChanged": prev is not None and changed, "voidedProposals": self._void_server_proposals(realm, ws_id, name)}
+
+    def _check_destination(self, name: str, transport: str, endpoint: str, token: str) -> None:
+        if not endpoint or len(endpoint) > 2000:
+            raise ValueError("MCP endpoint or command is required (at most 2000 characters).")
+        if transport == "stdio":
+            _mcp_argv(endpoint)
+            if token:
+                raise ValueError(STDIO_TOKEN_ERROR)
+        elif transport == "http":
+            mcp_http.validate_remote_mcp_url(endpoint, allow_loopback=self._allow_loopback_mcp_http)
+            if token and not KEY_NAME_RE.match(token):
+                raise ValueError("tokenSecretKey must be UPPER_SNAKE ASCII.")
+        else:
+            raise ValueError(f"Unsupported MCP transport: {transport!r}. Use stdio or http.")
+        if hygiene.scan_text(f"{name}\n{endpoint}", doc_mode=True).get("quarantined"):
+            raise ValueError("MCP server name or endpoint was blocked by hygiene.py.")
+
+    def _delete_grant(self, realm: str, ws_id: str, name: str, expected_rev: Any) -> dict[str, Any]:
+        if not name:
+            raise ValueError("MCP server name is required.")
+        with self._realm_lock(realm, shared=False):
+            doc = self._read_mcp_doc(realm)
+            rows = (doc.get("workspaces") or {}).get(ws_id) or []
+            prev = next((g for g in rows if isinstance(g, dict) and str(g.get("name") or "").strip() == name), None)
+            if prev is not None:
+                self._check_revision(prev, expected_rev)
+                doc["workspaces"][ws_id] = [g for g in rows if g is not prev]
+                self._write_mcp_doc(realm, doc)
+        voided = self._void_server_proposals(realm, ws_id, name)
+        used_by = self._describe_grants(realm, ws_id, [prev])[0][0]["usedBy"] if prev else []
+        return {"removed": prev is not None, "voidedProposals": voided, "usedBy": used_by}
+
+    def _describe_grants(self, realm: str, ws_id: str, grants: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Public view of grants with the harnesses that use them, plus harness bindings that do nothing in this workspace."""
+        ui = self.load_realm_state(realm).get("uiState") or {}
+        saved = [h for h in sanitize_harnesses(ui.get("activeHarnesses"), self.cards, strict=False) if _in_scope(h, ws_id)]
+        out = []
+        for g in grants:
+            name, posture = str(g.get("name") or ""), safety_posture(g)
+            allowed = [str(t) for t in g.get("allowedTools") or []]
+            token = str(g.get("tokenSecretKey") or "")
+            token_status = "not_needed"
+            if g.get("transport") == "http":
+                token_status = {"stored": "stored", "missing": "missing"}.get(keychain_status(realm, ws_id, token), "unknown") if token else "missing"
+            uses = [
+                {
+                    "harnessId": h["id"],
+                    "name": h.get("name"),
+                    "enabled": h.get("enabled", True),
+                    "inherits": "boundTools" not in h,
+                    "toolNames": [t for t in allowed if tool_is_bound(h, name, t)],
+                }
+                for h in saved
+            ]
+            out.append(
+                {
+                    **{k: v for k, v in g.items() if k != "grantId"},
+                    "revision": g.get("revision") or 1,
+                    "safetyPosture": posture,
+                    "tools": [{"toolName": t, "safetyPosture": posture} for t in allowed],
+                    "tokenStatus": token_status,
+                    "usedBy": [u for u in uses if u["toolNames"]],
+                }
+            )
+        live = {(str(g.get("name")), str(t)) for g in grants for t in g.get("allowedTools") or []}
+        stale = [{"harnessId": h["id"], **b} for h in saved for b in h.get("boundTools") or [] if (b["serverName"], b["toolName"]) not in live]
+        return out, stale
+
+    def _secret_users(self, realm: str, ws_id: str, key: str) -> list[dict[str, str]]:
+        users = [{"kind": "mcp", "name": str(g.get("name"))} for g in self._workspace_mcp_grants(realm, ws_id) if g.get("tokenSecretKey") == key]
+        return users + ([{"kind": "langfuse", "name": "Langfuse"}] if key in LANGFUSE_KEYS else [])
+
+    def _secret_changed(self, realm: str, ws_id: str, key: str, *, stored: bool) -> None:
+        """Record a confirmed Keychain change and cancel approvals that were given for the old credential."""
+
+        def _apply(st: dict[str, Any]) -> None:
+            meta = st.setdefault("secretMeta", {}).setdefault(ws_id, {})
+            meta.pop(key, None)
+            if stored:
+                meta[key] = {"updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+
+        self.update_realm_state(realm, _apply)
+        for user in self._secret_users(realm, ws_id, key):
+            if user["kind"] == "mcp":
+                self._void_server_proposals(realm, ws_id, user["name"])
+
+    def _list_secrets(self, realm: str, ws_id: str) -> dict[str, Any]:
+        """Names of secrets that Keychain really holds for this workspace. Values are never read."""
+        st = self.load_realm_state(realm)
+        meta = (st.get("secretMeta") or {}).get(ws_id) or {}
+        needed = {str(g["tokenSecretKey"]) for g in self._workspace_mcp_grants(realm, ws_id) if g.get("tokenSecretKey")}
+        # The old realm-wide list has no workspace and was seeded with invented names, so it only suggests what to look for
+        guesses = {k for k in [*(st.get("secretKeys") or []), *LANGFUSE_KEYS] if isinstance(k, str) and KEY_NAME_RE.match(k)} - set(meta) - needed
+        keys = sorted({*meta, *needed, *guesses})
+        with ThreadPoolExecutor(8) as pool:
+            found = dict(zip(keys, pool.map(lambda k: keychain_status(realm, ws_id, k), keys)))
+        return {
+            "ok": True,
+            "realm": realm,
+            "workspaceId": ws_id,
+            "backend": "macOS Keychain" if sys.platform == "darwin" else "unavailable",
+            "secrets": [
+                {"key": k, "status": found[k], "updatedAt": (meta.get(k) or {}).get("updatedAt"), "usedBy": self._secret_users(realm, ws_id, k)}
+                for k in keys
+                if k not in guesses or found[k] == "stored"
+            ],
+            "unverifiedCount": sum(found[k] in {"locked", "unavailable"} for k in guesses),
+        }
+
+    def _pull_model(self, tag: str) -> dict[str, Any]:
+        """Start a download, or report the one already running. A finished result is reported once, then forgotten."""
+
+        def _view(status: str, ok: bool, models: list[str], job: dict[str, Any] | None = None) -> dict[str, Any]:
+            layers = list((job or {}).get("layers", {}).values())
+            return {
+                "ok": ok,
+                "model": tag,
+                "status": status,
+                "models": models,
+                "completedBytes": sum(done for done, _ in layers) if layers else None,
+                "totalBytes": sum(total for _, total in layers) if layers else None,
+            }
+
+        if not self.live_dispatch:
+            return _view("simulated", True, [tag])
+        with self._pulls_lock:
+            job = self._pulls.get(tag)
+            if job and job["status"] != "pulling":
+                del self._pulls[tag]
+            snapshot = {**job, "layers": dict(job["layers"])} if job else None
+        ollama_ok, models = detect_ollama()
+        if snapshot:
+            return _view(snapshot["status"], snapshot["status"] in {"pulling", "success"}, models, snapshot)
+        if not ollama_ok:
+            return _view("Ollama is not running on this Mac.", False, [])
+        if self._pulled_name(tag) in models:
+            return _view("already_installed", True, models)
+        with self._pulls_lock:
+            if tag not in self._pulls:
+                self._pulls[tag] = {"status": "pulling", "layers": {}}
+                threading.Thread(target=self._run_pull, args=(tag, self._pulls[tag]), name="ryle-ollama-pull", daemon=True).start()
+        return _view("pulling", True, models)
+
+    @staticmethod
+    def _pulled_name(tag: str) -> str:
+        return tag if ":" in tag else f"{tag}:latest"
+
+    def _run_pull(self, tag: str, job: dict[str, Any]) -> None:
+        req = urllib.request.Request(
+            f"{OLLAMA_BASE_URL}/api/pull",
+            data=json.dumps({"name": tag, "stream": True}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        status = "Pull failed: Ollama stopped before the download finished."
+        try:
+            with _LOOPBACK_OPENER.open(req, timeout=300) as resp:  # per read: verifying a large file can be silent for minutes
+                for line in resp:
+                    ev = json.loads(line)
+                    if ev.get("error"):
+                        status = f"Pull failed: {str(ev['error'])[:200]}"
+                        break
+                    if ev.get("digest") and ev.get("total"):
+                        with self._pulls_lock:
+                            job["layers"][ev["digest"]] = (int(ev.get("completed") or 0), int(ev["total"]))
+                    if ev.get("status") == "success":
+                        installed = self._pulled_name(tag) in detect_ollama()[1]
+                        status = "success" if installed else "Pull failed: Ollama reported success, but the model is not installed on this Mac."
+                        break
+        except Exception as exc:  # noqa: BLE001 - the job must always leave the pulling state
+            status = f"Pull failed: {exc}"
+        with self._pulls_lock:
+            job["status"] = status
+
+    def _mesh_token_url(self, realm: str) -> str | None:
+        """Peer address the saved mesh token was verified for. The token is never sent anywhere else."""
+        peer = self.load_realm_state(realm).get("remotePeer")
+        if not isinstance(peer, dict):
+            return None
+        return peer.get("tokenPeerUrl") or (peer.get("peerUrl") if peer.get("identityVerified") else None)
+
+    def _mesh_token(self, realm: str, url: str) -> str:
+        """The saved token for exactly this peer. If Keychain refused it, Keychain may still hold an older peer's token."""
+        if self._mesh_token_url(realm) != url:
+            return ""
+        if token := self._mesh_token_cache.get(realm):
+            return token
+        sealed = self.load_realm_state(realm)["remotePeer"].get("tokenSealed", True)
+        return (keychain_get_secret(realm, "_mesh", "MESH_PEER_TOKEN") or "") if sealed else ""
+
     def _workspace_mcp_grants(self, realm: str, ws_id: str) -> list[dict[str, Any]]:
         mcp_path = resolve_realm_dir(realm, base_dir=self.base_dir) / "mcp.json"
         if not mcp_path.is_file():
@@ -6198,7 +6406,7 @@ class RyleDaemonState:
             )
             if safety_posture(g) != "disabled"
             and (
-                str(g.get("transport") or "stdio").lower() == "stdio"
+                (str(g.get("transport") or "stdio").lower() == "stdio" and not g.get("tokenSecretKey"))
                 or (str(g.get("transport") or "").lower() == "http" and bool(g.get("tokenSecretKey")))
             )
             and isinstance(g.get("allowedTools"), list)
@@ -6362,8 +6570,8 @@ class RyleDaemonState:
                         with closing(self._chat_db(realm)) as conn, conn:
                             conn.execute("DELETE FROM action_proposals WHERE expires_ms < ?", (int((time.time() - 7 * ACTION_TTL_S) * 1000),))
                             conn.execute(
-                                "INSERT INTO action_proposals (action_id, workspace_id, harness_id, server_name, tool_name, args_sha256, expires_ms) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                                (act_id, ws_id, (harness or {}).get("id", ""), server_name, tool_name, _args_sha256(tool_args), int((time.time() + ACTION_TTL_S) * 1000)),
+                                "INSERT INTO action_proposals (action_id, workspace_id, harness_id, server_name, tool_name, args_sha256, expires_ms, grant_ref) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                                (act_id, ws_id, (harness or {}).get("id", ""), server_name, tool_name, _args_sha256(tool_args), int((time.time() + ACTION_TTL_S) * 1000), _grant_ref(grant)),
                             )
                     except sqlite3.Error:
                         block_reason = "This proposal could not be saved, so it cannot be run. Ask again."
@@ -6749,7 +6957,7 @@ class RyleDaemonState:
             ).fetchone()
         return str(row["action_id"]) if row else None
 
-    def _claim_action(self, realm: str, ws_id: str, action_id: str, server: str, tool: str, args: dict[str, Any]) -> str | None:
+    def _claim_action(self, realm: str, ws_id: str, action_id: str, server: str, tool: str, args: dict[str, Any], grant_ref: str) -> str | None:
         """Authorize a chat-proposed MCP call exactly once. Returns a denial reason, or None after claiming it."""
         with closing(self._chat_db(realm)) as conn:
             row = conn.execute("SELECT * FROM action_proposals WHERE action_id = ? AND workspace_id = ?", (action_id, ws_id)).fetchone()
@@ -6757,6 +6965,10 @@ class RyleDaemonState:
             return "action_unknown"
         if (row["server_name"], row["tool_name"], row["args_sha256"]) != (server, tool, _args_sha256(args)):
             return "action_mismatch"
+        if row["used"]:
+            return "action_already_used"
+        if row["grant_ref"] != grant_ref:
+            return "grant_changed"
         if row["expires_ms"] < time.time() * 1000:
             return "action_expired"
         if row["harness_id"]:
@@ -6777,11 +6989,14 @@ class RyleDaemonState:
 
         def _probe() -> None:
             clis: dict[str, dict[str, Any]] = {}
+            started = int(time.time() * 1000)
             try:
                 clis = self._cli_prober()
             finally:
                 with self._readiness_lock:
-                    self._readiness = {"checkedAt": int(time.time() * 1000), "clis": clis, "refreshing": False}
+                    self._readiness["refreshing"] = False
+                    if (self._readiness["checkedAt"] or 0) < started:  # keep a newer result from cli.probe
+                        self._readiness.update(checkedAt=int(time.time() * 1000), clis=clis)
 
         threading.Thread(target=_probe, name="ryle-readiness", daemon=True).start()
 

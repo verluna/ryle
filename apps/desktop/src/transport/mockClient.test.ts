@@ -1502,3 +1502,105 @@ test('LiveRyleClient Studio v2 surfaces saveUiState errors and parses repoGroups
     globalThis.fetch = origFetch;
   }
 });
+
+test('LiveRyleClient Connections R2 exposes secrets.list, secrets.delete, mcp.deleteGrant, and never merges mock secrets when live', async () => {
+  const offline = new LiveRyleClient('http://127.0.0.1:1');
+  const offProbe = await offline.probeMcp('http', 'gh', 'https://api.github.com/mcp');
+  assert.equal(offProbe.ok, false);
+  assert.equal(offProbe.reachable, false);
+
+  const offSecrets = await offline.listSecrets('ws-acme');
+  assert.equal(offSecrets.ok, false);
+  assert.deepEqual(offSecrets.secrets, []);
+
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith('/health')) {
+      return new Response(
+        JSON.stringify({ ok: true, app: 'ryle-daemon', daemonId: 'd-conn2', authRequired: true }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    const body = JSON.parse(String(init?.body || '{}')) as { method?: string; params?: Record<string, unknown> };
+    if (body.method === 'session.bootstrap') {
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          result: {
+            ollamaDetected: true,
+            ollamaModels: ['qwen2.5-coder:14b'],
+            traceChainVerified: true,
+            traceEntries: 2,
+            capabilities: {},
+            installedPacks: [],
+            routines: {},
+            secretKeys: [],
+            uiState: {},
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (body.method === 'secrets.list') {
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 2,
+          result: {
+            ok: true,
+            backend: 'macOS Keychain',
+            secrets: [{ key: 'NOTION_TOKEN', status: 'stored', updatedAt: '2026-12-29T00:00:00Z', usedBy: [{ kind: 'mcp', name: 'notion' }] }],
+            unverifiedCount: 0,
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (body.method === 'secrets.delete') {
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 3,
+          result: { ok: true, key: 'NOTION_TOKEN', removed: true, status: 'removed', usedBy: [] },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (body.method === 'mcp.deleteGrant') {
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 4,
+          result: { ok: true, name: 'notion', removed: true, voidedProposals: 2, usedBy: [] },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(JSON.stringify({ jsonrpc: '2.0', id: 9, result: { ok: true } }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    const live = new LiveRyleClient('http://127.0.0.1:17420');
+    const boot = await live.bootstrap('personal');
+    assert.deepEqual(boot.envSecrets, []);
+
+    const secList = await live.listSecrets('ws-acme');
+    assert.equal(secList.ok, true);
+    assert.equal(secList.secrets[0].key, 'NOTION_TOKEN');
+
+    const delSec = await live.deleteSecret('ws-acme', 'NOTION_TOKEN');
+    assert.equal(delSec.ok, true);
+    assert.equal(delSec.removed, true);
+
+    const delGrant = await live.deleteMcpGrant('ws-acme', 'notion', 3);
+    assert.equal(delGrant.ok, true);
+    assert.equal(delGrant.voidedProposals, 2);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
