@@ -110,6 +110,7 @@ fn daemon_command(src_dir: PathBuf, port: u16, daemon_id: &str) -> Command {
         .arg(port.to_string())
         .arg("--token-stdin")
         .env("PYTHONPATH", src_dir)
+        .env("PYTHONDONTWRITEBYTECODE", "1")
         .env("PATH", path_parts.join(":"))
         .env("RYLE_DAEMON_ID", daemon_id)
         .stdout(Stdio::null())

@@ -79,6 +79,11 @@
       "params": {"realm": "personal | work"},
       "result": {"clis": "Record<name, { installed: boolean, path, version, authStatus: signed_in | signed_out | unknown | not_required, authDetail, running?: boolean, models?: string[] }>", "checkedAt": "number (ms)"}
     },
+    "cli.test": {
+      "description": "Run a controlled one-word live ping (RYLE_PING_OK) against one model runtime (ollama, claude, agy, codex) with zero silent fallback, returning real latency, reply preview, exact match, and policy blockers.",
+      "params": {"realm": "personal | work", "runtime": "ollama | claude | agy | codex", "modelId": "string?"},
+      "result": {"ok": "boolean", "status": "verified | failed | blocked_local_only | blocked_live_cli_off | not_installed | offline", "runtime": "string", "modelId": "string", "latencyMs": "number", "replyPreview": "string", "exactMatch": "boolean", "inputTokens": "number", "outputTokens": "number", "error": "string | null", "checkedAt": "number (ms)"}
+    },
     "secrets.set": {
       "description": "Store or rotate a workspace secret in OS Keychain. Fails closed if Keychain is unavailable. The value must be printable ASCII on one line, without spaces at either end, up to about 3800 characters. Rotation voids open tool approvals for servers that use the key.",
       "params": {"realm": "personal | work", "workspaceId": "string (required)", "key": "string", "value": "string"},

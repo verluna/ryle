@@ -60,6 +60,20 @@ export interface CliProbeInfo {
   models?: string[];
 }
 
+export interface CliTestResult {
+  ok: boolean;
+  status: 'verified' | 'failed' | 'blocked_local_only' | 'blocked_live_cli_off' | 'not_installed' | 'offline';
+  runtime: 'ollama' | 'claude' | 'agy' | 'codex';
+  modelId: string;
+  latencyMs: number;
+  replyPreview: string;
+  exactMatch: boolean;
+  inputTokens: number;
+  outputTokens: number;
+  error: string | null;
+  checkedAt: number;
+}
+
 export interface McpGrantToolInfo {
   toolName: string;
   safetyPosture: SafetyPosture;
@@ -1280,6 +1294,54 @@ export class LiveRyleClient implements RyleTransport {
   async probeClis(): Promise<Record<string, CliProbeInfo> | null> {
     const res = await this.probeClisWithMeta();
     return res.clis;
+  }
+
+  async testCliRuntime(
+    runtime: 'ollama' | 'claude' | 'agy' | 'codex',
+    modelId?: string
+  ): Promise<CliTestResult> {
+    const fallbackModel =
+      runtime === 'ollama'
+        ? 'local-ollama'
+        : runtime === 'claude'
+          ? 'claude-opus-5-6'
+          : runtime === 'agy'
+            ? 'gemini-4-neon'
+            : 'gpt-6.3-astra';
+    if (!this._live) {
+      return {
+        ok: false,
+        status: 'offline',
+        runtime,
+        modelId: modelId || fallbackModel,
+        latencyMs: 0,
+        replyPreview: '',
+        exactMatch: false,
+        inputTokens: 0,
+        outputTokens: 0,
+        error: 'Daemon offline.',
+        checkedAt: Date.now(),
+      };
+    }
+    try {
+      const payload: Record<string, unknown> = { runtime };
+      if (modelId) payload.modelId = modelId;
+      return await this.rpc<CliTestResult>('cli.test', payload);
+    } catch (err) {
+      return {
+        ok: false,
+        status: 'failed',
+        runtime,
+        modelId: modelId || fallbackModel,
+        latencyMs: 0,
+        replyPreview: '',
+        exactMatch: false,
+        inputTokens: 0,
+        outputTokens: 0,
+        error: err instanceof Error ? err.message : 'Live ping failed.',
+        checkedAt: Date.now(),
+      };
+    }
   }
 
   async saveUiState(

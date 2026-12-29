@@ -3,6 +3,7 @@ import { BrandLogo, inferBrand, type BrandId } from '../components/icons/BrandLo
 import {
   liveRyleClient,
   type CliProbeInfo,
+  type CliTestResult,
   type McpCallResult,
   type McpGrantInfo,
   type SecretEntryInfo,
@@ -45,8 +46,8 @@ const RUNTIMES: RuntimeMeta[] = [
     name: 'Antigravity',
     brand: 'antigravity',
     badge: 'CLI Sub',
-    loginCmd: 'agy models',
-    loginNote: 'Sign-in cannot be verified automatically; run agy models in Terminal to confirm.',
+    loginCmd: 'agy usage',
+    loginNote: 'Uses your signed-in Antigravity / Gemini CLI subscription (checked via agy usage).',
     providerIds: ['gemini-4-neon', 'gemini-4-carbon'],
   },
   {
@@ -147,6 +148,8 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
     totalBytes: number | null;
   } | null>(null);
   const [copiedCmd, setCopiedCmd] = useState(false);
+  const [testResults, setTestResults] = useState<Partial<Record<RuntimeMeta['id'], CliTestResult>>>({});
+  const [testingRuntime, setTestingRuntime] = useState<RuntimeMeta['id'] | 'all' | null>(null);
 
   // 2. MCP Servers state
   const [grants, setGrants] = useState<McpGrantInfo[]>([]);
@@ -392,6 +395,43 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
     }
     setSettings(res.settings);
     setNotice({ text: label });
+  };
+
+  const runLivePing = async (rtId: RuntimeMeta['id']) => {
+    const activeGen = genRef.current;
+    setTestingRuntime(rtId);
+    const res = await liveRyleClient.testCliRuntime(rtId);
+    if (activeGen !== genRef.current) return;
+    setTestingRuntime(null);
+    setTestResults((prev) => ({ ...prev, [rtId]: res }));
+    if (res.ok) {
+      setNotice({ text: `${rtId} live ping verified (${res.modelId} in ${(res.latencyMs / 1000).toFixed(1)}s).` });
+      void runCliProbe(activeGen);
+    } else if (res.error) {
+      setNotice({ text: `${rtId}: ${res.error}`, isError: true });
+    }
+  };
+
+  const runTestAllLive = async () => {
+    const activeGen = genRef.current;
+    setTestingRuntime('all');
+    const entries = await Promise.all(
+      RUNTIMES.map(async (rt) => [rt.id, await liveRyleClient.testCliRuntime(rt.id)] as const)
+    );
+    if (activeGen !== genRef.current) return;
+    setTestingRuntime(null);
+    const next: Partial<Record<RuntimeMeta['id'], CliTestResult>> = {};
+    let passed = 0;
+    for (const [id, res] of entries) {
+      next[id] = res;
+      if (res.ok) passed += 1;
+    }
+    setTestResults((prev) => ({ ...prev, ...next }));
+    setNotice({
+      text: `Live ping proof finished: ${passed}/${RUNTIMES.length} runtimes responded live.`,
+      isError: passed === 0,
+    });
+    if (passed > 0) void runCliProbe(activeGen);
   };
 
   const handleStartPull = async (tag: string) => {
@@ -725,8 +765,14 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                     <p>Local Ollama and signed-in CLI subscriptions installed on this Mac.</p>
                   </div>
                   <div className="sv2-chip-row">
-                    <span className="sv2-tag">Mac</span>
-                    <span className="sv2-tag">Realm policy</span>
+                    <button
+                      type="button"
+                      className="sv2-secondary-btn sm"
+                      disabled={testingRuntime !== null}
+                      onClick={() => void runTestAllLive()}
+                    >
+                      {testingRuntime === 'all' ? 'Pinging all...' : 'Test All Live'}
+                    </button>
                   </div>
                 </div>
 
@@ -779,6 +825,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                   {RUNTIMES.map((rt) => {
                     const st = runtimeStatus(rt);
                     const isSel = selectedRuntimeId === rt.id;
+                    const liveRes = testResults[rt.id];
                     return (
                       <div
                         key={rt.id}
@@ -803,7 +850,13 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                               </div>
                             </div>
                           </div>
-                          <span className="sv2-hint">Inspect</span>
+                          {liveRes ? (
+                            <span className={`sv2-tag ${liveRes.ok ? 'tone-pass' : 'tone-warn'}`}>
+                              {liveRes.ok ? `Live · ${(liveRes.latencyMs / 1000).toFixed(1)}s` : liveRes.status === 'blocked_local_only' ? 'Local Only' : 'Failed'}
+                            </span>
+                          ) : (
+                            <span className="sv2-hint">Inspect</span>
+                          )}
                         </div>
                       </div>
                     );
@@ -1144,7 +1197,95 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                         >
                           {copiedCmd ? 'Copied' : 'Copy command'}
                         </button>
+                        <button
+                          type="button"
+                          className="sv2-primary-btn sm"
+                          disabled={testingRuntime !== null}
+                          onClick={() => void runLivePing(selectedRuntime.id)}
+                        >
+                          {testingRuntime === selectedRuntime.id || testingRuntime === 'all'
+                            ? 'Testing...'
+                            : 'Test Live Ping'}
+                        </button>
                       </div>
+                      {testResults[selectedRuntime.id] && (() => {
+                        const tr = testResults[selectedRuntime.id]!;
+                        return (
+                          <div
+                            className="sv2-card-sub"
+                            style={{
+                              marginTop: 8,
+                              padding: '8px 10px',
+                              borderRadius: 8,
+                              border: '1px solid var(--border-hairline)',
+                              background: 'var(--bg-recessed)',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: 6,
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                              <span className="sv2-ready">
+                                <i className={`sv2-dot ${tr.ok ? 'pass' : 'warn'}`} />
+                                {tr.ok
+                                  ? `Live verified (${tr.modelId})`
+                                  : tr.status === 'blocked_local_only'
+                                    ? 'Blocked by Local Models Only ($0 cap)'
+                                    : tr.status === 'blocked_live_cli_off'
+                                      ? 'Blocked by Live Cloud CLIs: Off'
+                                      : `Ping failed (${tr.status})`}
+                              </span>
+                              <span className="sv2-hint" style={{ fontFamily: 'var(--font-mono)' }}>
+                                {tr.latencyMs > 0 ? `${(tr.latencyMs / 1000).toFixed(1)}s` : ''}
+                              </span>
+                            </div>
+                            {tr.ok ? (
+                              <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--ink-primary)' }}>
+                                Reply: &quot;{tr.replyPreview || 'OK'}&quot;
+                                {tr.inputTokens > 0 || tr.outputTokens > 0
+                                  ? ` · ${tr.inputTokens} in / ${tr.outputTokens} out tok`
+                                  : ''}
+                              </div>
+                            ) : (
+                              <div style={{ fontSize: 11.5, color: 'var(--ink-body)' }}>
+                                {tr.error || 'No response received.'}
+                              </div>
+                            )}
+                            {tr.status === 'blocked_local_only' && (
+                              <div>
+                                <button
+                                  type="button"
+                                  className="sv2-secondary-btn sm"
+                                  onClick={() =>
+                                    void handleToggleRealmSetting(
+                                      { dailySpendCapUsd: -1 },
+                                      'Local Models Only turned Off. Click Test Live Ping again.'
+                                    )
+                                  }
+                                >
+                                  Turn Off Local Models Only
+                                </button>
+                              </div>
+                            )}
+                            {tr.status === 'blocked_live_cli_off' && (
+                              <div>
+                                <button
+                                  type="button"
+                                  className="sv2-secondary-btn sm"
+                                  onClick={() =>
+                                    void handleToggleRealmSetting(
+                                      { executeLiveCli: true },
+                                      'Live Cloud CLIs turned On. Click Test Live Ping again.'
+                                    )
+                                  }
+                                >
+                                  Enable Live Cloud CLIs
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
 
                     {selectedRuntime.id === 'ollama' && (
@@ -1216,6 +1357,18 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                           ))}
                         </div>
                       )}
+                    </div>
+
+                    <div className="sv2-field-group">
+                      <div className="sv2-field-head">
+                        <span className="sv2-label">API Keys &amp; Subscriptions</span>
+                        <button type="button" className="sv2-link-btn" onClick={() => setSection('secrets')}>
+                          Open Secrets
+                        </button>
+                      </div>
+                      <div className="sv2-card-sub">
+                        Chat and Evals dispatch through Ollama or signed-in CLI subscriptions above. Workspace API keys for HTTP MCP servers and Langfuse live in macOS Keychain under 3 Secrets.
+                      </div>
                     </div>
                   </div>
                 </div>
