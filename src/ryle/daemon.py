@@ -775,6 +775,50 @@ def detect_cli_binary(name: str) -> str | None:
     return None
 
 
+def _whisper_model() -> Path | None:
+    """whisper-cli ships without a model. Any ggml model the user puts in ~/.ryle/models is used."""
+    return next(iter(sorted((Path.home() / ".ryle" / "models").glob("ggml-*.bin"))), None)
+
+
+def _voice_engines() -> list[str]:
+    """Local speech engines that can really run, in order of preference."""
+    found = ["parakeet-mlx"] if shutil.which("parakeet-mlx") else []
+    return found + (["whisper-cli"] if shutil.which("whisper-cli") and _whisper_model() else [])
+
+
+def _run_voice_engine(engine: str, in_path: Path) -> tuple[int, str, str]:
+    """Transcribe one clip inside its temporary folder. Returns (exit code, transcript, error)."""
+    work = in_path.parent
+    try:
+        if engine == "parakeet-mlx":
+            out_dir = work / "out"
+            proc = subprocess.run(
+                [shutil.which(engine) or engine, str(in_path), "--output-format", "txt", "--output-dir", str(out_dir)],
+                capture_output=True, text=True, timeout=30, check=False, cwd=work,
+            )
+            if proc.returncode != 0:
+                return proc.returncode, "", (proc.stderr or proc.stdout or "").strip() or "parakeet-mlx failed."
+            # It prints progress to stdout and exits 0 even when transcription fails: only the file is the transcript
+            text = next((f.read_text(encoding="utf-8", errors="replace") for f in out_dir.glob("*.txt")), None)
+            if text is None:
+                return 1, "", "parakeet-mlx wrote no transcript." + ("" if shutil.which("ffmpeg") else " It needs ffmpeg (brew install ffmpeg).")
+            return 0, text, ""
+        wav_path = in_path
+        if in_path.suffix != ".wav" and shutil.which("ffmpeg"):
+            wav_path = work / "clip.wav"
+            subprocess.run([shutil.which("ffmpeg") or "ffmpeg", "-y", "-i", str(in_path), "-ar", "16000", "-ac", "1", str(wav_path)], capture_output=True, timeout=15, check=False)
+        proc = subprocess.run(
+            [shutil.which(engine) or engine, "-m", str(_whisper_model()), "-f", str(wav_path), "-nt"],
+            capture_output=True, text=True, timeout=30, check=False, cwd=work,
+        )
+        return proc.returncode, proc.stdout or "", proc.stderr or ""
+    except subprocess.TimeoutExpired:
+        hint = " Its first run downloads a speech model: run it once in Terminal on any audio file, then try again." if engine == "parakeet-mlx" else ""
+        return 1, "", f"{engine} took too long.{hint}"
+    except OSError as exc:
+        return 1, "", f"{engine} could not start: {exc}"
+
+
 def detect_installed_clis() -> dict[str, str | None]:
     return {name: detect_cli_binary(name) for name in ("claude", "agy", "codex", "ollama")}
 
@@ -2417,11 +2461,9 @@ class RyleDaemonState:
             if self._voice_runner is not None:
                 chosen_engine = pref if pref in {"parakeet-mlx", "whisper-cli", "whisper-cpp"} else "parakeet-mlx"
             else:
-                order = ["parakeet-mlx", "whisper-cli"] if pref != "whisper-cpp" else ["whisper-cli", "parakeet-mlx"]
-                for cand in order:
-                    if shutil.which(cand):
-                        chosen_engine = cand
-                        break
+                engines = _voice_engines()
+                wanted = "whisper-cli" if pref == "whisper-cpp" else pref
+                chosen_engine = wanted if wanted in engines else next(iter(engines), None)
 
             if not chosen_engine:
                 return {
@@ -2429,25 +2471,16 @@ class RyleDaemonState:
                     "status": "engine_unavailable",
                     "engine": None,
                     "transcript": "",
-                    "note": "No local ASR binary found (install parakeet-mlx or whisper-cli via Ryle Market, or use macOS Dictation Fn+Fn).",
+                    "note": "whisper-cli needs a speech model. Put one, such as ggml-base.en.bin, in ~/.ryle/models, or use macOS Dictation (Fn+Fn)."
+                    if shutil.which("whisper-cli")
+                    else "No local ASR binary found (install parakeet-mlx or whisper-cli via Ryle Market, or use macOS Dictation Fn+Fn).",
                 }
 
             t0 = time.monotonic()
             with tempfile.TemporaryDirectory(prefix="ryle-voice-") as vtmp:
                 in_path = Path(vtmp) / f"clip{ext}"
                 in_path.write_bytes(audio_bytes)
-                if self._voice_runner is not None:
-                    rc, out_s, err_s = self._voice_runner(chosen_engine, in_path)
-                elif chosen_engine == "parakeet-mlx":
-                    proc = subprocess.run([shutil.which("parakeet-mlx") or "parakeet-mlx", str(in_path)], capture_output=True, text=True, timeout=30, check=False)
-                    rc, out_s, err_s = proc.returncode, proc.stdout or "", proc.stderr or ""
-                else:
-                    wav_path = in_path
-                    if ext != ".wav" and shutil.which("ffmpeg"):
-                        wav_path = Path(vtmp) / "clip.wav"
-                        subprocess.run([shutil.which("ffmpeg") or "ffmpeg", "-y", "-i", str(in_path), "-ar", "16000", "-ac", "1", str(wav_path)], capture_output=True, timeout=15, check=False)
-                    proc = subprocess.run([shutil.which("whisper-cli") or "whisper-cli", "-f", str(wav_path), "-nt"], capture_output=True, text=True, timeout=30, check=False)
-                    rc, out_s, err_s = proc.returncode, proc.stdout or "", proc.stderr or ""
+                rc, out_s, err_s = (self._voice_runner or _run_voice_engine)(chosen_engine, in_path)
 
             latency_ms = int((time.monotonic() - t0) * 1000)
             transcript = " ".join((out_s or "").split())[:4000]
@@ -6385,7 +6418,7 @@ class RyleDaemonState:
 
     def _builtin_capabilities(self, realm: str, ws_id: str) -> list[dict[str, Any]]:
         """Ring-0 tools and whether they can run right now. boundTools does not apply to them."""
-        voice = self._voice_runner is not None or shutil.which("parakeet-mlx") or shutil.which("whisper-cli")
+        voice = self._voice_runner is not None or _voice_engines()
         browser = self._browser_runner is not None or shutil.which("agent-browser")
         indexed = (resolve_realm_dir(realm, base_dir=self.base_dir) / "rag" / f"{ws_id}.sqlite").is_file()
         rows = (
@@ -8233,7 +8266,8 @@ class RyleRoutineScheduler:
 def serve_daemon(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> int:
     if host not in {"127.0.0.1", "localhost", "::1"}:
         raise ValueError("Ryle daemon only binds to loopback addresses (127.0.0.1 / localhost).")
-    token = (os.environ.get("RYLE_DAEMON_TOKEN") or "").strip() or secrets.token_hex(24)
+    # Removed from our environment, so no tool or CLI started later inherits the key to every RPC
+    token = os.environ.pop("RYLE_DAEMON_TOKEN", "").strip() or secrets.token_hex(24)
     daemon_id = (os.environ.get("RYLE_DAEMON_ID") or "").strip() or secrets.token_hex(8)
     state = RyleDaemonState()
     scheduler = RyleRoutineScheduler(state)

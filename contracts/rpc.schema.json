@@ -52,7 +52,7 @@
       "params": { "realm": "personal | work", "workspaceId": "string", "action": "open | snapshot | click | fill | close", "url": "string?", "ref": "string?", "text": "string?", "session": "string?" }
     },
     "voice.transcribe": {
-      "description": "Transcribe a push-to-talk audio clip strictly locally via parakeet-mlx or whisper-cli in an auto-wiped temp directory (zero cloud upload).",
+      "description": "Transcribe a push-to-talk audio clip strictly locally via parakeet-mlx or whisper-cli in an auto-wiped temp directory (zero cloud upload). whisper-cli needs a ggml model in ~/.ryle/models.",
       "params": { "realm": "personal | work", "workspaceId": "string", "audioBase64": "string", "mimeType": "string?", "engine": "string?" }
     },
     "fs.read": {
