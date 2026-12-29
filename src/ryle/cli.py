@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -164,6 +167,12 @@ def main(argv: list[str] | None = None) -> int:
     dm.add_argument("--host", default=daemon.DEFAULT_HOST, help="Loopback bind address (default 127.0.0.1)")
     dm.add_argument("--port", type=int, default=daemon.DEFAULT_PORT, help="Loopback port (default 17420)")
     dm.add_argument("--token-stdin", action="store_true", help="Read the bearer token from the first line of stdin, where `ps` cannot show it")
+
+    vf = sp.add_parser("verify", help="Run the native Blood ecosystem verifier (doctor, all, or read-only personal profile audit)")
+    vf.add_argument("mode", nargs="?", choices=["doctor", "all", "profile"], default="doctor", help="Verification mode (default: doctor)")
+    vf.add_argument("--repo", type=Path, default=None, help="Target Ryle repository root (defaults to this checkout)")
+    vf.add_argument("--evidence", type=Path, default=None, help="Directory for durable proof artifacts")
+    vf.add_argument("--rebuild", action="store_true", help="Force re-running blood check, blood test, and blood build before execution")
 
     a = ap.parse_args(argv)
 
@@ -552,7 +561,47 @@ def main(argv: list[str] | None = None) -> int:
         print("\n".join(lines))
         return 0
 
+    if a.cmd == "verify":
+        return _run_blood_verify(
+            mode=a.mode,
+            repo=a.repo or Path(__file__).resolve().parents[2],
+            evidence=a.evidence,
+            rebuild=a.rebuild,
+        )
+
     return 0
+
+
+def _find_blood_bin() -> str | None:
+    found = shutil.which("blood")
+    if found:
+        return found
+    default_bin = Path.home() / ".blood" / "bin" / "blood"
+    return str(default_bin) if default_bin.is_file() and os.access(default_bin, os.X_OK) else None
+
+
+def _run_blood_verify(*, mode: str, repo: Path, evidence: Path | None, rebuild: bool) -> int:
+    pkg_dir = repo / "tools" / "ryle-verify-blood"
+    src_file = pkg_dir / "main.blood"
+    bin_file = pkg_dir / "bin" / "ryle-verify"
+    if not src_file.is_file():
+        print(f"Blood verifier source not found: {src_file}", file=sys.stderr)
+        return 2
+    needs_build = rebuild or not bin_file.is_file() or (src_file.stat().st_mtime > bin_file.stat().st_mtime)
+    if needs_build:
+        blood_bin = _find_blood_bin()
+        if not blood_bin:
+            print("Blood toolchain not found (install at ~/.blood/bin/blood or add blood to PATH).", file=sys.stderr)
+            return 2
+        bin_file.parent.mkdir(parents=True, exist_ok=True)
+        for step in ([blood_bin, "check"], [blood_bin, "test"], [blood_bin, "build", "-o", str(bin_file)]):
+            res = subprocess.run(step, cwd=str(pkg_dir))
+            if res.returncode != 0:
+                return res.returncode
+    cmd = [str(bin_file), mode, "--repo", str(repo)]
+    if evidence is not None:
+        cmd.extend(["--evidence", str(evidence)])
+    return subprocess.run(cmd, cwd=str(repo)).returncode
 
 
 if __name__ == "__main__":

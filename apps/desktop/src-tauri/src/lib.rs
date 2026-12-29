@@ -94,6 +94,9 @@ fn daemon_command(src_dir: PathBuf, port: u16, daemon_id: &str) -> Command {
     if let Ok(home) = std::env::var("HOME") {
         path_parts.push(format!("{home}/.asdf/shims"));
         path_parts.push(format!("{home}/.local/bin"));
+        if PathBuf::from(&home).is_dir() {
+            cmd.current_dir(&home);
+        }
     }
     path_parts.push("/opt/homebrew/bin".to_string());
     path_parts.push("/usr/local/bin".to_string());

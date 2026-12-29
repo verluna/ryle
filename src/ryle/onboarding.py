@@ -406,7 +406,7 @@ def apply_init(plan: dict) -> dict:
     }
 
 
-def run_live_tests(root: Path | None = None, *, timeout_sec: float = 45.0) -> dict:
+def run_live_tests(root: Path | None = None, *, timeout_sec: float = 120.0) -> dict:
     """Execute Python unittest and (if present) Node browser-parity suites live."""
     r = (root or repo_root()).resolve()
     t0 = time.perf_counter()

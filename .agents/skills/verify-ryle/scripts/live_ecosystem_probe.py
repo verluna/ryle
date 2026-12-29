@@ -442,17 +442,134 @@ def run_ui_matrix(evidence_dir: Path) -> dict:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def run_profile_audit(evidence_dir: Path) -> dict:
+    """Strictly read-only audit of the user's real ~/.ryle/profiles/personal mapping."""
+    personal = Path.home() / ".ryle/profiles/personal"
+    st_path = personal / "state.json"
+    if not st_path.is_file():
+        raise AssertionError(f"Missing personal profile state: {st_path}")
+
+    raw_text = st_path.read_text(encoding="utf-8")
+    st = json.loads(raw_text)
+    ui = st.get("uiState") or {}
+    workspaces = ui.get("workspaces") or []
+    repo_groups = ui.get("repoGroups") or []
+    harnesses = ui.get("activeHarnesses") or []
+    routines = ui.get("customRoutines") or []
+    mcp_grants = st.get("mcpGrants") or {}
+
+    checks: list[dict] = []
+
+    def record(name: str, ok: bool, detail: str) -> None:
+        checks.append({"check": name, "ok": bool(ok), "detail": detail})
+        if not ok:
+            raise AssertionError(f"{name} failed: {detail}")
+
+    # 1. Zero DeepL leakage in personal state.json
+    record("zero_deepl_leakage", "deepl" not in raw_text.lower(), "checked full personal state.json")
+
+    # 2. Zero fake Acme demo workspaces
+    ws_ids = {w.get("id") for w in workspaces}
+    fake_found = ws_ids & {"ws-acme", "ws-pricing", "ws-api"}
+    record("zero_fake_acme_workspaces", not fake_found, f"count={len(workspaces)} fake={sorted(fake_found)}")
+
+    # 3. Core personal products present (Ryle, Wingman, Trove, Verluna)
+    required_ids = {"ws-ryle", "ws-wingman", "ws-trove", "ws-verluna-brand", "ws-verluna-hq"}
+    missing_core = sorted(required_ids - ws_ids)
+    record("core_personal_products_mapped", not missing_core, f"present={len(required_ids) - len(missing_core)}/{len(required_ids)}")
+
+    # 4. Every mapped workspace points to a real existing local directory
+    bad_paths = [
+        (w.get("id"), w.get("repoLabel"))
+        for w in workspaces
+        if w.get("repoType") != "local" or not Path(str(w.get("repoLabel") or "")).is_dir()
+    ]
+    record("all_workspace_folders_exist", not bad_paths, f"verified={len(workspaces)} bad={bad_paths}")
+
+    # 5. Repo groups reference only existing workspaces
+    bad_group_refs = [
+        (g.get("id"), wid)
+        for g in repo_groups
+        for wid in (g.get("workspaceIds") or [])
+        if wid not in ws_ids
+    ]
+    record("repo_groups_valid", len(repo_groups) >= 3 and not bad_group_refs, f"groups={len(repo_groups)}")
+
+    # 6. Harnesses pass daemon validator and local-only has no cloud research override
+    state = daemon.RyleDaemonState(live_dispatch=False)
+    validated = daemon.sanitize_harnesses(harnesses, state.cards)
+    record("harnesses_valid", len(validated) >= 4, f"validated={len(validated)}")
+
+    # 7. MCP grants are HTTP-only with zero stdio credentials (read via official mcp.listGrants)
+    bad_mcp = []
+    grant_count = 0
+    for wid in ("ws-ryle", "ws-wingman", "ws-trove", "ws-verluna-brand", "ws-nonnocere"):
+        g_res = state.handle_rpc("mcp.listGrants", {"realm": "personal", "workspaceId": wid})
+        for g in g_res.get("grants") or []:
+            grant_count += 1
+            if g.get("transport") == "stdio" and g.get("tokenSecretKey"):
+                bad_mcp.append((wid, g.get("name"), "stdio_secret"))
+    record("mcp_grants_safe", grant_count >= 15 and not bad_mcp, f"grants={grant_count} bad={bad_mcp}")
+
+    # 8. Core Research topics & documents readable and verified on disk
+    verified_docs = 0
+    topics_checked = 0
+    for wid in ("ws-ryle", "ws-wingman", "ws-trove", "ws-verluna-brand", "ws-nonnocere"):
+        t_res = state.handle_rpc("research.listTopics", {"realm": "personal", "workspaceId": wid})
+        topics = t_res.get("topics") or []
+        topics_checked += len(topics)
+        for tp in topics:
+            d_res = state.handle_rpc("research.listDocuments", {"realm": "personal", "workspaceId": wid, "topicId": tp["topicId"]})
+            for doc in d_res.get("documents") or []:
+                det = state.handle_rpc("research.getDocument", {
+                    "realm": "personal", "workspaceId": wid, "topicId": tp["topicId"], "docId": doc["docId"], "docRevision": doc["docRevision"]
+                })
+                if not det.get("verified"):
+                    raise AssertionError(f"Unverified doc in {wid}: {doc['docId']}")
+                verified_docs += 1
+    record("research_corpora_verified", topics_checked >= 5 and verified_docs >= 4, f"topics={topics_checked} verified_docs={verified_docs}")
+
+    # 9. Routing dry-run works across mapped workspaces (Ryle & Trove)
+    dry_ryle = state.handle_rpc("routing.dryRun", {"realm": "personal", "workspaceId": "ws-ryle", "prompt": "Check Ryle architecture", "modelMode": "auto"})
+    dry_priv = state.handle_rpc("routing.dryRun", {"realm": "personal", "workspaceId": "ws-trove", "prompt": "Keep this confidential note local", "modelMode": "auto"})
+    record(
+        "routing_dryrun_personal_workspaces",
+        bool(dry_ryle.get("selected", {}).get("harnessId")) and dry_priv.get("selected", {}).get("modelId") == "local-ollama",
+        f"ryle={dry_ryle.get('selected', {}).get('harnessId')} priv={dry_priv.get('selected', {}).get('modelId')}",
+    )
+
+    # 10. Personal routines zero DeepL
+    record("routines_clean", len(routines) >= 3 and "deepl" not in json.dumps(routines).lower(), f"routines={len(routines)}")
+
+    result = {
+        "mode": "profile",
+        "ok": True,
+        "passed": len(checks),
+        "workspaceCount": len(workspaces),
+        "repoGroupCount": len(repo_groups),
+        "harnessCount": len(validated),
+        "mcpGrantCount": grant_count,
+        "verifiedResearchDocs": verified_docs,
+        "checks": checks,
+    }
+    (evidence_dir / "profile-proof.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    print(f"PROFILE_AUDIT_OK {len(checks)}/{len(checks)} (workspaces={len(workspaces)}, docs={verified_docs}, grants={grant_count})")
+    return result
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mode", choices=["rpc", "ui"], required=True)
+    ap.add_argument("--mode", choices=["rpc", "ui", "profile"], required=True)
     ap.add_argument("--evidence", required=True)
     args = ap.parse_args()
     ev = Path(args.evidence)
     ev.mkdir(parents=True, exist_ok=True)
     if args.mode == "rpc":
         run_rpc_matrix(ev)
-    else:
+    elif args.mode == "ui":
         run_ui_matrix(ev)
+    else:
+        run_profile_audit(ev)
     return 0
 
 
