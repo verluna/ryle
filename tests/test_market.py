@@ -1229,6 +1229,38 @@ class TestAstraFinalFourGaps(unittest.TestCase):
             self.assertTrue(stage.exists())
             self.assertEqual(stage.read_text(encoding="utf-8"), "user foreign file")
 
+    def test_interrupted_staging_before_inode_save_recovers_without_deleting_foreign_file(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td).resolve()
+            d = daemon.RyleDaemonState(base_dir=base, live_dispatch=False)
+            d.handle_rpc("state.save", {"realm": "personal", "key": "workspaces", "value": [{"id": "ws-a", "name": "A", "realm": "personal"}]})
+            real_write = d._write_realm_state_unlocked
+            calls = {"n": 0}
+
+            def crash_before_inode_save(realm: str, st: dict):
+                calls["n"] += 1
+                if calls["n"] == 2:
+                    raise OSError("power cut right before saving inode")
+                real_write(realm, st)
+
+            with mock.patch.object(d, "_write_realm_state_unlocked", side_effect=crash_before_inode_save):
+                with self.assertRaises(OSError):
+                    d.handle_rpc("market.installPack", {"realm": "personal", "workspaceId": "ws-a", "packId": "plain-writing"})
+            retry = d.handle_rpc("market.installPack", {"realm": "personal", "workspaceId": "ws-a", "packId": "plain-writing"})
+            self.assertTrue(retry["ok"])
+            self.assertTrue(retry["changed"])
+
+            # Foreign file with different text when inode is None must still be preserved
+            folder = base / "personal" / "skills" / "ws-a" / "small-diffs"
+            folder.mkdir(parents=True)
+            foreign = folder / ".cafebabe.tmp"
+            foreign.write_text("unrelated user draft", encoding="utf-8")
+            foreign.chmod(0o600)
+            rec = {"kind": "skills", "state": "pending", "installId": "cafebabe", "target": {"skillId": "small-diffs"}, "digests": {"SKILL.md": "0" * 64}}
+            d._clear_staging("personal", "ws-a", rec)
+            self.assertTrue(foreign.exists())
+            self.assertEqual(foreign.read_text(encoding="utf-8"), "unrelated user draft")
+
     def test_concurrent_eval_edit_during_uninstall_is_not_lost(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             base = Path(td).resolve()

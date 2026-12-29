@@ -6585,12 +6585,23 @@ class RyleDaemonState:
             os.unlink(stage, dir_fd=folder)
 
     def _clear_staging(self, realm: str, ws_id: str, rec: dict[str, Any] | None) -> None:
-        """Remove the temporary file of an interrupted install only if its inode still proves this install created it."""
-        if rec and rec["kind"] == "skills" and rec.get("state") == "pending" and rec.get("inode") is not None:
-            stage = f".{rec['installId']}.tmp"
-            with suppress(OSError), self._realm_folder(realm, "skills", ws_id, rec["target"]["skillId"]) as folder:
-                info = os.lstat(stage, dir_fd=folder)
-                if stat.S_ISREG(info.st_mode) and info.st_nlink in (1, 2) and info.st_ino == rec["inode"] and (rec.get("dev") is None or info.st_dev == rec["dev"]):
+        """Remove the temporary file of an interrupted install only if inode or exact expected bytes prove this install created it."""
+        if not (rec and rec["kind"] == "skills" and rec.get("state") == "pending"):
+            return
+        stage = f".{rec['installId']}.tmp"
+        with suppress(OSError), self._realm_folder(realm, "skills", ws_id, rec["target"]["skillId"]) as folder:
+            info = os.lstat(stage, dir_fd=folder)
+            if not stat.S_ISREG(info.st_mode):
+                return
+            if rec.get("inode") is not None:
+                if info.st_nlink in (1, 2) and info.st_ino == rec["inode"] and (rec.get("dev") is None or info.st_dev == rec["dev"]):
+                    os.unlink(stage, dir_fd=folder)
+                return
+            # Crashed between creating the 0600 staging file and saving its inode: unlink only if empty or exact expected bytes
+            if info.st_nlink == 1 and stat.S_IMODE(info.st_mode) == 0o600:
+                raw = self._plain_bytes(folder, stage, 4 * SKILL_MAX_CHARS + 1)
+                expected = (rec.get("digests") or {}).get("SKILL.md")
+                if len(raw) == 0 or (expected and hashlib.sha256(raw).hexdigest() == expected):
                     os.unlink(stage, dir_fd=folder)
 
     def _rpc_market_uninstall(self, params: dict[str, Any]) -> dict[str, Any]:
