@@ -7610,7 +7610,14 @@ class RyleDaemonState:
 
         if runtime == "ollama":
             if not self.live_dispatch:
-                return _finish(ok=True, status="verified", resolved_model=model_id, reply_preview=ping_token, exact_match=True)
+                return _finish(
+                    ok=False,
+                    status="simulated",
+                    resolved_model=model_id,
+                    reply_preview="",
+                    exact_match=False,
+                    error="Daemon is running in simulated mode (live_dispatch=False); no model was invoked.",
+                )
             ollama_ok, models = detect_ollama()
             chosen_tag = requested_model if (requested_model and requested_model in models) else pick_chat_tag(models)
             if not ollama_ok or not chosen_tag:
@@ -7663,7 +7670,14 @@ class RyleDaemonState:
             )
 
         if not self.live_dispatch:
-            return _finish(ok=True, status="verified", resolved_model=model_id, reply_preview=ping_token, exact_match=True)
+            return _finish(
+                ok=False,
+                status="simulated",
+                resolved_model=model_id,
+                reply_preview="",
+                exact_match=False,
+                error="Daemon is running in simulated mode (live_dispatch=False); no CLI was invoked.",
+            )
 
         ok_cli, cli_out, cli_usage = invoke_cli_bridge(cmd, timeout_s=35.0, empty_folder=True)
         if not ok_cli:

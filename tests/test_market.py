@@ -201,7 +201,7 @@ class TestScope(MarketCase):
     def test_installs_stay_in_their_workspace_and_realm(self) -> None:
         for p in CATALOG["packs"]:
             self.assertTrue(self.install(p["id"], realm="work")["ok"], p["id"])
-        self.assertEqual(len(self.installed(realm="work")), 12)
+        self.assertEqual(len(self.installed(realm="work")), 13)
         self.assertEqual((self.installed("ws-b", realm="work"), self.installed(), self.installed("ws-b")), ({}, {}, {}))
         for p in CATALOG["packs"]:
             self.assertTrue(self.install(p["id"], "ws-b", realm="work")["changed"])

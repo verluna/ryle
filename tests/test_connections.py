@@ -632,6 +632,10 @@ class TestCliTestAndAuth(ConnectionsCase):
             self.assertNotIn("model_provider=openai", cmd_key)
 
     def test_cli_test_policy_gates_and_live_verification(self) -> None:
+        # Offline/simulated daemon must NEVER report verified
+        sim = self.rpc("cli.test", runtime="ollama")
+        self.assertEqual((sim["ok"], sim["status"], sim["exactMatch"]), (False, "simulated", False))
+
         self.st.live_dispatch = True
         # Local Models Only blocks cloud test with actionable status
         self.rpc("settings.save", settings={"executeLiveCli": True, "dailySpendCapUsd": 0.0})
