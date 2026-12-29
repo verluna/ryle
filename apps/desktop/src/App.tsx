@@ -1064,6 +1064,10 @@ export const App: React.FC = () => {
                 chatBackdrop={chatBackdrop}
                 threadTimeline={threadTimeline}
                 onNavigateEvals={() => setActiveTab('evals')}
+                onNavigateConnections={() => {
+                  setConnectionsSection('models');
+                  setActiveTab('connections');
+                }}
               />
             );
           })()}

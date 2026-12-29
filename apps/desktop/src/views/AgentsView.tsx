@@ -478,12 +478,17 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
   }, [mcpGrants]);
 
   const refreshLive = useCallback(async () => {
-    const [cls, par, tel, st, probes, grantsRes, topicsRes] = await Promise.all([
+    void liveRyleClient
+      .probeClis()
+      .then((probes) => {
+        if (probes) setCliProbes(probes);
+      })
+      .catch(() => null);
+    const [cls, par, tel, st, grantsRes, topicsRes] = await Promise.all([
       liveRyleClient.classifierStatus(workspaceId),
       liveRyleClient.routingParetoMap({ workspaceId, windowDays: 90, groupBy: 'model' }),
       liveRyleClient.routingHarnessTelemetry({ workspaceId, windowDays: 30 }),
       liveRyleClient.getSettings().catch(() => null),
-      liveRyleClient.probeClis().catch(() => null),
       liveRyleClient.listMcpGrants(workspaceId),
       liveRyleClient.listResearchTopics(workspaceId).catch(() => ({ ok: false, topics: [], activeEmbeddingModel: null })),
     ]);
@@ -491,7 +496,6 @@ export const AgentsView: React.FC<AgentsViewProps> = ({
     setParetoData(par);
     setTelemetry(tel);
     if (st?.settings) setSettings(st.settings);
-    if (probes) setCliProbes(probes);
     setMcpGrants(grantsRes.grants ?? []);
     setBuiltIns(grantsRes.builtInCapabilities ?? []);
     setGrantsLoaded(grantsRes.ok);

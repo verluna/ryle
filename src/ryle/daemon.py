@@ -793,7 +793,29 @@ def _probe_cli_auth(name: str, bin_path: str | None) -> tuple[str, str]:
             pass
         return "unknown", "Auth status unverified (run `codex login status`)"
     if name == "agy":
-        return "unknown", "No non-interactive auth check (verify via `agy models`)"
+        try:
+            proc = subprocess.run(
+                [bin_path, "usage"],
+                capture_output=True,
+                text=True,
+                timeout=4.0,
+                check=False,
+            )
+            combined = f"{proc.stdout or ''}\n{proc.stderr or ''}"
+            cleaned = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", combined).replace("\r", "\n")
+            lines = [" ".join(ln.split()) for ln in cleaned.splitlines() if ln.strip()]
+            low = "\n".join(lines).lower()
+            if proc.returncode == 0 and "limit remaining" in low:
+                quota_line = next(
+                    (ln for ln in lines if "gemini" in ln.lower() and "limit remaining" in ln.lower()),
+                    next((ln for ln in lines if "limit remaining" in ln.lower()), "Quota active"),
+                )
+                return "signed_in", f"Signed in ({quota_line})"[:80]
+            if any(tok in low for tok in ("not logged in", "not signed in", "unauthenticated", "please login", "agy login")):
+                return "signed_out", "Not signed in. Run `agy login` in Terminal."
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        return "unknown", "Auth status unverified (run `agy usage` in Terminal)"
     return "unknown", "Auth status unavailable"
 
 
@@ -1238,7 +1260,12 @@ def build_cli_command(model_id: str, prompt: str, effort: str = "med", *, answer
         bin_path = detect_cli_binary("codex")
         if not bin_path:
             return None
-        return None if answer_only else [bin_path, "exec", "--json", prompt]
+        if answer_only:
+            return None
+        extra_args = ["--skip-git-repo-check"]
+        if not os.environ.get("OPENAI_API_KEY"):
+            extra_args.extend(["-c", "model_provider=openai"])
+        return [bin_path, "exec", "--json", *extra_args, prompt]
 
     return None
 
@@ -1899,19 +1926,39 @@ def invoke_mcp_stdio_tool(
 
 
 def parse_cli_usage(raw: str) -> dict[str, Any]:
-    """Extract assistant text, inputTokens, outputTokens, and optional reportedCostUsd from CLI JSON/NDJSON."""
+    """Extract assistant text, inputTokens, outputTokens, optional reportedCostUsd, and CLI error from JSON/NDJSON."""
     text_parts: list[str] = []
     in_tok = 0
     out_tok = 0
     reported_cost: float | None = None
+    cli_error: str | None = None
 
     def _consume(obj: dict[str, Any]) -> None:
-        nonlocal in_tok, out_tok, reported_cost
-        for key in ("result", "text", "content", "output_text"):
+        nonlocal in_tok, out_tok, reported_cost, cli_error
+        if obj.get("is_error") is True:
+            cli_error = str(obj.get("result") or obj.get("error") or "CLI returned is_error=true").strip()[:240]
+        elif obj.get("type") == "turn.failed":
+            err_obj = obj.get("error")
+            msg = err_obj.get("message") if isinstance(err_obj, dict) else err_obj
+            cli_error = str(msg or "CLI turn failed").strip()[:240]
+        elif obj.get("type") == "error" and obj.get("message"):
+            cli_error = str(obj.get("message")).strip()[:240]
+        elif str(obj.get("status") or "").upper() in {"ERROR", "FAILED"}:
+            cli_error = str(obj.get("error") or obj.get("message") or obj.get("status")).strip()[:240]
+
+        found_text = False
+        for key in ("result", "response", "text", "content", "output_text"):
             val = obj.get(key)
             if isinstance(val, str) and val.strip():
                 text_parts.append(val.strip())
+                found_text = True
                 break
+        if not found_text:
+            item = obj.get("item")
+            if isinstance(item, dict) and item.get("type") == "agent_message":
+                item_text = item.get("text")
+                if isinstance(item_text, str) and item_text.strip():
+                    text_parts.append(item_text.strip())
         usage = obj.get("usage")
         if isinstance(usage, dict):
             in_tok = max(in_tok, int(usage.get("input_tokens") or usage.get("prompt_tokens") or 0))
@@ -1944,6 +1991,7 @@ def parse_cli_usage(raw: str) -> dict[str, Any]:
         "inputTokens": in_tok,
         "outputTokens": out_tok,
         "reportedCostUsd": reported_cost,
+        "error": cli_error,
     }
 
 
@@ -1988,7 +2036,9 @@ def invoke_cli_bridge(cmd: list[str], timeout_s: float = 60.0, *, empty_folder: 
         err = (proc.stderr or raw or f"exit {proc.returncode}").strip()[:240]
         return False, err, {"started": True, "inputTokens": 0, "outputTokens": 0, "reportedCostUsd": None}
     parsed = parse_cli_usage(raw)
-    return True, parsed["text"], parsed
+    if parsed.get("error"):
+        return False, str(parsed["error"])[:240], {**parsed, "started": True}
+    return True, parsed["text"], {**parsed, "started": True}
 
 
 _TAILSCALE_CGNAT = ipaddress.ip_network("100.64.0.0/10")
@@ -3073,6 +3123,9 @@ class RyleDaemonState:
             with self._readiness_lock:  # a dry run right after signing in must see the new status
                 self._readiness.update(checkedAt=now_ms, clis=clis)
             return {"clis": clis, "checkedAt": now_ms}
+
+        if method == "cli.test":
+            return self._handle_cli_test(realm, params)
 
         if method == "fs.pickDirectory":
             if sys.platform != "darwin":
@@ -7482,6 +7535,163 @@ class RyleDaemonState:
             "unverifiedCount": sum(found[k] in {"locked", "unavailable"} for k in guesses),
         }
 
+    def _handle_cli_test(self, realm: str, params: dict[str, Any]) -> dict[str, Any]:
+        """Run a controlled one-word live ping against one model runtime with zero silent fallback."""
+        runtime = str(params.get("runtime") or "").strip().lower()
+        defaults = {
+            "ollama": "local-ollama",
+            "claude": "claude-opus-5-6",
+            "agy": "gemini-4-neon",
+            "codex": "gpt-6.3-astra",
+        }
+        prefixes = {
+            "ollama": ("",),
+            "claude": ("claude-",),
+            "agy": ("gemini-",),
+            "codex": ("gpt-", "codex"),
+        }
+        if runtime not in defaults:
+            raise ValueError(f"Unsupported runtime for cli.test: {runtime!r} (expected ollama, claude, agy, or codex)")
+
+        requested_model = str(params.get("modelId") or "").strip()
+        model_id = requested_model or defaults[runtime]
+        if runtime != "ollama" and not model_id.startswith(prefixes[runtime]):
+            raise ValueError(f"Model {model_id!r} does not match runtime {runtime!r}")
+
+        ping_token = "RYLE_PING_OK"
+        ping_prompt = f"Reply with exactly one word: {ping_token}"
+        t0 = time.monotonic()
+
+        def _finish(
+            *,
+            ok: bool,
+            status: str,
+            resolved_model: str,
+            reply_preview: str = "",
+            exact_match: bool = False,
+            input_tokens: int = 0,
+            output_tokens: int = 0,
+            error: str | None = None,
+        ) -> dict[str, Any]:
+            now_ms = int(time.time() * 1000)
+            latency_ms = max(1, int((time.monotonic() - t0) * 1000))
+            trace.append_trace(
+                {
+                    "host": "ryle-desktop",
+                    "event": "PostToolUse",
+                    "tool": "cli.test",
+                    "args": {
+                        "realm": realm,
+                        "runtime": runtime,
+                        "modelId": resolved_model,
+                        "status": status,
+                        "latencyMs": latency_ms,
+                    },
+                },
+                "allow" if ok else "deny",
+                log_path=self._trace_file(realm),
+            )
+            return {
+                "ok": ok,
+                "status": status,
+                "runtime": runtime,
+                "modelId": resolved_model,
+                "latencyMs": latency_ms,
+                "replyPreview": reply_preview[:160],
+                "exactMatch": exact_match,
+                "inputTokens": input_tokens,
+                "outputTokens": output_tokens,
+                "error": error,
+                "checkedAt": now_ms,
+            }
+
+        rstate = self.load_realm_state(realm)
+        rsettings = _sanitize_realm_settings({}, rstate.get("settings") if isinstance(rstate.get("settings"), dict) else None)
+
+        if runtime == "ollama":
+            if not self.live_dispatch:
+                return _finish(ok=True, status="verified", resolved_model=model_id, reply_preview=ping_token, exact_match=True)
+            ollama_ok, models = detect_ollama()
+            chosen_tag = requested_model if (requested_model and requested_model in models) else pick_chat_tag(models)
+            if not ollama_ok or not chosen_tag:
+                return _finish(
+                    ok=False,
+                    status="offline",
+                    resolved_model=chosen_tag or "local-ollama",
+                    error="Ollama is not running on 127.0.0.1:11434 or has no chat model pulled.",
+                )
+            reply = invoke_ollama_chat(chosen_tag, ping_prompt, timeout_s=30.0)
+            if not reply:
+                return _finish(
+                    ok=False,
+                    status="failed",
+                    resolved_model=chosen_tag,
+                    error=f"Local Ollama ({chosen_tag}) did not return a reply.",
+                )
+            clean = " ".join(reply.strip().split())
+            return _finish(
+                ok=True,
+                status="verified",
+                resolved_model=chosen_tag,
+                reply_preview=clean,
+                exact_match=ping_token in clean.upper(),
+            )
+
+        spend_cap = float(rsettings.get("dailySpendCapUsd", -1.0))
+        if spend_cap >= 0.0:
+            return _finish(
+                ok=False,
+                status="blocked_local_only",
+                resolved_model=model_id,
+                error="Local Models Only ($0 cap) is On in Connections. Turn it Off to run cloud CLIs.",
+            )
+        if not bool(rsettings.get("executeLiveCli", False)):
+            return _finish(
+                ok=False,
+                status="blocked_live_cli_off",
+                resolved_model=model_id,
+                error="Live Cloud CLIs is Off for this realm. Turn it On in Connections to run cloud CLIs.",
+            )
+
+        cmd = build_cli_command(model_id, ping_prompt, "low")
+        if not cmd:
+            return _finish(
+                ok=False,
+                status="not_installed",
+                resolved_model=model_id,
+                error=f"CLI binary for {runtime} was not found on this Mac.",
+            )
+
+        if not self.live_dispatch:
+            return _finish(ok=True, status="verified", resolved_model=model_id, reply_preview=ping_token, exact_match=True)
+
+        ok_cli, cli_out, cli_usage = invoke_cli_bridge(cmd, timeout_s=35.0, empty_folder=True)
+        if not ok_cli:
+            return _finish(
+                ok=False,
+                status="failed",
+                resolved_model=model_id,
+                input_tokens=int(cli_usage.get("inputTokens") or 0),
+                output_tokens=int(cli_usage.get("outputTokens") or 0),
+                error=str(cli_out or f"{runtime} CLI failed")[:240],
+            )
+        clean = " ".join(str(cli_out or "").strip().split())
+        with self._readiness_lock:
+            cached = self._readiness.get("clis")
+            if isinstance(cached, dict) and isinstance(cached.get(runtime), dict):
+                cached[runtime]["authStatus"] = "signed_in"
+                cached[runtime]["authDetail"] = f"Live ping verified ({model_id})"
+            self._readiness["checkedAt"] = int(time.time() * 1000)
+        return _finish(
+            ok=True,
+            status="verified",
+            resolved_model=model_id,
+            reply_preview=clean,
+            exact_match=ping_token in clean.upper(),
+            input_tokens=int(cli_usage.get("inputTokens") or 0),
+            output_tokens=int(cli_usage.get("outputTokens") or 0),
+        )
+
     def _pull_model(self, tag: str) -> dict[str, Any]:
         """Start a download, or report the one already running. A finished result is reported once, then forgotten."""
 
@@ -7889,7 +8099,23 @@ class RyleDaemonState:
             model, harness_id, handover, decided_by = "local-ollama", "undo-local-retry", None, "undo"
         elif spend_cap >= 0.0:
             harness_id = "local-only-spend-cap" if spend_cap == 0.0 else "unenforced-spend-cap-fail-closed"
-            model, handover, decided_by = "local-ollama", None, "spend_cap"
+            reason = (
+                "Overridden to Local Ollama because Connections -> Local Models Only ($0 cap) is On."
+                if spend_cap == 0.0
+                else "Overridden to Local Ollama because a finite daily spend cap fails closed."
+            )
+            override_handover = (
+                _handover(
+                    requested_model,
+                    requested_model,
+                    "local-ollama",
+                    reason,
+                    "Connections -> Models & CLIs -> Local Models Only",
+                )
+                if str(params.get("modelMode") or "auto") == "manual" and requested_model not in {"auto", "local-ollama"}
+                else None
+            )
+            model, handover, decided_by = "local-ollama", override_handover, "spend_cap"
         return {
             "modelId": model,
             "harnessId": harness_id,

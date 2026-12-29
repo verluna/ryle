@@ -574,6 +574,103 @@ class TestMeshToken(ConnectionsCase):
         self.assertEqual(self.verify(self.B), [])
 
 
+class TestCliTestAndAuth(ConnectionsCase):
+    def test_agy_usage_auth_probe_states(self) -> None:
+        ok_usage = mock.Mock(
+            returncode=0,
+            stdout="\rQuota:\nGemini Models          Weekly Limit Remaining     92%   2027-01-03 15:02 CET\n",
+            stderr="",
+        )
+        with mock.patch("ryle.daemon.subprocess.run", return_value=ok_usage):
+            st, detail = daemon._probe_cli_auth("agy", "/usr/local/bin/agy")
+        self.assertEqual(st, "signed_in")
+        self.assertIn("92%", detail)
+
+        signed_out = mock.Mock(returncode=1, stdout="", stderr="Not logged in. Run agy login.")
+        with mock.patch("ryle.daemon.subprocess.run", return_value=signed_out):
+            st, _ = daemon._probe_cli_auth("agy", "/usr/local/bin/agy")
+        self.assertEqual(st, "signed_out")
+
+        errored = mock.Mock(returncode=1, stdout="", stderr="network timeout")
+        with mock.patch("ryle.daemon.subprocess.run", return_value=errored):
+            st, _ = daemon._probe_cli_auth("agy", "/usr/local/bin/agy")
+        self.assertEqual(st, "unknown")
+
+    def test_parse_cli_usage_agy_codex_and_errors(self) -> None:
+        agy_raw = json.dumps({"status": "SUCCESS", "response": "RYLE_PING_OK\n", "usage": {"input_tokens": 100, "output_tokens": 4}})
+        p_agy = daemon.parse_cli_usage(agy_raw)
+        self.assertEqual((p_agy["text"], p_agy["inputTokens"], p_agy["outputTokens"], p_agy["error"]), ("RYLE_PING_OK", 100, 4, None))
+
+        codex_ok = "\n".join([
+            json.dumps({"type": "thread.started", "thread_id": "t1"}),
+            json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "RYLE_PING_OK"}}),
+            json.dumps({"type": "turn.completed", "usage": {"input_tokens": 500, "output_tokens": 6}}),
+        ])
+        p_cx = daemon.parse_cli_usage(codex_ok)
+        self.assertEqual((p_cx["text"], p_cx["inputTokens"], p_cx["outputTokens"], p_cx["error"]), ("RYLE_PING_OK", 500, 6, None))
+
+        codex_err = "\n".join([
+            json.dumps({"type": "turn.started"}),
+            json.dumps({"type": "turn.failed", "error": {"message": "Missing environment variable: OPENAI_API_KEY"}}),
+        ])
+        with mock.patch("ryle.daemon.subprocess.run", return_value=mock.Mock(returncode=0, stdout=codex_err, stderr="")):
+            ok, msg, _ = daemon.invoke_cli_bridge(["/mock/codex", "exec", "--json", "hi"])
+        self.assertFalse(ok)
+        self.assertIn("OPENAI_API_KEY", msg)
+
+    def test_codex_command_uses_chatgpt_provider_when_api_key_absent(self) -> None:
+        with mock.patch("ryle.daemon.detect_cli_binary", return_value="/mock/codex"):
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("OPENAI_API_KEY", None)
+                cmd = daemon.build_cli_command("gpt-6.3-astra", "ping")
+            self.assertIsNotNone(cmd)
+            self.assertIn("--skip-git-repo-check", cmd)
+            self.assertIn("model_provider=openai", cmd)
+            with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test"}, clear=False):
+                cmd_key = daemon.build_cli_command("gpt-6.3-astra", "ping")
+            self.assertIn("--skip-git-repo-check", cmd_key)
+            self.assertNotIn("model_provider=openai", cmd_key)
+
+    def test_cli_test_policy_gates_and_live_verification(self) -> None:
+        self.st.live_dispatch = True
+        # Local Models Only blocks cloud test with actionable status
+        self.rpc("settings.save", settings={"executeLiveCli": True, "dailySpendCapUsd": 0.0})
+        r_local = self.rpc("cli.test", runtime="agy")
+        self.assertEqual((r_local["ok"], r_local["status"]), (False, "blocked_local_only"))
+
+        # Live CLIs Off blocks cloud test
+        self.rpc("settings.save", settings={"executeLiveCli": False, "dailySpendCapUsd": -1.0})
+        r_off = self.rpc("cli.test", runtime="claude")
+        self.assertEqual((r_off["ok"], r_off["status"]), (False, "blocked_live_cli_off"))
+
+        # Enabled + live bridge succeeds and returns exact preview
+        self.rpc("settings.save", settings={"executeLiveCli": True, "dailySpendCapUsd": -1.0})
+        with (
+            mock.patch("ryle.daemon.detect_cli_binary", return_value="/mock/agy"),
+            mock.patch("ryle.daemon.invoke_cli_bridge", return_value=(True, "RYLE_PING_OK", {"inputTokens": 42, "outputTokens": 3})),
+        ):
+            r_ok = self.rpc("cli.test", runtime="agy")
+        self.assertTrue(r_ok["ok"])
+        self.assertEqual((r_ok["status"], r_ok["exactMatch"], r_ok["replyPreview"]), ("verified", True, "RYLE_PING_OK"))
+
+        # Failed bridge returns honest failed status with no fallback
+        with (
+            mock.patch("ryle.daemon.detect_cli_binary", return_value="/mock/codex"),
+            mock.patch("ryle.daemon.invoke_cli_bridge", return_value=(False, "auth expired", {"started": True})),
+        ):
+            r_fail = self.rpc("cli.test", runtime="codex")
+        self.assertEqual((r_fail["ok"], r_fail["status"]), (False, "failed"))
+        self.assertIn("auth expired", r_fail["error"])
+
+        # Manual cloud pick under $0 cap attaches explicit handover reason
+        self.rpc("settings.save", settings={"executeLiveCli": True, "dailySpendCapUsd": 0.0})
+        self.st.live_dispatch = False
+        reply = self.rpc("chat.send", prompt="hello", modelMode="manual", modelId="gemini-4-neon")
+        self.assertEqual(reply["modelId"], "local-ollama")
+        self.assertIsNotNone(reply["handover"])
+        self.assertIn("Local Models Only", reply["handover"]["reason"])
+
+
 class TestContract(ConnectionsCase):
     def test_responses_match_the_published_contract(self) -> None:
         schema = json.loads((Path(__file__).resolve().parents[1] / "contracts" / "rpc.schema.json").read_text())["methods"]
@@ -586,6 +683,7 @@ class TestContract(ConnectionsCase):
             ("secrets.list", {}),
             ("secrets.delete", {"key": "KEY"}),
             ("cli.probe", {}),
+            ("cli.test", {"runtime": "ollama"}),
             ("ollama.pullModel", {"model": "nomic-embed-text"}),
         ]
         for method, params in calls:

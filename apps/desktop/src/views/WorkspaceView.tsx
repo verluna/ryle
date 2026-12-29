@@ -24,6 +24,7 @@ import {
   type EffortLevel,
   type ProposedAction,
   type RealmId,
+  type RealmSettings,
   type ResearchTopic,
   type StagedCitation,
   type SwarmLane,
@@ -89,6 +90,7 @@ interface WorkspaceViewProps {
   chatBackdrop: boolean;
   threadTimeline: boolean;
   onNavigateEvals: () => void;
+  onNavigateConnections?: () => void;
 }
 
 export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
@@ -131,6 +133,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
   chatBackdrop,
   threadTimeline,
   onNavigateEvals,
+  onNavigateConnections,
 }) => {
   const scopeKey = `${realm}:${activeWorkspace.id}:${activeChatId}`;
   const [draftsByScope, setDraftsByScope] = useState<Record<string, string>>({});
@@ -138,6 +141,21 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
   const setPrompt = (val: string) => setDraftsByScope((prev) => ({ ...prev, [scopeKey]: val }));
 
   const [modelId, setModelId] = useState('auto');
+  const [realmPolicy, setRealmPolicy] = useState<RealmSettings | null>(null);
+
+  useEffect(() => {
+    if (!daemonLive) {
+      setRealmPolicy(null);
+      return;
+    }
+    let cancelled = false;
+    void liveRyleClient.getSettings().then((res) => {
+      if (!cancelled && res.ok) setRealmPolicy(res.settings);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [realm, daemonLive]);
   const [effort, setEffort] = useState<EffortLevel>('med');
   const [expandedHandoverId, setExpandedHandoverId] = useState<string | null>(null);
   const [inspectTurnId, setInspectTurnId] = useState<string | null>(null);
@@ -1805,6 +1823,24 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                 >
                   <IconPaperclip size={15} />
                 </button>
+
+                {daemonLive &&
+                  selectedModel.id !== 'auto' &&
+                  selectedModel.id !== 'local-ollama' &&
+                  realmPolicy &&
+                  (realmPolicy.dailySpendCapUsd >= 0 || !realmPolicy.executeLiveCli) && (
+                    <button
+                      type="button"
+                      className="mono-tag warn"
+                      style={{ cursor: onNavigateConnections ? 'pointer' : 'default', fontSize: 10.5 }}
+                      title="Open Connections -> Models & CLIs to change this policy"
+                      onClick={() => onNavigateConnections?.()}
+                    >
+                      {realmPolicy.dailySpendCapUsd >= 0
+                        ? 'Local Only active (will run Ollama)'
+                        : 'Live Cloud CLIs Off'}
+                    </button>
+                  )}
               </div>
 
               <div className="composer-right">

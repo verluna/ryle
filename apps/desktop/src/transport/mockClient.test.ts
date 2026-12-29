@@ -1937,3 +1937,59 @@ test('inferModelBrand resolves exact model brand icons instead of defaulting to 
   assert.equal(inferModelBrand('local-ollama', 'qwen2.5-coder:14b (Local)'), 'ollama');
   assert.equal(inferModelBrand('auto', 'Auto Routing'), 'ryle');
 });
+
+test('LiveRyleClient.testCliRuntime returns honest offline result and dispatches cli.test when live', async () => {
+  const offline = new LiveRyleClient('http://127.0.0.1:1');
+  const offRes = await offline.testCliRuntime('agy');
+  assert.equal(offRes.ok, false);
+  assert.equal(offRes.status, 'offline');
+  assert.equal(offRes.modelId, 'gemini-4-neon');
+
+  const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    const u = String(url);
+    if (u.endsWith('/health')) {
+      return new Response(
+        JSON.stringify({ ok: true, app: 'ryle-daemon', version: '1.1', daemonId: 'd-test', authRequired: true })
+      );
+    }
+    const body = JSON.parse(String(init?.body || '{}'));
+    calls.push({ method: body.method, params: body.params });
+    if (body.method === 'cli.test') {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          result: {
+            ok: true,
+            status: 'verified',
+            runtime: 'agy',
+            modelId: 'gemini-4-neon',
+            latencyMs: 3120,
+            replyPreview: 'RYLE_PING_OK',
+            exactMatch: true,
+            inputTokens: 120,
+            outputTokens: 3,
+            error: null,
+            checkedAt: 1700000000000,
+          },
+        })
+      );
+    }
+    return new Response(JSON.stringify({ ok: true, result: {} }));
+  }) as typeof fetch;
+
+  try {
+    const live = new LiveRyleClient('http://127.0.0.1:17420');
+    (live as unknown as { _live: boolean; _authToken: string; _tokenChecked: boolean })._live = true;
+    (live as unknown as { _live: boolean; _authToken: string; _tokenChecked: boolean })._authToken = 'test-tok';
+    (live as unknown as { _live: boolean; _authToken: string; _tokenChecked: boolean })._tokenChecked = true;
+    const res = await live.testCliRuntime('agy');
+    assert.equal(res.ok, true);
+    assert.equal(res.status, 'verified');
+    assert.equal(res.replyPreview, 'RYLE_PING_OK');
+    assert.ok(calls.some((c) => c.method === 'cli.test' && c.params.runtime === 'agy'));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
