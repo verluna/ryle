@@ -34,7 +34,7 @@
         "fastLane": "boolean",
         "executeLiveCli": "boolean"
       },
-      "result": {"includedCitations": "Array<{ topicId, docId, docRevision, startChar, endChar, title, page, verified: true, current: boolean, source: staged | harness }> (what the answering model really received)", "rejectedCitations": "Array<{ index: number, reason: invalid | not_found | snapshot_changed | blocked_by_hygiene | over_budget }>", "research": "{ status: off | used | no_relevant_match | withheld_from_cloud | unavailable, topicsSearched: string[], skippedTopics: Array<{ topicId, reason: topic_missing | unreadable }> }"}
+      "result": {"includedCitations": "Array<{ topicId, docId, docRevision, startChar, endChar, title, page, verified: true, current: boolean, source: staged | harness }> (what the answering model really received)", "rejectedCitations": "Array<{ index: number, reason: invalid | not_found | snapshot_changed | blocked_by_hygiene | over_budget | model_has_tools }> (model_has_tools: this app cannot switch off its tools, so it never gets document text; today that is Codex)", "research": "{ status: off | used | no_relevant_match | withheld_from_cloud | unavailable, topicsSearched: string[], skippedTopics: Array<{ topicId, reason: topic_missing | unreadable }> }"}
     },
     "chat.undoHandover": {
       "description": "Record an immutable handover reversal receipt preserving historical model and spend, and route the next turn in this workspace local-only.",

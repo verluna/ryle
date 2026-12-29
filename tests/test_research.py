@@ -98,8 +98,9 @@ class ResearchCase(unittest.TestCase):
                 raise local
             return io.BytesIO(b'{"message":{"content":"answer"}}\n{"done":true}\n')
 
-        def cli(cmd, timeout_s=60.0):
+        def cli(cmd, timeout_s=60.0, *, empty_folder=False):
             argv.append(" ".join(cmd))
+            self.empty_folder = empty_folder
             return cloud or (True, "answer", {"started": True, "inputTokens": 1, "outputTokens": 1, "reportedCostUsd": 0.01})
 
         self.models = ["qwen2.5-coder:14b"]
@@ -414,14 +415,38 @@ class CitationTests(ResearchCase):
             self.assertTrue(given["content"].endswith(f"{trap}\n<<<END EXCERPTS {mark}>>>"))
             marks.add(mark)
         self.assertEqual(len(marks), 2)
-        for model, limits in ((CLOUD, ["--strict-mcp-config", "--tools", ""]), ("gemini-4-neon", ["--mode", "plan", "--sandbox"]), ("gpt-6.3-astra", ["--sandbox", "read-only"])):
+        for model, limits in ((CLOUD, "--strict-mcp-config --tools "), ("gemini-4-neon", f"--sandbox --settings {daemon.AGY_NO_TOOLS}")):
             with self.subTest(model):
                 _, _, argv = self.chat("What are the rules?", citations=[ref], modelMode="manual", modelId=model)
                 mark = re.search(r"<<<REQUEST ([0-9a-f]{16})>>>\nWhat are the rules\?\n<<<END REQUEST \1>>>", argv[0])[1]
                 self.assertLess(argv[0].index("TRAP"), argv[0].index(f"<<<REQUEST {mark}>>>"))
-                self.assertIn(" ".join(limits), argv[0])
+                self.assertIn(limits, argv[0])
+                self.assertTrue(self.empty_folder)
                 _, _, argv = self.chat("What are the rules?", modelMode="manual", modelId=model)
-                self.assertNotIn(" ".join(limits), argv[0] + "|")
+                self.assertNotIn(limits, argv[0])
+                self.assertFalse(self.empty_folder)
+
+    def test_an_app_that_keeps_its_tools_never_gets_document_text(self) -> None:
+        codex = "gpt-6.3-astra"
+        self.st.handle_rpc("settings.save", {"realm": "personal", "settings": {"executeLiveCli": True}})
+        self.topic()
+        rev = self.add("SECRETQUOTE refund within 14 days of purchase.")["docRevision"]
+        ref = {"topicId": "t", "docId": "d", "docRevision": rev, "startChar": 0, "endChar": 20}
+        reply, _, argv = self.chat("policy refund days", citations=[{}, ref], modelMode="manual", modelId=codex)
+        self.assertEqual((reply["executionStatus"], reply["includedCitations"]), ("responded", []))
+        self.assertEqual(reply["rejectedCitations"], [{"index": 0, "reason": "invalid"}, {"index": 1, "reason": "model_has_tools"}])
+        self.assertNotIn("SECRETQUOTE", argv[0])
+        self.harness(primaryId=codex, researchTopics=[{"workspaceId": "ws-a", "topicId": "t"}], researchCloudAllowed=True)
+        reply, _, argv = self.chat("policy refund days")
+        self.assertEqual((reply["modelId"], reply["research"]["status"], self.dry("policy refund days")["status"]), (codex, "withheld_from_cloud", "withheld_from_cloud"))
+        self.assertNotIn("SECRETQUOTE", argv[0])
+        with mock.patch.object(daemon, "detect_cli_binary", lambda n: n):
+            self.assertIsNone(daemon.build_cli_command(codex, "x", answer_only=True))
+
+    def test_the_empty_folder_is_real_and_removed(self) -> None:
+        ok, where, _ = daemon.invoke_cli_bridge(["/bin/sh", "-c", "pwd; ls -A | wc -l"], empty_folder=True)
+        folder, count = where.split()
+        self.assertEqual((ok, count, Path(folder).exists()), (True, "0", False))
 
     def test_a_model_that_did_not_run_received_nothing(self) -> None:
         self.topic()

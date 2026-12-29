@@ -1201,10 +1201,22 @@ def _independent_shadow_safety_verifier(_inp: Any, out: Any) -> bool:
     return True
 
 
+# Deny beats the "always allow" rules a user has saved, and --settings applies to one run only
+AGY_NO_TOOLS = json.dumps({"permissions": {"deny": [f"{tool}(*)" for tool in ("command", "read_file", "write_file", "mcp", "read_url", "execute_url")]}})
+
+
+def may_read_documents(model_id: str) -> bool:
+    """Document text can carry hidden orders, so it only goes to a model whose tools can all be switched off.
+
+    Codex 0.180 keeps its shell in every mode, also read-only: a document could make it read private files into the answer.
+    """
+    return model_id == "local-ollama" or model_id.startswith(("claude-", "gemini-"))
+
+
 def build_cli_command(model_id: str, prompt: str, effort: str = "med", *, answer_only: bool = False) -> list[str] | None:
     """Build an argv list for official first-party subscription CLIs (no shell=True).
 
-    answer_only is for prompts that carry document text: whatever that text says, the app gets no way to change this Mac.
+    answer_only is for prompts that carry document text: the app gets no tools, or no command at all if that is impossible.
     """
     effort_map = {"low": "low", "med": "medium", "high": "high"}
     eff = effort_map.get(effort, "medium")
@@ -1219,13 +1231,13 @@ def build_cli_command(model_id: str, prompt: str, effort: str = "med", *, answer
         bin_path = detect_cli_binary("agy")
         if not bin_path:
             return None
-        return [bin_path, "-p", prompt, "--output-format", "json", "--model", model_id, "--effort", eff, *(["--mode", "plan", "--sandbox"] if answer_only else [])]
+        return [bin_path, "-p", prompt, "--output-format", "json", "--model", model_id, "--effort", eff, *(["--sandbox", "--settings", AGY_NO_TOOLS] if answer_only else [])]
 
     if model_id.startswith(("gpt-", "codex")):
         bin_path = detect_cli_binary("codex")
         if not bin_path:
             return None
-        return [bin_path, "exec", "--json", *(["--sandbox", "read-only"] if answer_only else []), prompt]
+        return None if answer_only else [bin_path, "exec", "--json", prompt]
 
     return None
 
@@ -1921,10 +1933,14 @@ def compute_measured_cost_usd(
     return None, "unknown_pricing"
 
 
-def invoke_cli_bridge(cmd: list[str], timeout_s: float = 60.0) -> tuple[bool, str, dict[str, Any]]:
+def invoke_cli_bridge(cmd: list[str], timeout_s: float = 60.0, *, empty_folder: bool = False) -> tuple[bool, str, dict[str, Any]]:
     """Run an official first-party CLI subprocess safely without shell interpolation and capture measured usage."""
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s, check=False)
+        if empty_folder:
+            with tempfile.TemporaryDirectory() as td:
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s, check=False, cwd=td)
+        else:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s, check=False)
     except subprocess.TimeoutExpired:
         # Never str() this exception: it embeds the full argv, including the prompt
         return False, f"CLI bridge error: timed out after {timeout_s:g}s", {"started": True, "inputTokens": 0, "outputTokens": 0, "reportedCostUsd": None}
@@ -6578,7 +6594,7 @@ class RyleDaemonState:
             if isinstance(got, dict) and sum(len(x["text"]) for x in used) + len(got["text"]) > CITATION_BUDGET_CHARS:
                 got = "over_budget"
             if isinstance(got, dict):
-                used.append(got)
+                used.append({**got, "index": n})
             else:
                 rejected.append({"index": n, "reason": got})
         return used, rejected
@@ -6619,9 +6635,9 @@ class RyleDaemonState:
     def _automatic_excerpts(
         self, realm: str, ws_id: str, harness: dict[str, Any] | None, prompt: str, model_id: str, found: list[tuple[list[dict[str, Any]], dict[str, Any]]]
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        """Excerpts this one model may see. A cloud model gets none unless the harness allows it. found keeps the search for the next attempt."""
+        """Excerpts this one model may see. A cloud model gets none unless the harness allows it and its tools can be switched off. found keeps the search for the next attempt."""
         linked = any(x["workspaceId"] == ws_id for x in (harness or {}).get("researchTopics") or [])
-        if linked and model_id != "local-ollama" and (harness or {}).get("researchCloudAllowed") is not True:
+        if linked and model_id != "local-ollama" and ((harness or {}).get("researchCloudAllowed") is not True or not may_read_documents(model_id)):
             before = found[0][1] if found else {"topicsSearched": [], "skippedTopics": []}
             return [], {**before, "status": "withheld_from_cloud"}
         if not found:
@@ -8052,7 +8068,7 @@ class RyleDaemonState:
             cmd = build_cli_command(target_model, effective_cli_prompt, effort, **({"answer_only": True} if excerpts else {}))
             allow_live_cli = live_cli_allowed(params, rsettings)
             if cmd and allow_live_cli:
-                ok_cli, cli_out, cli_usage = invoke_cli_bridge(cmd)
+                ok_cli, cli_out, cli_usage = invoke_cli_bridge(cmd, **({"empty_folder": True} if excerpts else {}))
                 if ok_cli:
                     content = cli_out
                     dispatch_note = f"cli:{Path(cmd[0]).name}"
@@ -8926,7 +8942,7 @@ class RyleDaemonState:
             ok, models = detect_ollama() if probe else (ollama_ok, ollama_models)
             # Decided per attempt: a harness can start on this Mac and fall back to a cloud model
             automatic, grounding = self._automatic_excerpts(realm, ws_id, route["harness"], prompt, model_id, linked)
-            excerpts = self._fit_excerpts(staged, automatic)
+            excerpts = self._fit_excerpts(staged if may_read_documents(model_id) else [], automatic)
             done = self._run_attempt(
                 model_id,
                 harness_used=harness_used,
@@ -8947,7 +8963,7 @@ class RyleDaemonState:
             received = excerpts if done["dispatched"] or done["status"] == "simulated" else []
             if grounding["status"] == "used" and not received:
                 grounding = {**grounding, "status": "unavailable"}  # no model answered, so nothing was used
-            return {**done, "citations": [{k: v for k, v in x.items() if k != "text"} for x in received], "research": grounding}
+            return {**done, "citations": [{k: v for k, v in x.items() if k not in ("text", "index")} for x in received], "research": grounding}
 
         attempts = [_attempt(target_model)]
         harness = route["harness"] or {}
@@ -8976,6 +8992,8 @@ class RyleDaemonState:
 
         final = attempts[-1]
         included_citations = final["citations"]
+        if not may_read_documents(final["modelId"]):
+            rejected_citations = sorted(rejected_citations + [{"index": x["index"], "reason": "model_has_tools"} for x in staged], key=lambda x: x["index"])
         fell_back = final["modelId"] != target_model
         if fell_back:
             handover = {
