@@ -196,9 +196,10 @@ button {
   position: relative;
   height: 46px;
   flex-shrink: 0;
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  justify-content: space-between;
+  gap: 12px;
   padding: 0 14px;
   border-bottom: 1px solid var(--border-hairline);
   background: color-mix(in srgb, var(--bg-rail) 84%, transparent);
@@ -239,6 +240,30 @@ button {
   align-items: center;
   gap: 8px;
   min-width: 0;
+}
+
+.header-left {
+  justify-self: start;
+}
+
+.header-center {
+  justify-self: center;
+}
+
+.header-right {
+  justify-self: end;
+}
+
+.header-status-btn,
+.header-action-btn {
+  height: 28px;
+  cursor: pointer;
+}
+
+.header-status-btn.compact {
+  width: 28px;
+  padding: 0;
+  justify-content: center;
 }
 
 .brand-lockup {
@@ -326,9 +351,11 @@ button {
 .cmd-k-trigger {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 246px;
   height: 28px;
-  padding: 0 10px;
+  padding: 0 11px;
   border-radius: var(--radius-control);
   border: 1px solid var(--border-hairline);
   background: color-mix(in srgb, var(--bg-surface) 72%, transparent);
@@ -710,7 +737,9 @@ button {
   width: 204px;
   flex-shrink: 0;
   border-right: 1px solid var(--border-hairline);
-  background: color-mix(in srgb, var(--bg-rail) 88%, transparent);
+  background: color-mix(in srgb, var(--bg-rail) 64%, transparent);
+  backdrop-filter: blur(var(--frost-blur));
+  -webkit-backdrop-filter: blur(var(--frost-blur));
   padding: 12px 10px;
   display: flex;
   flex-direction: column;
@@ -791,7 +820,9 @@ button {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  background: color-mix(in srgb, var(--bg-canvas) 82%, transparent);
+  background: color-mix(in srgb, var(--bg-rail) 60%, transparent);
+  backdrop-filter: blur(calc(var(--frost-blur) * 0.8));
+  -webkit-backdrop-filter: blur(calc(var(--frost-blur) * 0.8));
 }
 
 .evals-orient-bar {
@@ -799,7 +830,9 @@ button {
   flex-shrink: 0;
   padding: 7px 18px;
   border-bottom: 1px solid var(--border-hairline);
-  background: color-mix(in srgb, var(--bg-surface) 64%, transparent);
+  background: color-mix(in srgb, var(--bg-surface) 54%, transparent);
+  backdrop-filter: blur(calc(var(--frost-blur) * 0.7));
+  -webkit-backdrop-filter: blur(calc(var(--frost-blur) * 0.7));
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1007,9 +1040,14 @@ button {
 }
 
 .obs-card {
-  background: color-mix(in srgb, var(--bg-surface) 90%, transparent);
+  background: color-mix(in srgb, var(--bg-surface) 74%, transparent);
+  backdrop-filter: blur(calc(var(--frost-blur) * 0.85));
+  -webkit-backdrop-filter: blur(calc(var(--frost-blur) * 0.85));
   border: 1px solid var(--border-hairline);
-  border-radius: 10px;
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--ink-primary) 8%, transparent),
+    0 10px 26px rgba(0, 0, 0, 0.16);
+  border-radius: var(--radius-card);
   padding: 16px;
   display: flex;
   flex-direction: column;
@@ -3008,20 +3046,32 @@ button {
 :root[data-pack="studio-glass"] .pack-card,
 :root[data-pack="studio-glass"] .loop-step,
 :root[data-pack="studio-glass"] .guide-sheet,
-:root[data-pack="studio-glass"] .modal-card {
+:root[data-pack="studio-glass"] .modal-card,
+:root[data-pack="studio-glass"] .sv2-card,
+:root[data-pack="studio-glass"] .sv2-mode-card,
+:root[data-pack="studio-glass"] .sv2-node,
+:root[data-pack="studio-glass"] .sv2-modal,
+:root[data-pack="studio-glass"] .obs-card,
+:root[data-pack="studio-glass"] .obs-policy-row {
   background: rgba(21, 24, 28, 0.72);
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
   border: 1px solid rgba(255, 255, 255, 0.075);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    0 12px 28px rgba(0, 0, 0, 0.24);
   border-radius: 18px;
 }
 
 :root[data-pack="studio-glass"] .ws-drawer,
 :root[data-pack="studio-glass"] .right-drawer,
 :root[data-pack="studio-glass"] .topic-atlas,
-:root[data-pack="studio-glass"] .market-detail-drawer {
-  background: rgba(14, 16, 19, 0.66);
+:root[data-pack="studio-glass"] .market-detail-drawer,
+:root[data-pack="studio-glass"] .sv2-right,
+:root[data-pack="studio-glass"] .sv2-topbar,
+:root[data-pack="studio-glass"] .evals-subnav,
+:root[data-pack="studio-glass"] .evals-topbar {
+  background: rgba(14, 16, 19, 0.62);
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
 }
@@ -3122,7 +3172,12 @@ button {
 :root[data-pack="quarn-obsidian"] .ws-drawer,
 :root[data-pack="quarn-obsidian"] .right-drawer,
 :root[data-pack="quarn-obsidian"] .topic-atlas,
-:root[data-pack="quarn-obsidian"] .market-detail-drawer {
+:root[data-pack="quarn-obsidian"] .market-detail-drawer,
+:root[data-pack="quarn-obsidian"] .sv2-right,
+:root[data-pack="quarn-obsidian"] .sv2-topbar,
+:root[data-pack="quarn-obsidian"] .evals-subnav,
+:root[data-pack="quarn-obsidian"] .evals-topbar,
+:root[data-pack="quarn-obsidian"] .evals-orient-bar {
   background: rgba(9, 10, 12, 0.42);
   backdrop-filter: blur(24px);
   -webkit-backdrop-filter: blur(24px);
@@ -3146,14 +3201,21 @@ button {
 :root[data-pack="quarn-obsidian"] .pack-card,
 :root[data-pack="quarn-obsidian"] .loop-step,
 :root[data-pack="quarn-obsidian"] .guide-sheet,
-:root[data-pack="quarn-obsidian"] .modal-card {
+:root[data-pack="quarn-obsidian"] .modal-card,
+:root[data-pack="quarn-obsidian"] .sv2-card,
+:root[data-pack="quarn-obsidian"] .sv2-mode-card,
+:root[data-pack="quarn-obsidian"] .sv2-node,
+:root[data-pack="quarn-obsidian"] .sv2-modal,
+:root[data-pack="quarn-obsidian"] .obs-card,
+:root[data-pack="quarn-obsidian"] .obs-policy-row,
+:root[data-pack="quarn-obsidian"] .eval-step-card {
   background: rgba(15, 17, 19, 0.46);
   backdrop-filter: blur(26px);
   -webkit-backdrop-filter: blur(26px);
   border: 1px solid rgba(255, 255, 255, 0.048);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.055),
-    0 10px 30px rgba(0, 0, 0, 0.24);
+    inset 0 1px 0 rgba(255, 255, 255, 0.065),
+    0 12px 32px rgba(0, 0, 0, 0.28);
   border-radius: 14px;
 }
 
@@ -3329,8 +3391,13 @@ button {
 :root[data-pack="vexto-slate"] .ws-drawer,
 :root[data-pack="vexto-slate"] .right-drawer,
 :root[data-pack="vexto-slate"] .topic-atlas,
-:root[data-pack="vexto-slate"] .market-detail-drawer {
-  background: rgba(16, 18, 20, 0.64);
+:root[data-pack="vexto-slate"] .market-detail-drawer,
+:root[data-pack="vexto-slate"] .sv2-right,
+:root[data-pack="vexto-slate"] .sv2-topbar,
+:root[data-pack="vexto-slate"] .evals-subnav,
+:root[data-pack="vexto-slate"] .evals-topbar,
+:root[data-pack="vexto-slate"] .evals-orient-bar {
+  background: rgba(16, 18, 20, 0.62);
   backdrop-filter: blur(22px);
   -webkit-backdrop-filter: blur(22px);
   border-color: rgba(255, 255, 255, 0.045);
@@ -3354,13 +3421,20 @@ button {
 :root[data-pack="vexto-slate"] .pack-card,
 :root[data-pack="vexto-slate"] .loop-step,
 :root[data-pack="vexto-slate"] .guide-sheet,
-:root[data-pack="vexto-slate"] .modal-card {
-  background: linear-gradient(180deg, rgba(25, 28, 31, 0.82) 0%, rgba(18, 21, 23, 0.86) 100%);
+:root[data-pack="vexto-slate"] .modal-card,
+:root[data-pack="vexto-slate"] .sv2-card,
+:root[data-pack="vexto-slate"] .sv2-mode-card,
+:root[data-pack="vexto-slate"] .sv2-node,
+:root[data-pack="vexto-slate"] .sv2-modal,
+:root[data-pack="vexto-slate"] .obs-card,
+:root[data-pack="vexto-slate"] .obs-policy-row,
+:root[data-pack="vexto-slate"] .eval-step-card {
+  background: linear-gradient(180deg, rgba(25, 28, 31, 0.78) 0%, rgba(18, 21, 23, 0.84) 100%);
   backdrop-filter: blur(22px);
   -webkit-backdrop-filter: blur(22px);
   border: 1px solid rgba(255, 255, 255, 0.055);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.065),
+    inset 0 1px 0 rgba(255, 255, 255, 0.075),
     0 12px 32px rgba(0, 0, 0, 0.28);
   border-radius: 18px;
 }
@@ -3526,7 +3600,12 @@ button {
 :root[data-pack="alabaster-bloom"] .ws-drawer,
 :root[data-pack="alabaster-bloom"] .right-drawer,
 :root[data-pack="alabaster-bloom"] .topic-atlas,
-:root[data-pack="alabaster-bloom"] .market-detail-drawer {
+:root[data-pack="alabaster-bloom"] .market-detail-drawer,
+:root[data-pack="alabaster-bloom"] .sv2-right,
+:root[data-pack="alabaster-bloom"] .sv2-topbar,
+:root[data-pack="alabaster-bloom"] .evals-subnav,
+:root[data-pack="alabaster-bloom"] .evals-topbar,
+:root[data-pack="alabaster-bloom"] .evals-orient-bar {
   background: rgba(249, 249, 247, 0.66);
   backdrop-filter: blur(22px);
   -webkit-backdrop-filter: blur(22px);
@@ -3551,14 +3630,21 @@ button {
 :root[data-pack="alabaster-bloom"] .pack-card,
 :root[data-pack="alabaster-bloom"] .loop-step,
 :root[data-pack="alabaster-bloom"] .guide-sheet,
-:root[data-pack="alabaster-bloom"] .modal-card {
+:root[data-pack="alabaster-bloom"] .modal-card,
+:root[data-pack="alabaster-bloom"] .sv2-card,
+:root[data-pack="alabaster-bloom"] .sv2-mode-card,
+:root[data-pack="alabaster-bloom"] .sv2-node,
+:root[data-pack="alabaster-bloom"] .sv2-modal,
+:root[data-pack="alabaster-bloom"] .obs-card,
+:root[data-pack="alabaster-bloom"] .obs-policy-row,
+:root[data-pack="alabaster-bloom"] .eval-step-card {
   background: rgba(255, 255, 255, 0.78);
   backdrop-filter: blur(22px);
   -webkit-backdrop-filter: blur(22px);
   border: 1px solid rgba(20, 24, 28, 0.055);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.96),
-    0 8px 24px rgba(18, 24, 32, 0.045);
+    0 10px 26px rgba(18, 24, 32, 0.06);
   border-radius: 20px;
 }
 
@@ -3765,7 +3851,11 @@ button {
 .app-shell[data-wallpaper="on"] .main-stage,
 .app-shell[data-wallpaper="on"] .workspace-grid,
 .app-shell[data-wallpaper="on"] .page-frame,
-.app-shell[data-wallpaper="on"] .research-center {
+.app-shell[data-wallpaper="on"] .research-center,
+.app-shell[data-wallpaper="on"] .sv2-root,
+.app-shell[data-wallpaper="on"] .sv2-left,
+.app-shell[data-wallpaper="on"] .evals-shell,
+.app-shell[data-wallpaper="on"] .evals-main {
   background: transparent !important;
 }
 
@@ -3813,7 +3903,13 @@ button {
 .app-shell[data-wallpaper="on"] .right-drawer,
 .app-shell[data-wallpaper="on"] .topic-atlas,
 .app-shell[data-wallpaper="on"] .verbatim-examiner,
-.app-shell[data-wallpaper="on"] .market-detail-drawer {
+.app-shell[data-wallpaper="on"] .market-detail-drawer,
+.app-shell[data-wallpaper="on"] .sv2-right,
+.app-shell[data-wallpaper="on"] .sv2-topbar,
+.app-shell[data-wallpaper="on"] .sv2-notice,
+.app-shell[data-wallpaper="on"] .evals-subnav,
+.app-shell[data-wallpaper="on"] .evals-topbar,
+.app-shell[data-wallpaper="on"] .evals-orient-bar {
   background: linear-gradient(
     168deg,
     rgba(var(--wp-tint-rgb, 18, 22, 26), 0.14) 0%,
@@ -3843,19 +3939,56 @@ button {
 .app-shell[data-wallpaper="on"] .pack-card,
 .app-shell[data-wallpaper="on"] .loop-step,
 .app-shell[data-wallpaper="on"] .guide-sheet,
-.app-shell[data-wallpaper="on"] .modal-card {
+.app-shell[data-wallpaper="on"] .modal-card,
+.app-shell[data-wallpaper="on"] .sv2-card,
+.app-shell[data-wallpaper="on"] .sv2-mode-card,
+.app-shell[data-wallpaper="on"] .sv2-node,
+.app-shell[data-wallpaper="on"] .sv2-step-nav,
+.app-shell[data-wallpaper="on"] .sv2-map-footer,
+.app-shell[data-wallpaper="on"] .sv2-modal,
+.app-shell[data-wallpaper="on"] .sv2-empty,
+.app-shell[data-wallpaper="on"] .sv2-builtin-item,
+.app-shell[data-wallpaper="on"] .obs-card,
+.app-shell[data-wallpaper="on"] .obs-policy-row,
+.app-shell[data-wallpaper="on"] .eval-step-card {
   background: linear-gradient(
     160deg,
-    rgba(var(--wp-tint-rgb, 24, 28, 34), 0.16) 0%,
-    rgba(13, 16, 20, var(--wp-panel-alpha, 0.44)) 46%,
-    rgba(9, 11, 14, calc(var(--wp-panel-alpha, 0.44) + 0.14)) 100%
+    rgba(16, 20, 25, calc(var(--wp-panel-alpha, 0.44) + 0.14)) 0%,
+    rgba(12, 15, 19, calc(var(--wp-panel-alpha, 0.44) + 0.22)) 52%,
+    rgba(9, 11, 14, calc(var(--wp-panel-alpha, 0.44) + 0.28)) 100%
   );
   backdrop-filter: blur(var(--frost-blur)) saturate(1.28);
   -webkit-backdrop-filter: blur(var(--frost-blur)) saturate(1.28);
-  border-color: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.12);
   box-shadow:
-    inset 0 1px 0 rgba(var(--wp-tint-rgb, 255, 255, 255), 0.18),
-    0 14px 36px rgba(0, 0, 0, 0.32);
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 14px 36px rgba(0, 0, 0, 0.36);
+}
+
+.app-shell[data-wallpaper="on"] .sv2-top-scope,
+.app-shell[data-wallpaper="on"] .sv2-sec-head p,
+.app-shell[data-wallpaper="on"] .sv2-card-sub,
+.app-shell[data-wallpaper="on"] .sv2-hint,
+.app-shell[data-wallpaper="on"] .sv2-muted-note,
+.app-shell[data-wallpaper="on"] .sv2-label,
+.app-shell[data-wallpaper="on"] .sv2-tier-label,
+.app-shell[data-wallpaper="on"] .sv2-step-pill,
+.app-shell[data-wallpaper="on"] .sv2-step-meta,
+.app-shell[data-wallpaper="on"] .sv2-try-strip {
+  color: rgba(226, 232, 240, 0.78);
+}
+
+.app-shell[data-wallpaper="on"] .sv2-sec-head h3,
+.app-shell[data-wallpaper="on"] .sv2-top-title strong {
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+}
+
+.app-shell[data-wallpaper="on"] .sv2-card.selected,
+.app-shell[data-wallpaper="on"] .sv2-node.active {
+  border-color: rgba(255, 255, 255, 0.22);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.26),
+    0 18px 42px rgba(0, 0, 0, 0.42);
 }
 
 .app-shell[data-wallpaper="on"] .turn-assistant,
@@ -3892,7 +4025,19 @@ button {
 :root[data-pack="alabaster-bloom"] .app-shell[data-wallpaper="on"] .verbatim-examiner,
 :root[data-pack="sumi-bone"] .app-shell[data-wallpaper="on"] .verbatim-examiner,
 :root[data-pack="alabaster-bloom"] .app-shell[data-wallpaper="on"] .market-detail-drawer,
-:root[data-pack="sumi-bone"] .app-shell[data-wallpaper="on"] .market-detail-drawer {
+:root[data-pack="sumi-bone"] .app-shell[data-wallpaper="on"] .market-detail-drawer,
+:root[data-pack="alabaster-bloom"] .app-shell[data-wallpaper="on"] .sv2-right,
+:root[data-pack="sumi-bone"] .app-shell[data-wallpaper="on"] .sv2-right,
+:root[data-pack="alabaster-bloom"] .app-shell[data-wallpaper="on"] .sv2-topbar,
+:root[data-pack="sumi-bone"] .app-shell[data-wallpaper="on"] .sv2-topbar,
+:root[data-pack="alabaster-bloom"] .app-shell[data-wallpaper="on"] .sv2-notice,
+:root[data-pack="sumi-bone"] .app-shell[data-wallpaper="on"] .sv2-notice,
+:root[data-pack="alabaster-bloom"] .app-shell[data-wallpaper="on"] .evals-subnav,
+:root[data-pack="sumi-bone"] .app-shell[data-wallpaper="on"] .evals-subnav,
+:root[data-pack="alabaster-bloom"] .app-shell[data-wallpaper="on"] .evals-topbar,
+:root[data-pack="sumi-bone"] .app-shell[data-wallpaper="on"] .evals-topbar,
+:root[data-pack="alabaster-bloom"] .app-shell[data-wallpaper="on"] .evals-orient-bar,
+:root[data-pack="sumi-bone"] .app-shell[data-wallpaper="on"] .evals-orient-bar {
   background: linear-gradient(
     168deg,
     rgba(255, 255, 255, calc(var(--wp-panel-alpha, 0.44) + 0.1)) 0%,
@@ -3914,17 +4059,68 @@ button {
 :root[data-pack="alabaster-bloom"] .app-shell[data-wallpaper="on"] .ladder-row-card,
 :root[data-pack="sumi-bone"] .app-shell[data-wallpaper="on"] .ladder-row-card,
 :root[data-pack="alabaster-bloom"] .app-shell[data-wallpaper="on"] .pack-card,
-:root[data-pack="sumi-bone"] .app-shell[data-wallpaper="on"] .pack-card {
+:root[data-pack="sumi-bone"] .app-shell[data-wallpaper="on"] .pack-card,
+:root[data-pack="alabaster-bloom"] .app-shell[data-wallpaper="on"] .sv2-card,
+:root[data-pack="sumi-bone"] .app-shell[data-wallpaper="on"] .sv2-card,
+:root[data-pack="alabaster-bloom"] .app-shell[data-wallpaper="on"] .sv2-mode-card,
+:root[data-pack="sumi-bone"] .app-shell[data-wallpaper="on"] .sv2-mode-card,
+:root[data-pack="alabaster-bloom"] .app-shell[data-wallpaper="on"] .sv2-node,
+:root[data-pack="sumi-bone"] .app-shell[data-wallpaper="on"] .sv2-node,
+:root[data-pack="alabaster-bloom"] .app-shell[data-wallpaper="on"] .sv2-step-nav,
+:root[data-pack="sumi-bone"] .app-shell[data-wallpaper="on"] .sv2-step-nav,
+:root[data-pack="alabaster-bloom"] .app-shell[data-wallpaper="on"] .sv2-map-footer,
+:root[data-pack="sumi-bone"] .app-shell[data-wallpaper="on"] .sv2-map-footer,
+:root[data-pack="alabaster-bloom"] .app-shell[data-wallpaper="on"] .sv2-modal,
+:root[data-pack="sumi-bone"] .app-shell[data-wallpaper="on"] .sv2-modal,
+:root[data-pack="alabaster-bloom"] .app-shell[data-wallpaper="on"] .sv2-empty,
+:root[data-pack="sumi-bone"] .app-shell[data-wallpaper="on"] .sv2-empty,
+:root[data-pack="alabaster-bloom"] .app-shell[data-wallpaper="on"] .sv2-builtin-item,
+:root[data-pack="sumi-bone"] .app-shell[data-wallpaper="on"] .sv2-builtin-item,
+:root[data-pack="alabaster-bloom"] .app-shell[data-wallpaper="on"] .obs-card,
+:root[data-pack="sumi-bone"] .app-shell[data-wallpaper="on"] .obs-card,
+:root[data-pack="alabaster-bloom"] .app-shell[data-wallpaper="on"] .obs-policy-row,
+:root[data-pack="sumi-bone"] .app-shell[data-wallpaper="on"] .obs-policy-row,
+:root[data-pack="alabaster-bloom"] .app-shell[data-wallpaper="on"] .eval-step-card,
+:root[data-pack="sumi-bone"] .app-shell[data-wallpaper="on"] .eval-step-card {
   background: linear-gradient(
     160deg,
-    rgba(255, 255, 255, calc(var(--wp-panel-alpha, 0.44) + 0.16)) 0%,
-    rgba(var(--wp-tint-rgb, 246, 246, 244), 0.14) 55%,
-    rgba(246, 247, 245, calc(var(--wp-panel-alpha, 0.44) + 0.28)) 100%
+    rgba(255, 255, 255, calc(var(--wp-panel-alpha, 0.44) + 0.34)) 0%,
+    rgba(246, 247, 245, calc(var(--wp-panel-alpha, 0.44) + 0.38)) 100%
   );
-  border-color: rgba(255, 255, 255, 0.62);
+  border-color: rgba(255, 255, 255, 0.72);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.92),
-    0 12px 30px rgba(18, 24, 32, 0.1);
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    0 12px 30px rgba(18, 24, 32, 0.12);
+}
+
+:root[data-pack="alabaster-bloom"] .app-shell[data-wallpaper="on"] .sv2-top-scope,
+:root[data-pack="sumi-bone"] .app-shell[data-wallpaper="on"] .sv2-top-scope,
+:root[data-pack="alabaster-bloom"] .app-shell[data-wallpaper="on"] .sv2-sec-head p,
+:root[data-pack="sumi-bone"] .app-shell[data-wallpaper="on"] .sv2-sec-head p,
+:root[data-pack="alabaster-bloom"] .app-shell[data-wallpaper="on"] .sv2-card-sub,
+:root[data-pack="sumi-bone"] .app-shell[data-wallpaper="on"] .sv2-card-sub,
+:root[data-pack="alabaster-bloom"] .app-shell[data-wallpaper="on"] .sv2-hint,
+:root[data-pack="sumi-bone"] .app-shell[data-wallpaper="on"] .sv2-hint,
+:root[data-pack="alabaster-bloom"] .app-shell[data-wallpaper="on"] .sv2-muted-note,
+:root[data-pack="sumi-bone"] .app-shell[data-wallpaper="on"] .sv2-muted-note,
+:root[data-pack="alabaster-bloom"] .app-shell[data-wallpaper="on"] .sv2-label,
+:root[data-pack="sumi-bone"] .app-shell[data-wallpaper="on"] .sv2-label,
+:root[data-pack="alabaster-bloom"] .app-shell[data-wallpaper="on"] .sv2-tier-label,
+:root[data-pack="sumi-bone"] .app-shell[data-wallpaper="on"] .sv2-tier-label,
+:root[data-pack="alabaster-bloom"] .app-shell[data-wallpaper="on"] .sv2-step-pill,
+:root[data-pack="sumi-bone"] .app-shell[data-wallpaper="on"] .sv2-step-pill,
+:root[data-pack="alabaster-bloom"] .app-shell[data-wallpaper="on"] .sv2-step-meta,
+:root[data-pack="sumi-bone"] .app-shell[data-wallpaper="on"] .sv2-step-meta,
+:root[data-pack="alabaster-bloom"] .app-shell[data-wallpaper="on"] .sv2-try-strip,
+:root[data-pack="sumi-bone"] .app-shell[data-wallpaper="on"] .sv2-try-strip {
+  color: rgba(20, 24, 28, 0.72);
+}
+
+:root[data-pack="alabaster-bloom"] .app-shell[data-wallpaper="on"] .sv2-sec-head h3,
+:root[data-pack="sumi-bone"] .app-shell[data-wallpaper="on"] .sv2-sec-head h3,
+:root[data-pack="alabaster-bloom"] .app-shell[data-wallpaper="on"] .sv2-top-title strong,
+:root[data-pack="sumi-bone"] .app-shell[data-wallpaper="on"] .sv2-top-title strong {
+  text-shadow: 0 1px 2px rgba(255, 255, 255, 0.65);
 }
 
 .wallpaper-grid {
@@ -4466,7 +4662,7 @@ button {
   height: 100%;
   min-height: 0;
   width: 100%;
-  background: var(--bg-canvas);
+  background: transparent;
   color: var(--ink-body);
 }
 
@@ -4476,7 +4672,9 @@ button {
   gap: 12px;
   padding: 10px 18px;
   border-bottom: 1px solid var(--border-hairline);
-  background: color-mix(in srgb, var(--bg-surface) 78%, transparent);
+  background: color-mix(in srgb, var(--bg-rail) 64%, transparent);
+  backdrop-filter: blur(calc(var(--frost-blur) * 0.8));
+  -webkit-backdrop-filter: blur(calc(var(--frost-blur) * 0.8));
   flex-shrink: 0;
 }
 
@@ -4628,7 +4826,7 @@ button {
   flex-direction: column;
   min-width: 340px;
   min-height: 0;
-  background: var(--bg-canvas);
+  background: transparent;
 }
 
 .sv2-step-nav {
@@ -4637,9 +4835,12 @@ button {
   gap: 4px;
   margin: 14px 18px 10px;
   padding: 4px;
-  border-radius: 11px;
+  border-radius: var(--radius-control);
   border: 1px solid var(--border-hairline);
-  background: var(--bg-recessed);
+  background: color-mix(in srgb, var(--bg-recessed) 66%, transparent);
+  backdrop-filter: blur(calc(var(--frost-blur) * 0.7));
+  -webkit-backdrop-filter: blur(calc(var(--frost-blur) * 0.7));
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--ink-primary) 5%, transparent);
   flex-shrink: 0;
 }
 
@@ -4724,15 +4925,24 @@ button {
 .sv2-card {
   border-radius: var(--radius-card);
   border: 1px solid var(--border-hairline);
-  background: var(--bg-surface);
+  background: color-mix(in srgb, var(--bg-surface) 74%, transparent);
+  backdrop-filter: blur(calc(var(--frost-blur) * 0.85));
+  -webkit-backdrop-filter: blur(calc(var(--frost-blur) * 0.85));
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--ink-primary) 8%, transparent),
+    0 10px 26px rgba(0, 0, 0, 0.16);
   padding: 13px 15px;
   display: flex;
   flex-direction: column;
   gap: 12px;
+  transition: border-color 150ms ease, box-shadow 150ms ease, background 150ms ease;
 }
 
 .sv2-card.selected {
   border-color: var(--border-strong);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--ink-primary) 13%, transparent),
+    0 14px 34px rgba(0, 0, 0, 0.24);
 }
 
 .sv2-card.muted {
@@ -5046,7 +5256,9 @@ button {
   padding: 20px;
   border-radius: var(--radius-card);
   border: 1px dashed var(--border-strong);
-  background: var(--bg-recessed);
+  background: color-mix(in srgb, var(--bg-recessed) 62%, transparent);
+  backdrop-filter: blur(calc(var(--frost-blur) * 0.7));
+  -webkit-backdrop-filter: blur(calc(var(--frost-blur) * 0.7));
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -5111,9 +5323,9 @@ button {
 
 .sv2-builtin-item {
   padding: 10px 12px;
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   border: 1px solid var(--border-hairline);
-  background: var(--bg-recessed);
+  background: color-mix(in srgb, var(--bg-recessed) 64%, transparent);
 }
 
 .sv2-mode-grid {
@@ -5125,9 +5337,14 @@ button {
 .sv2-mode-card {
   text-align: left;
   padding: 12px;
-  border-radius: 11px;
+  border-radius: var(--radius-card);
   border: 1px solid var(--border-hairline);
-  background: var(--bg-surface);
+  background: color-mix(in srgb, var(--bg-surface) 74%, transparent);
+  backdrop-filter: blur(calc(var(--frost-blur) * 0.85));
+  -webkit-backdrop-filter: blur(calc(var(--frost-blur) * 0.85));
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--ink-primary) 8%, transparent),
+    0 8px 22px rgba(0, 0, 0, 0.16);
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -5185,7 +5402,9 @@ button {
   flex-direction: column;
   min-width: 300px;
   min-height: 0;
-  background: var(--bg-recessed);
+  background: color-mix(in srgb, var(--bg-recessed) 58%, transparent);
+  backdrop-filter: blur(var(--frost-blur));
+  -webkit-backdrop-filter: blur(var(--frost-blur));
 }
 
 .sv2-right-head {
@@ -5299,10 +5518,15 @@ button {
   max-width: 210px;
   text-align: left;
   padding: 9px 12px;
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   border: 1px solid var(--border-hairline);
-  background: var(--bg-surface);
-  transition: border-color 140ms ease, opacity 140ms ease;
+  background: color-mix(in srgb, var(--bg-surface) 78%, transparent);
+  backdrop-filter: blur(calc(var(--frost-blur) * 0.75));
+  -webkit-backdrop-filter: blur(calc(var(--frost-blur) * 0.75));
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--ink-primary) 8%, transparent),
+    0 8px 22px rgba(0, 0, 0, 0.18);
+  transition: border-color 140ms ease, opacity 140ms ease, box-shadow 140ms ease;
 }
 
 .sv2-node.active {
@@ -5343,7 +5567,9 @@ button {
   gap: 8px;
   padding: 10px 16px;
   border-top: 1px solid var(--border-hairline);
-  background: var(--bg-surface);
+  background: color-mix(in srgb, var(--bg-surface) 66%, transparent);
+  backdrop-filter: blur(calc(var(--frost-blur) * 0.75));
+  -webkit-backdrop-filter: blur(calc(var(--frost-blur) * 0.75));
   font-size: 12px;
   color: var(--ink-body);
   min-height: 40px;
@@ -5373,9 +5599,14 @@ button {
 .sv2-modal {
   width: 100%;
   max-width: 520px;
-  border-radius: 16px;
+  border-radius: var(--radius-window);
   border: 1px solid var(--border-strong);
-  background: var(--bg-surface);
+  background: color-mix(in srgb, var(--bg-surface) 88%, transparent);
+  backdrop-filter: blur(var(--frost-blur));
+  -webkit-backdrop-filter: blur(var(--frost-blur));
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--ink-primary) 10%, transparent),
+    0 24px 60px rgba(0, 0, 0, 0.42);
   padding: 18px;
   display: flex;
   flex-direction: column;

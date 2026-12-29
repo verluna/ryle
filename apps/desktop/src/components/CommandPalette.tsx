@@ -33,7 +33,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const actions = useMemo<CommandAction[]>(() => {
     const navs: { tab: NavTab; label: string }[] = [
       { tab: 'workspaces', label: 'Go to Workspaces' },
-      { tab: 'agents', label: 'Go to Agents & Routing' },
+      { tab: 'agents', label: 'Go to Harnesses & Routing' },
       { tab: 'evals', label: 'Go to Evals Studio' },
       { tab: 'connections', label: 'Go to Connections & MCP' },
       { tab: 'market', label: 'Go to Ryle Market' },
