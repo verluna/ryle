@@ -2,7 +2,7 @@ import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'rea
 import { CommandPalette } from './components/CommandPalette';
 import { FloatingWidgetView } from './components/FloatingWidgetView';
 import { OnboardingModal } from './components/OnboardingModal';
-import { BrandLogo } from './components/icons/BrandLogos';
+import { BrandLogo, inferModelBrand } from './components/icons/BrandLogos';
 import { WorkspaceFavicon } from './components/icons/RyleGlyphs';
 import {
   IconAgents,
@@ -494,7 +494,7 @@ export const App: React.FC = () => {
               }));
             }
           };
-          appendToTarget([userTurn, { id: streamId, role: 'assistant', modelName: 'Streaming...', brand: 'ollama', timestamp: ts, content: '', requestId: userTurn.id }]);
+          appendToTarget([userTurn, { id: streamId, role: 'assistant', modelId: 'auto', modelName: 'Routing...', brand: 'ryle', timestamp: ts, content: '', requestId: userTurn.id }]);
           const reply = await ryleClient.sendChatStream(
             {
               workspaceId: wsId,
@@ -927,8 +927,8 @@ export const App: React.FC = () => {
                     id: streamId,
                     role: 'assistant',
                     modelId: modelId || 'auto',
-                    modelName: modelId === 'auto' ? 'Local Ollama' : modelId,
-                    brand: 'ollama',
+                    modelName: modelId === 'auto' ? 'Auto Routing' : modelId,
+                    brand: inferModelBrand(modelId || 'auto', modelId === 'auto' ? 'Auto Routing' : modelId, 'ryle'),
                     timestamp: ts,
                     content: '',
                     requestId: userTurn.id,

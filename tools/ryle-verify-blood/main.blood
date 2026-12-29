@@ -1,0 +1,358 @@
+namespace ryle_verify
+
+@derive(std.Json, std.Eq)
+pub struct LevelResult {
+    pub id: str
+    pub title: str
+    pub status: str
+    pub exit_code: u64
+    pub elapsed_ms: u64
+    pub summary: str
+    pub detail: str
+}
+
+@derive(std.Json, std.Eq)
+pub struct EcosystemReport {
+    pub app: str
+    pub mode: str
+    pub repo: str
+    pub evidence_dir: str
+    pub overall_status: str
+    pub passed: u64
+    pub failed: u64
+    pub total: u64
+    pub total_elapsed_ms: u64
+    pub levels: Vec<LevelResult>
+}
+
+pub struct ParsedArgs {
+    pub mode: str
+    pub repo: str
+    pub evidence_dir: str
+}
+
+pub struct ShellSpec {
+    pub id: str
+    pub title: str
+    pub cwd: str
+    pub script: str
+    pub timeout_s: u64
+}
+
+pub fn parse_cli_args(args: Vec<str>) -> ParsedArgs {
+    let mode = if args.len() > 0 { args[0].clone() } else { "doctor" }
+    let repo = "."
+    let evidence_dir = "/tmp/ryle-verify-evidence"
+    let i: u64 = 1
+    while i < args.len() {
+        let cur = args[i].clone()
+        if cur == "--repo" && i + 1 < args.len() {
+            repo = args[i + 1].clone()
+            i += 2
+        } else if cur == "--evidence" && i + 1 < args.len() {
+            evidence_dir = args[i + 1].clone()
+            i += 2
+        } else {
+            i += 1
+        }
+    }
+    ParsedArgs { mode, repo, evidence_dir }
+}
+
+pub fn exit_to_u64(status: std.sys.Exit) -> u64 {
+    match status {
+        .Code { code } => code.to_u64(),
+        .Signal { number } => 128 + number.to_u64(),
+        .Unknown => 255,
+    }
+}
+
+pub fn trim_tail(text: str, max_len: u64) -> str {
+    let cleaned = text.trim()
+    if cleaned.len() <= max_len {
+        return cleaned
+    }
+    let start = cleaned.floor_char_boundary(cleaned.len() - max_len)
+    cleaned[start..cleaned.len()].clone()
+}
+
+pub fn build_report(mode: str, repo: str, evidence_dir: str, move levels: Vec<LevelResult>) -> EcosystemReport {
+    let passed: u64 = 0
+    let failed: u64 = 0
+    let total_elapsed_ms: u64 = 0
+    for i in 0..levels.len() {
+        let item = levels[i]
+        total_elapsed_ms += item.elapsed_ms
+        if item.status == "pass" {
+            passed += 1
+        } else {
+            failed += 1
+        }
+    }
+    let overall_status = if failed == 0 && levels.len() > 0 { "pass" } else { "fail" }
+    EcosystemReport {
+        app: "ryle",
+        mode: mode.clone(),
+        repo: repo.clone(),
+        evidence_dir: evidence_dir.clone(),
+        overall_status,
+        passed,
+        failed,
+        total: levels.len(),
+        total_elapsed_ms,
+        levels,
+    }
+}
+
+pub fn render_markdown(report: EcosystemReport) -> str {
+    let out = "# Ryle Ecosystem Verification Report\n\n"
+    out.push("- **Mode:** ")
+    out.push(report.mode)
+    out.push("\n- **Overall:** ")
+    out.push(report.overall_status)
+    out.push(" (")
+    std.text.push_u64(mut out, report.passed)
+    out.push("/")
+    std.text.push_u64(mut out, report.total)
+    out.push(" passed, ")
+    std.text.push_u64(mut out, report.total_elapsed_ms)
+    out.push(" ms)\n- **Repo:** `")
+    out.push(report.repo)
+    out.push("`\n- **Evidence:** `")
+    out.push(report.evidence_dir)
+    out.push("`\n\n| Level | Status | Time (ms) | Summary |\n|---|---|---:|---|\n")
+    for i in 0..report.levels.len() {
+        let lv = report.levels[i]
+        out.push("| ")
+        out.push(lv.title)
+        out.push(" | ")
+        out.push(lv.status)
+        out.push(" | ")
+        std.text.push_u64(mut out, lv.elapsed_ms)
+        out.push(" | ")
+        out.push(lv.summary)
+        out.push(" |\n")
+    }
+    out
+}
+
+priv fn run_shell(spec: ShellSpec) -> LevelResult needs { std.sys.Process } {
+    let args: Vec<str> = []
+    args.push("-c")
+    args.push(spec.script.clone())
+    let cmd = std.sys.Command {
+        program: "/bin/bash",
+        args,
+        cwd: spec.cwd.clone(),
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Capture,
+        timeout_ns: spec.timeout_s * 1000000000,
+    }
+    let res = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => {
+            return LevelResult {
+                id: spec.id.clone(),
+                title: spec.title.clone(),
+                status: "fail",
+                exit_code: 127,
+                elapsed_ms: 0,
+                summary: "Command failed to launch or timed out",
+                detail: "IoError executing shell check",
+            }
+        }
+    }
+    let code = exit_to_u64(res.status)
+    let combined = if res.stderr.trim().is_empty() {
+        res.stdout.clone()
+    } else if res.stdout.trim().is_empty() {
+        res.stderr.clone()
+    } else {
+        "${res.stdout}\n${res.stderr}"
+    }
+    let tail = trim_tail(combined, 600)
+    if code == 0 && !res.timed_out {
+        LevelResult {
+            id: spec.id.clone(),
+            title: spec.title.clone(),
+            status: "pass",
+            exit_code: 0,
+            elapsed_ms: res.elapsed_ms,
+            summary: "Verified OK",
+            detail: tail,
+        }
+    } else {
+        let sum = if res.timed_out { "Timed out" } else { "Failed with non-zero exit code" }
+        LevelResult {
+            id: spec.id.clone(),
+            title: spec.title.clone(),
+            status: "fail",
+            exit_code: code,
+            elapsed_ms: res.elapsed_ms,
+            summary: sum,
+            detail: tail,
+        }
+    }
+}
+
+priv fn check_path(repo: str, rel: str, label: str) -> LevelResult needs { std.sys.Fs } {
+    let full = std.path.join(repo, rel)
+    let ok = std.sys.Fs.exists(full) ?? false
+    if ok {
+        LevelResult {
+            id: label.clone(),
+            title: label.clone(),
+            status: "pass",
+            exit_code: 0,
+            elapsed_ms: 0,
+            summary: "Present",
+            detail: full,
+        }
+    } else {
+        LevelResult {
+            id: label.clone(),
+            title: label.clone(),
+            status: "fail",
+            exit_code: 1,
+            elapsed_ms: 0,
+            summary: "Missing required artifact",
+            detail: full,
+        }
+    }
+}
+
+priv fn run_doctor(repo: str) -> Vec<LevelResult> needs { std.sys.Fs, std.sys.Process } {
+    let out: Vec<LevelResult> = []
+    out.push(check_path(repo, "contracts/rpc.schema.json", "Contract Schema"))
+    out.push(check_path(repo, "src/ryle/daemon.py", "Daemon Source"))
+    out.push(check_path(repo, "src/ryle/rag_index.py", "Research SQLite Index"))
+    out.push(check_path(repo, "apps/desktop/src/views/ResearchView.tsx", "Research Studio UI"))
+    out.push(check_path(repo, "apps/desktop/src/views/TerminalView.tsx", "Terminal PTY UI"))
+    out.push(check_path(repo, ".agents/skills/verify-ryle/scripts/live_ecosystem_probe.py", "Live Ecosystem Probe"))
+    out.push(run_shell(ShellSpec {
+        id: "toolchains",
+        title: "Local Toolchains",
+        cwd: repo.clone(),
+        script: "command -v python3 >/dev/null && command -v node >/dev/null && command -v cargo >/dev/null && command -v agent-browser >/dev/null",
+        timeout_s: 15,
+    }))
+    out
+}
+
+priv fn run_ecosystem(repo: str, evidence_dir: str) -> Vec<LevelResult> needs { std.sys.Process } {
+    let out: Vec<LevelResult> = []
+    out.push(run_shell(ShellSpec {
+        id: "level1_kernel",
+        title: "L1: Kernel & Security Suite (ryle doctor)",
+        cwd: repo.clone(),
+        script: "./ryle doctor --run-tests",
+        timeout_s: 120,
+    }))
+    out.push(run_shell(ShellSpec {
+        id: "level2_desktop",
+        title: "L2: Desktop Typecheck, Unit Tests & Bundle",
+        cwd: std.path.join(repo, "apps/desktop"),
+        script: "npx tsc --noEmit && npm test && npm run build",
+        timeout_s: 90,
+    }))
+    out.push(run_shell(ShellSpec {
+        id: "level3_rust_pty",
+        title: "L3: Rust Host & Terminal PTY Tests",
+        cwd: std.path.join(repo, "apps/desktop/src-tauri"),
+        script: "cargo test",
+        timeout_s: 120,
+    }))
+    out.push(run_shell(ShellSpec {
+        id: "level4_live_rpc",
+        title: "L4: Live Isolated Daemon & Full-Stack RPC Matrix",
+        cwd: repo.clone(),
+        script: "python3 .agents/skills/verify-ryle/scripts/live_ecosystem_probe.py --mode rpc --evidence '${evidence_dir}'",
+        timeout_s: 120,
+    }))
+    out.push(run_shell(ShellSpec {
+        id: "level5_live_ui",
+        title: "L5: Live UI Cohesion, Model Logos & Terminal QA",
+        cwd: repo.clone(),
+        script: "python3 .agents/skills/verify-ryle/scripts/live_ecosystem_probe.py --mode ui --evidence '${evidence_dir}'",
+        timeout_s: 120,
+    }))
+    out.push(run_shell(ShellSpec {
+        id: "level6_bundle_hygiene",
+        title: "L6: macOS Bundle Signature & Em-Dash Hygiene",
+        cwd: repo.clone(),
+        script: "python3 -c \"import pathlib, sys; roots = [pathlib.Path('src/ryle'), pathlib.Path('apps/desktop/src')]; bad = [str(p) for r in roots for p in r.rglob('*') if p.is_file() and p.suffix in {'.py', '.ts', '.tsx', '.css'} and '\\u2014' in p.read_text(encoding='utf-8', errors='ignore')]; print('EM_DASH_CLEAN' if not bad else f'EM_DASH_FOUND:{bad}'); sys.exit(1 if bad else 0)\" && if [ -d apps/desktop/dist-macos/Ryle.app ]; then codesign --verify --deep --strict apps/desktop/dist-macos/Ryle.app; fi",
+        timeout_s: 30,
+    }))
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let parsed = parse_cli_args(args)
+    let levels = if parsed.mode == "all" || parsed.mode == "ecosystem" {
+        std.sys.Fs.make_dir_all(parsed.evidence_dir)?
+        run_ecosystem(parsed.repo, parsed.evidence_dir)
+    } else {
+        run_doctor(parsed.repo)
+    }
+    let report = build_report(parsed.mode, parsed.repo, parsed.evidence_dir, move levels)
+    let md = render_markdown(report)
+    std.sys.Stdio.write_out(md)?
+    if parsed.mode == "all" || parsed.mode == "ecosystem" {
+        let json_path = std.path.join(parsed.evidence_dir, "report.json")
+        let md_path = std.path.join(parsed.evidence_dir, "SUMMARY.md")
+        let encoded = std.json.encode(report)
+        std.sys.write_text(json_path, encoded)?
+        std.sys.write_text(md_path, md)?
+    }
+    if report.overall_status == "pass" { 0 } else { 1 }
+}
+
+test "parse_cli_args handles doctor and ecosystem flags" {
+    let a: Vec<str> = []
+    a.push("all")
+    a.push("--repo")
+    a.push("/tmp/demo")
+    a.push("--evidence")
+    a.push("/tmp/ev")
+    let p = parse_cli_args(a)
+    assert p.mode == "all"
+    assert p.repo == "/tmp/demo"
+    assert p.evidence_dir == "/tmp/ev"
+}
+
+test "build_report computes pass and fail totals accurately" {
+    let items: Vec<LevelResult> = []
+    items.push(LevelResult {
+        id: "l1",
+        title: "L1",
+        status: "pass",
+        exit_code: 0,
+        elapsed_ms: 120,
+        summary: "ok",
+        detail: "",
+    })
+    items.push(LevelResult {
+        id: "l2",
+        title: "L2",
+        status: "fail",
+        exit_code: 1,
+        elapsed_ms: 45,
+        summary: "bad",
+        detail: "err",
+    })
+    let rep = build_report("all", ".", "/tmp/ev", move items)
+    assert rep.overall_status == "fail"
+    assert rep.passed == 1
+    assert rep.failed == 1
+    assert rep.total == 2
+    assert rep.total_elapsed_ms == 165
+    let md = render_markdown(rep)
+    assert md.contains("1/2 passed")
+    let js = std.json.encode(rep)
+    assert js.contains("\"overall_status\":\"fail\"")
+}
+
+test "trim_tail bounds long output cleanly" {
+    let s = trim_tail("  abcdef  ", 4)
+    assert s == "cdef"
+}

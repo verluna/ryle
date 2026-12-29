@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChatMarkdown } from '../components/ChatMarkdown';
-import { BrandLogo } from '../components/icons/BrandLogos';
+import { BrandLogo, inferModelBrand } from '../components/icons/BrandLogos';
 import { RYLE_GLYPHS, RyleGlyphSvg, WorkspaceFavicon, pickDefaultGlyph } from '../components/icons/RyleGlyphs';
 import { liveRyleClient, type WorkspaceFileEntry } from '../transport/liveClient';
 import { useLocalVoice } from '../utils/useLocalVoice';
@@ -1094,10 +1094,10 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                         <div className="handover-row">
                           <div className="handover-main">
                             <span className="handover-dot" />
-                            <BrandLogo brand={turn.handover.fromBrand} size={14} />
+                            <BrandLogo brand={inferModelBrand(turn.handover.fromName, undefined, turn.handover.fromBrand)} size={14} />
                             <span>{turn.handover.fromName}</span>
                             <span>to</span>
-                            <BrandLogo brand={turn.handover.toBrand} size={14} />
+                            <BrandLogo brand={inferModelBrand(turn.handover.toName, undefined, turn.handover.toBrand)} size={14} />
                             <strong style={{ color: 'var(--ink-primary)', fontWeight: 500 }}>
                               {turn.handover.toName}
                             </strong>
@@ -1140,7 +1140,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                     )}
 
                     <div className="turn-meta">
-                      {turn.brand && <BrandLogo brand={turn.brand} size={15} />}
+                      <BrandLogo brand={inferModelBrand(turn.modelId, turn.modelName, turn.brand)} size={15} />
                       <span className="turn-model-name">{turn.modelName}</span>
                       {turn.executionStatus === 'failed' && (
                         <span className="mono-tag warn" style={{ fontSize: 10 }}>Failed · not billed</span>

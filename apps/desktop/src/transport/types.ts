@@ -92,6 +92,25 @@ export function isPassingTurnStatus(status?: ChatTurn['executionStatus']): boole
   return status === 'completed' || status === 'responded';
 }
 
+export function inferModelBrand(
+  modelId?: string,
+  modelName?: string,
+  explicitBrand?: BrandId
+): BrandId {
+  const combined = `${modelId || ''} ${modelName || ''}`.trim().toLowerCase();
+  if (combined) {
+    if (combined.includes('claude') || combined.includes('anthropic')) return 'claude';
+    if (combined.includes('gemini') || combined.includes('gemma') || combined.includes('google') || combined.includes('agy')) return 'gemini';
+    if (combined.includes('gpt') || combined.includes('codex') || combined.includes('openai') || combined.includes('astra')) return 'openai';
+    if (combined.includes('deepseek')) return 'deepseek';
+    if (combined.includes('mistral')) return 'mistral';
+    if (combined.includes('intellect') || combined.includes('prime')) return 'prime';
+    if (combined.includes('ollama') || combined.includes('qwen') || combined.includes('llama') || combined.includes('local')) return 'ollama';
+    if (combined === 'auto' || combined.startsWith('auto ')) return 'ryle';
+  }
+  return explicitBrand || 'ryle';
+}
+
 export interface ChatCitationRef {
   topicId: string;
   docId: string;

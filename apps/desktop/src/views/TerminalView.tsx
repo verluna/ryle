@@ -2,15 +2,17 @@ import React, { useEffect, useRef, useState } from 'react';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
+import { BrandLogo, type BrandId } from '../components/icons/BrandLogos';
+import { liveRyleClient } from '../transport/liveClient';
 import type { PackId, Workspace } from '../transport/types';
 
 type Tool = 'codex' | 'agy' | 'claude' | 'shell';
 type Invoke = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
-const TOOLS: { id: Tool; label: string }[] = [
-  { id: 'codex', label: 'Codex' },
-  { id: 'agy', label: 'Gemini' },
-  { id: 'claude', label: 'Claude' },
+const TOOLS: { id: Tool; label: string; brand?: BrandId }[] = [
+  { id: 'codex', label: 'Codex', brand: 'openai' },
+  { id: 'agy', label: 'Gemini', brand: 'gemini' },
+  { id: 'claude', label: 'Claude', brand: 'claude' },
   { id: 'shell', label: 'Shell' },
 ];
 
@@ -24,13 +26,23 @@ interface Session {
   host: HTMLDivElement;
 }
 
-const invoke = (window as unknown as { __TAURI_INTERNALS__?: { invoke?: Invoke } }).__TAURI_INTERNALS__?.invoke;
+function getTauriInvoke(): Invoke | null {
+  const internals = (window as unknown as { __TAURI_INTERNALS__?: { invoke?: Invoke } }).__TAURI_INTERNALS__;
+  if (!internals?.invoke) return null;
+  return <T,>(cmd: string, args?: Record<string, unknown>) => internals.invoke!<T>(cmd, args);
+}
 
 // Kept outside React, so programs keep running and drawing while another tab is open
 let sessions: Session[] = [];
 let lastActive: number | null = null;
 let notify: () => void = () => {};
-const ready = invoke ? invoke('terminal_close_all').catch(() => {}) : null;
+let closedOld = false;
+
+async function ensureReady(inv: Invoke): Promise<void> {
+  if (closedOld) return;
+  closedOld = true;
+  await inv('terminal_close_all').catch(() => {});
+}
 
 /** Theme colors can be mixed or see-through. A canvas turns any of them into the plain color xterm needs. */
 function themeFrom(el: HTMLElement) {
@@ -48,8 +60,15 @@ function themeFrom(el: HTMLElement) {
   return { background, foreground, cursor: foreground, cursorAccent: background, selectionBackground: `${foreground}40` };
 }
 
-async function openSession(tool: Tool, label: string, cwd: string, area: HTMLElement): Promise<number> {
-  await ready;
+function decodeReadBytes(raw: unknown): Uint8Array {
+  if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
+  if (ArrayBuffer.isView(raw)) return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+  if (Array.isArray(raw)) return new Uint8Array(raw);
+  return new Uint8Array(0);
+}
+
+async function openSession(inv: Invoke, tool: Tool, label: string, cwd: string, area: HTMLElement): Promise<number> {
+  await ensureReady(inv);
   await document.fonts.load('13px "IBM Plex Mono"').catch(() => {});
   const host = document.createElement('div');
   host.className = 'term-host';
@@ -69,7 +88,7 @@ async function openSession(tool: Tool, label: string, cwd: string, area: HTMLEle
 
   let id: number;
   try {
-    id = await invoke!<number>('terminal_open', { tool, cwd, cols: term.cols, rows: term.rows });
+    id = await inv<number>('terminal_open', { tool, cwd, cols: term.cols, rows: term.rows });
   } catch (err) {
     term.dispose();
     host.remove();
@@ -80,12 +99,25 @@ async function openSession(tool: Tool, label: string, cwd: string, area: HTMLEle
 
   let queue: Promise<unknown> = Promise.resolve(); // one write at a time, so keys never arrive out of order
   const send = (data: string) => {
-    if (!session.ended) queue = queue.then(() => invoke!('terminal_write', { id, data })).catch(() => {});
+    if (!session.ended) queue = queue.then(() => inv('terminal_write', { id, data })).catch(() => {});
   };
   term.onData(send);
-  term.onResize(({ cols, rows }) => void invoke!('terminal_resize', { id, cols, rows }).catch(() => {}));
+  term.onResize(({ cols, rows }) => void inv('terminal_resize', { id, cols, rows }).catch(() => {}));
   term.attachCustomKeyEventHandler((e) => {
     if (e.ctrlKey && !e.metaKey) e.stopPropagation(); // Ctrl+K belongs to the program here, Cmd+K still opens Ryle's palette
+    if (e.metaKey && e.type === 'keydown' && e.key.toLowerCase() === 'c' && term.hasSelection()) {
+      void navigator.clipboard?.writeText(term.getSelection()).catch(() => {});
+      return false;
+    }
+    if (e.metaKey && e.type === 'keydown' && e.key.toLowerCase() === 'v') {
+      void navigator.clipboard
+        ?.readText()
+        .then((txt) => {
+          if (txt) send(txt);
+        })
+        .catch(() => {});
+      return false;
+    }
     if (e.key === 'Enter' && e.shiftKey) {
       e.preventDefault();
       if (e.type === 'keydown') send('\n'); // new line instead of sending the prompt
@@ -97,7 +129,8 @@ async function openSession(tool: Tool, label: string, cwd: string, area: HTMLEle
   void (async () => {
     try {
       for (;;) {
-        const bytes = new Uint8Array(await invoke!<ArrayBuffer>('terminal_read', { id }));
+        const raw = await inv<ArrayBuffer | number[]>('terminal_read', { id });
+        const bytes = decodeReadBytes(raw);
         if (!bytes.length) break;
         await new Promise<void>((done) => term.write(bytes, done));
       }
@@ -106,7 +139,7 @@ async function openSession(tool: Tool, label: string, cwd: string, area: HTMLEle
     }
     if (!sessions.includes(session)) return;
     session.ended = true;
-    const code = await invoke!<number | null>('terminal_close', { id }).catch(() => null);
+    const code = await inv<number | null>('terminal_close', { id }).catch(() => null);
     term.write(`\r\n\x1b[2m[Ended${code ? ` with code ${code}` : ''}]\x1b[0m\x1b[?25l`);
     notify();
   })();
@@ -114,8 +147,9 @@ async function openSession(tool: Tool, label: string, cwd: string, area: HTMLEle
 }
 
 function closeSession(s: Session) {
+  const inv = getTauriInvoke();
   sessions = sessions.filter((x) => x !== s);
-  if (!s.ended) void invoke!('terminal_close', { id: s.id }).catch(() => {});
+  if (!s.ended && inv) void inv('terminal_close', { id: s.id }).catch(() => {});
   s.term.dispose();
   s.host.remove();
 }
@@ -124,10 +158,14 @@ const folderKey = (wsId: string) => `ryle.terminalFolder.${wsId}`;
 
 function savedFolder(ws: Workspace): string {
   try {
-    return localStorage.getItem(folderKey(ws.id)) || (ws.repoType === 'local' ? ws.repoLabel : '');
+    const saved = localStorage.getItem(folderKey(ws.id));
+    if (saved && saved.trim()) return saved.trim();
   } catch {
-    return ws.repoType === 'local' ? ws.repoLabel : '';
+    // ignore storage errors
   }
+  if (ws.repoType === 'local' && ws.repoLabel.trim()) return ws.repoLabel.trim();
+  if (liveRyleClient.defaultWorkspacePath) return liveRyleClient.defaultWorkspacePath;
+  return '~';
 }
 
 export const TerminalView: React.FC<{ workspace: Workspace; activePack: PackId }> = ({ workspace, activePack }) => {
@@ -135,9 +173,11 @@ export const TerminalView: React.FC<{ workspace: Workspace; activePack: PackId }
   const [, redraw] = useState(0);
   const [activeId, setActiveId] = useState<number | null>(lastActive);
   const [cwd, setCwd] = useState(() => savedFolder(workspace));
+  const [pickingDir, setPickingDir] = useState(false);
   const [confirmId, setConfirmId] = useState<number | null>(null);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState('');
+  const inv = getTauriInvoke();
   const active = sessions.find((s) => s.id === activeId) ?? sessions[sessions.length - 1];
   lastActive = active?.id ?? null;
 
@@ -173,13 +213,37 @@ export const TerminalView: React.FC<{ workspace: Workspace; activePack: PackId }
     return () => cancelAnimationFrame(frame);
   }, [activePack]);
 
+  const handleBrowseFolder = async () => {
+    if (pickingDir) return;
+    setPickingDir(true);
+    setError('');
+    try {
+      const picked = await liveRyleClient.pickDirectory();
+      if (picked.ok && picked.path) {
+        setCwd(picked.path);
+        try {
+          localStorage.setItem(folderKey(workspace.id), picked.path);
+        } catch {
+          // ignore
+        }
+      } else if (!picked.cancelled && picked.reason) {
+        setError(picked.reason);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not open folder picker.');
+    } finally {
+      setPickingDir(false);
+    }
+  };
+
   const start = async (tool: Tool, label: string) => {
-    if (!areaRef.current || starting) return;
+    const currentInvoke = getTauriInvoke();
+    if (!currentInvoke || !areaRef.current || starting) return;
     setStarting(true);
     setError('');
     try {
-      const folder = cwd.trim();
-      const id = await openSession(tool, label, folder, areaRef.current);
+      const folder = cwd.trim() || '~';
+      const id = await openSession(currentInvoke, tool, label, folder, areaRef.current);
       try {
         localStorage.setItem(folderKey(workspace.id), folder);
       } catch {
@@ -208,9 +272,26 @@ export const TerminalView: React.FC<{ workspace: Workspace; activePack: PackId }
           spellCheck={false}
           onChange={(e) => setCwd(e.target.value)}
         />
+        <button
+          type="button"
+          className="mini-btn term-start"
+          disabled={pickingDir || !liveRyleClient.isLive}
+          title="Pick a local folder via Finder"
+          onClick={() => void handleBrowseFolder()}
+        >
+          {pickingDir ? '...' : 'Browse'}
+        </button>
         {TOOLS.map((t) => (
-          <button key={t.id} type="button" className="mini-btn term-start" disabled={!invoke || starting || !cwd.trim()} onClick={() => void start(t.id, t.label)}>
-            + {t.label}
+          <button
+            key={t.id}
+            type="button"
+            className="mini-btn term-start"
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
+            disabled={!inv || starting || !cwd.trim()}
+            onClick={() => void start(t.id, t.label)}
+          >
+            {t.brand ? <BrandLogo brand={t.brand} size={13} /> : null}
+            <span>+ {t.label}</span>
           </button>
         ))}
       </div>
@@ -241,15 +322,25 @@ export const TerminalView: React.FC<{ workspace: Workspace; activePack: PackId }
         </div>
       )}
 
-      {error && <div className="term-note term-error" role="alert">{error}</div>}
+      {error && (
+        <div className="term-note term-error" role="alert">
+          {error}
+        </div>
+      )}
       {!sessions.length && (
         <div className="term-note">
-          {invoke
-            ? 'Choose a folder, then start a program. It runs with your own account and settings, just like in Terminal.'
+          {inv
+            ? 'Click + Codex, + Gemini, + Claude, or + Shell to open an interactive session in the selected folder.'
             : 'Terminals work only in the Ryle Mac app, not in a browser.'}
         </div>
       )}
-      <div ref={areaRef} className="term-area" />
+      <div
+        ref={areaRef}
+        className="term-area"
+        onMouseDown={() => {
+          active?.term.focus();
+        }}
+      />
       <div className="term-note">Ryle's routing, spending limit and checks do not apply to programs in this tab.</div>
     </div>
   );

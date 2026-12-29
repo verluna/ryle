@@ -134,10 +134,13 @@ export function inferBrand(text: string, fallback: BrandId = 'mcp'): BrandId {
   if (s.includes('huggingface')) return 'huggingface';
   if (s.includes('mistral')) return 'mistral';
   if (s.includes('deepseek')) return 'deepseek';
+  if (s.includes('intellect') || s.includes('prime')) return 'prime';
   if (s.includes('python') || s.includes('uvx') || s.includes('uv ')) return 'python';
   if (s.includes('npx') || s.includes('node')) return 'node';
   return fallback;
 }
+
+export { inferModelBrand } from '../../transport/types';
 
 export const BrandLogo: React.FC<BrandLogoProps> = ({ brand, size = 18, className }) => {
   const props = {
@@ -145,6 +148,7 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({ brand, size = 18, classNam
     height: size,
     viewBox: '0 0 24 24',
     fill: 'none',
+    'data-brand': brand,
     className,
     style: { flexShrink: 0, display: 'inline-block' } as React.CSSProperties,
   };
