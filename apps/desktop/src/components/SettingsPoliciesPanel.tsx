@@ -83,7 +83,7 @@ export const SettingsPoliciesPanel: React.FC<SettingsPoliciesPanelProps> = ({
         if (activeRealmRef.current !== reqRealm) return;
         if (m.running && m.selfIp) setMeshNote(`Tailnet active: ${m.selfIp} (${m.onlinePeers.length} online peer(s))`);
         else if (m.installed) setMeshNote('Tailscale installed but idle');
-        else setMeshNote('Tailscale not installed (optional via Ryle Market)');
+        else setMeshNote('Tailscale not installed (optional)');
         const rp = m.remotePeer as { peerUrl?: string; identityVerified?: boolean; verifiedDaemonId?: string } | undefined;
         if (rp?.peerUrl) setPeerUrl(rp.peerUrl);
         setPeerVerifiedId(rp?.identityVerified && rp?.verifiedDaemonId ? rp.verifiedDaemonId : null);
@@ -347,7 +347,7 @@ export const SettingsPoliciesPanel: React.FC<SettingsPoliciesPanelProps> = ({
               <div style={{ fontSize: 12, fontFamily: 'var(--font-mono)', color: 'var(--ink-muted)' }}>{profileDir}</div>
             </div>
             <button type="button" className="mini-btn primary" style={{ height: 28, padding: '0 12px' }} onClick={onToggleRealm}>
-              {realm === 'personal' ? 'Individual -> Switch to Work' : 'Work -> Switch to Individual'}
+              {realm === 'personal' ? 'Personal -> Switch to Work' : 'Work -> Switch to Personal'}
             </button>
           </div>
 
@@ -530,7 +530,7 @@ export const SettingsPoliciesPanel: React.FC<SettingsPoliciesPanelProps> = ({
                 <span className="mono-tag pass">macOS Native Live</span>
               </div>
               <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
-                macOS Native Speech works out of the box. Install Parakeet MLX or whisper.cpp from Ryle Market to unlock 100% offline Apple Silicon engines.
+                macOS Native Speech works out of the box. Check Connections -&gt; Local Tools for Parakeet MLX or whisper.cpp commands to unlock 100% offline Apple Silicon engines.
               </div>
             </div>
             <div className="seg-group">
@@ -543,7 +543,7 @@ export const SettingsPoliciesPanel: React.FC<SettingsPoliciesPanelProps> = ({
                   key={v.id}
                   type="button"
                   disabled={!v.ready}
-                  title={v.ready ? `Use ${v.label}` : 'Install from Ryle Market to enable this offline engine'}
+                  title={v.ready ? `Use ${v.label}` : 'See Connections -> Local Tools to install this offline engine'}
                   className={`seg-btn ${settings.voiceEngine === v.id ? 'active' : ''}`}
                   onClick={() => void update({ voiceEngine: v.id }, `Voice engine: ${v.label}`)}
                 >

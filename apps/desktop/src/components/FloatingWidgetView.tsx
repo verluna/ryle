@@ -116,9 +116,9 @@ export const FloatingWidgetView: React.FC<FloatingWidgetViewProps> = ({
             className="mini-btn"
             style={{ height: 22, padding: '0 7px', fontSize: 10.5 }}
             onClick={onToggleRealm}
-            title="Switch Individual / Work realm"
+            title="Switch Personal / Work realm"
           >
-            {realm === 'personal' ? 'Individual' : 'Work'}
+            {realm === 'personal' ? 'Personal' : 'Work'}
           </button>
           <button
             type="button"
@@ -157,7 +157,7 @@ export const FloatingWidgetView: React.FC<FloatingWidgetViewProps> = ({
             <span className={`status-dot ${daemonLive ? 'pass' : 'warn'}`} style={{ marginRight: 5 }} />
             {daemonLive ? 'Daemon Live' : 'Demo'}
           </span>
-          <span title="Send destination">{realm === 'personal' ? 'Individual' : 'Work'} / {activeThreadTitle}</span>
+          <span title="Send destination">{realm === 'personal' ? 'Personal' : 'Work'} / {activeThreadTitle}</span>
           <span>{cloudAllowed ? 'Cloud allowed' : 'Local only'}</span>
         </div>
       </div>

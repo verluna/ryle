@@ -918,8 +918,8 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
             >
               <IconSidebarLeft size={15} />
             </button>
-            <span className="chat-breadcrumb" title={`${realm === 'personal' ? 'Individual' : 'Work'} / ${activeWorkspace.name} / ${activeThreadTitle}`}>
-              <span style={{ color: 'var(--ink-muted)', fontSize: 12 }}>{realm === 'personal' ? 'Individual' : 'Work'}</span>
+            <span className="chat-breadcrumb" title={`${realm === 'personal' ? 'Personal' : 'Work'} / ${activeWorkspace.name} / ${activeThreadTitle}`}>
+              <span style={{ color: 'var(--ink-muted)', fontSize: 12 }}>{realm === 'personal' ? 'Personal' : 'Work'}</span>
               <span style={{ color: 'var(--ink-muted)', margin: '0 5px' }}>/</span>
               <span className="chat-thread-title">{activeWorkspace.name}</span>
               <span style={{ color: 'var(--ink-muted)', margin: '0 5px' }}>/</span>
@@ -1740,10 +1740,10 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
           </form>
           <div
             className="composer-dest-caption"
-            title={`${realm === 'personal' ? 'Individual' : 'Work'} / ${activeWorkspace.name} / ${activeThreadTitle}`}
+            title={`${realm === 'personal' ? 'Personal' : 'Work'} / ${activeWorkspace.name} / ${activeThreadTitle}`}
           >
             <span className="composer-dest-path">
-              {realm === 'personal' ? 'Individual' : 'Work'} / {activeWorkspace.name} / {activeThreadTitle}
+              {realm === 'personal' ? 'Personal' : 'Work'} / {activeWorkspace.name} / {activeThreadTitle}
             </span>
             <span className="composer-dest-mode">
               {selectedModel.id === 'local-ollama' ? 'Local only' : 'Local-first'}
@@ -1797,7 +1797,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                 <div className="hairline-panel">
                   <div className="hairline-row" style={{ padding: '9px 12px', fontSize: 12 }}>
                     <span>Realm</span>
-                    <span className="mono-tag pass">{realm === 'personal' ? 'Individual' : 'Work'}</span>
+                    <span className="mono-tag pass">{realm === 'personal' ? 'Personal' : 'Work'}</span>
                   </div>
                   <div className="hairline-row" style={{ padding: '9px 12px', fontSize: 12 }}>
                     <span>Workspace</span>

@@ -19,7 +19,6 @@ import {
 import { liveRyleClient as ryleClient } from './transport/liveClient';
 import type {
   BootstrapPayload,
-  CapabilityLevel,
   ChatTurn,
   DepthMode,
   EffortLevel,
@@ -65,6 +64,7 @@ export const App: React.FC = () => {
   const [data, setData] = useState<BootstrapPayload | null>(null);
   const [realm, setRealm] = useState<RealmId>('personal');
   const [activeTab, setActiveTab] = useState<NavTab>('workspaces');
+  const [connectionsSection, setConnectionsSection] = useState<'models' | 'mcp' | 'secrets' | 'tools'>('models');
   const [activeWorkspaceId, setActiveWorkspaceId] = useState('ws-acme');
   const [railExpanded, setRailExpanded] = useState(false);
 
@@ -210,19 +210,21 @@ export const App: React.FC = () => {
   const activeRealmRef = useRef<RealmId>(realm);
   activeRealmRef.current = realm;
 
-  const refreshBootstrap = (targetRealm: RealmId, retryOnCold = false) => {
-    void ryleClient.bootstrap(targetRealm).then((payload) => {
+  const refreshBootstrap = (targetRealm: RealmId, retryOnCold = false): Promise<void> => {
+    return ryleClient.bootstrap(targetRealm).then((payload) => {
       if (activeRealmRef.current !== targetRealm) return;
       setData(payload);
       setDaemonLive(ryleClient.isLive);
       const inRealm = payload.workspaces.filter((w) => w.realm === targetRealm);
-      if (inRealm[0]) setActiveWorkspaceId(inRealm[0].id);
+      if (inRealm[0]) {
+        setActiveWorkspaceId((cur) => (inRealm.some((w) => w.id === cur) ? cur : inRealm[0].id));
+      }
       if (retryOnCold && isNativeDesktop && !ryleClient.isLive) {
         window.setTimeout(() => {
-          if (activeRealmRef.current === targetRealm) refreshBootstrap(targetRealm, false);
+          if (activeRealmRef.current === targetRealm) void refreshBootstrap(targetRealm, false);
         }, 650);
       }
-    });
+    }).catch(() => {});
   };
 
   useEffect(() => {
@@ -636,15 +638,15 @@ export const App: React.FC = () => {
             <span>Widget</span>
           </button>
 
-          {/* Silent Individual Realm + 1-Click Work Realm */}
+          {/* Silent Personal Realm + 1-Click Work Realm */}
           <button
             type="button"
             className="realm-pill"
-            title="Switch between separate Individual and Work profile folders"
+            title="Switch between separate Personal and Work profile folders"
             onClick={() => setRealm((r) => (r === 'personal' ? 'work' : 'personal'))}
           >
             <span className="realm-dot" />
-            <span>{realm === 'personal' ? 'Individual' : 'Work'}</span>
+            <span>{realm === 'personal' ? 'Personal' : 'Work'}</span>
           </button>
         </div>
       </header>
@@ -661,7 +663,10 @@ export const App: React.FC = () => {
                   type="button"
                   className={`rail-btn ${activeTab === item.id ? 'active' : ''}`}
                   title={item.label}
-                  onClick={() => setActiveTab(item.id)}
+                  onClick={() => {
+                    if (item.id === 'connections') setConnectionsSection('models');
+                    setActiveTab(item.id);
+                  }}
                 >
                   <Icon size={17} />
                   {railExpanded && <span className="rail-label">{item.label}</span>}
@@ -1072,17 +1077,27 @@ export const App: React.FC = () => {
               ollamaModels={data.ollamaModels}
               depth={activeDepth}
               savedHarnesses={data.savedHarnesses}
+              activeHarnessesRevision={data.activeHarnessesRevision ?? 0}
               repoGroups={data.repoGroups ?? []}
               onSelectWorkspace={setActiveWorkspaceId}
-              onSaveHarnesses={async (next) => {
-                const res = await ryleClient.saveUiState('activeHarnesses', next);
+              onSaveHarnesses={async (next, expectedRevision) => {
+                const res = await ryleClient.saveUiState('activeHarnesses', next, { expectedRevision, realm });
                 if (res.ok) {
-                  setData((prev) => (prev ? { ...prev, savedHarnesses: next } : prev));
+                  setData((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          savedHarnesses: next,
+                          activeHarnessesRevision: res.activeHarnessesRevision ?? (prev.activeHarnessesRevision ?? 0) + 1,
+                        }
+                      : prev
+                  );
                 }
                 return res;
               }}
+              onReloadHarnesses={() => refreshBootstrap(realm)}
               onSaveRepoGroups={async (next) => {
-                const res = await ryleClient.saveUiState('repoGroups', next);
+                const res = await ryleClient.saveUiState('repoGroups', next, { realm });
                 if (res.ok) {
                   setData((prev) => (prev ? { ...prev, repoGroups: next } : prev));
                 }
@@ -1116,73 +1131,34 @@ export const App: React.FC = () => {
 
           {activeTab === 'connections' && (
             <ConnectionsView
-              key={`${realm}:${activeWorkspace.id}`}
+              key={`${realm}:${activeWorkspace.id}:${connectionsSection}`}
               realm={realm}
               workspaceId={activeWorkspace.id}
               workspaceName={activeWorkspace.name}
               ollamaModels={data.ollamaModels}
               savedHarnesses={data.savedHarnesses ?? []}
+              initialSection={connectionsSection}
               onNavigateTab={setActiveTab}
             />
           )}
 
           {activeTab === 'market' && (
             <MarketView
-              packs={data.marketPacks}
-              onInstallPack={async (pack) => {
-                const manifestText = JSON.stringify({
-                  id: pack.id,
-                  title: pack.title,
-                  author: pack.author,
-                  version: pack.version,
-                  commands: pack.commands ?? [],
-                  permissions: pack.permissions ?? '',
-                });
-                const res = await ryleClient.installMarketPack(pack.id, manifestText);
-                if (res.sha256Verified && res.hygienePassed) {
-                  setData((prev) => {
-                    if (!prev) return prev;
-                    const wiredId = `market-${pack.id}`;
-                    const exists = prev.connectors.some((c) => c.id === wiredId);
-                    const nextConnectors = exists
-                      ? prev.connectors
-                      : [
-                          ...prev.connectors,
-                          {
-                            id: wiredId,
-                            section: (pack.kind === 'skills' ? 'skills' : 'apps') as 'skills' | 'apps',
-                            name: pack.title,
-                            subtitle: `${pack.summary} (installed from Market; disabled until enabled)`,
-                            brand: pack.brand,
-                            capability: 'disabled' as CapabilityLevel,
-                            scope: 'local' as const,
-                          },
-                        ];
-                    return {
-                      ...prev,
-                      connectors: nextConnectors,
-                      marketPacks: prev.marketPacks.map((p) =>
-                        p.id === pack.id ? { ...p, installed: true } : p
-                      ),
-                    };
-                  });
-                }
-                return res;
+              key={`${realm}:${activeWorkspace.id}`}
+              realm={realm}
+              workspaceId={activeWorkspace.id}
+              workspaceName={activeWorkspace.name}
+              workspaces={data.workspaces}
+              activePack={activePack}
+              onNavigateTab={(tab) => {
+                if (tab === 'connections') setConnectionsSection('mcp');
+                setActiveTab(tab);
               }}
-              onUninstallPack={async (pack) => {
-                await ryleClient.uninstallMarketPack(pack.id);
-                setData((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        connectors: prev.connectors.filter((c) => c.id !== `market-${pack.id}`),
-                        marketPacks: prev.marketPacks.map((p) =>
-                          p.id === pack.id ? { ...p, installed: false } : p
-                        ),
-                      }
-                    : prev
-                );
+              onOpenLocalTools={() => {
+                setConnectionsSection('tools');
+                setActiveTab('connections');
               }}
+              onRefreshState={() => refreshBootstrap(realm)}
             />
           )}
 

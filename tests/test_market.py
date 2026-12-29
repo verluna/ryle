@@ -1179,5 +1179,74 @@ class TestVoiceHardening(unittest.TestCase):
         self.assertEqual((code, len(text)), (0, daemon.TRANSCRIPT_MAX_BYTES))
 
 
+class TestAstraFinalFourGaps(unittest.TestCase):
+    def test_profiles_root_symlink_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            real_root = Path(td).resolve() / "real-profiles"
+            real_root.mkdir()
+            link_root = Path(td).resolve() / "linked-profiles"
+            link_root.symlink_to(real_root)
+            with self.assertRaisesRegex(ValueError, "profiles folder is a link"):
+                daemon.resolve_realm_dir("personal", base_dir=link_root)
+            d = daemon.RyleDaemonState(base_dir=link_root, live_dispatch=False)
+            with self.assertRaisesRegex(ValueError, "profiles folder is a link"):
+                with d._realm_folder("personal", "evals", create=True):
+                    pass
+
+    def test_skills_set_enabled_refuses_stale_expected_sha256(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td).resolve()
+            d = daemon.RyleDaemonState(base_dir=base, live_dispatch=False)
+            d.handle_rpc("state.save", {"realm": "personal", "key": "workspaces", "value": [{"id": "ws-a", "name": "A", "realm": "personal"}]})
+            d.handle_rpc("market.installPack", {"realm": "personal", "workspaceId": "ws-a", "packId": "plain-writing"})
+            listed = d.handle_rpc("skills.list", {"realm": "personal", "workspaceId": "ws-a"})
+            sha1 = listed["skills"][0]["contentSha256"]
+            self.assertTrue(sha1)
+            skill_file = base / "personal" / "skills" / "ws-a" / "plain-writing" / "SKILL.md"
+            skill_file.write_text("Updated rules after review.", encoding="utf-8")
+            refused = d.handle_rpc("skills.setEnabled", {"realm": "personal", "workspaceId": "ws-a", "skillId": "plain-writing", "enabled": True, "expectedSha256": sha1})
+            self.assertFalse(refused["ok"])
+            self.assertEqual(refused["status"], "modified_needs_reapproval")
+            listed2 = d.handle_rpc("skills.list", {"realm": "personal", "workspaceId": "ws-a"})
+            ok = d.handle_rpc("skills.setEnabled", {"realm": "personal", "workspaceId": "ws-a", "skillId": "plain-writing", "enabled": True, "expectedSha256": listed2["skills"][0]["contentSha256"]})
+            self.assertTrue(ok["ok"])
+
+    def test_interrupted_staging_cleanup_preserves_foreign_file(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td).resolve()
+            d = daemon.RyleDaemonState(base_dir=base, live_dispatch=False)
+            d.handle_rpc("state.save", {"realm": "personal", "key": "workspaces", "value": [{"id": "ws-a", "name": "A", "realm": "personal"}]})
+            folder = base / "personal" / "skills" / "ws-a" / "plain-writing"
+            folder.mkdir(parents=True)
+            stage = folder / ".deadbeef.tmp"
+            stage.write_text("user foreign file", encoding="utf-8")
+            rec = {"kind": "skills", "state": "pending", "installId": "deadbeef", "target": {"skillId": "plain-writing"}, "inode": stage.stat().st_ino + 999999}
+            d._clear_staging("personal", "ws-a", rec)
+            self.assertTrue(stage.exists())
+            self.assertEqual(stage.read_text(encoding="utf-8"), "user foreign file")
+
+    def test_concurrent_eval_edit_during_uninstall_is_not_lost(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td).resolve()
+            d = daemon.RyleDaemonState(base_dir=base, live_dispatch=False)
+            d.handle_rpc("state.save", {"realm": "personal", "key": "workspaces", "value": [{"id": "ws-a", "name": "A", "realm": "personal"}]})
+            d.handle_rpc("market.installPack", {"realm": "personal", "workspaceId": "ws-a", "packId": "exact-answers"})
+            orig_paired = d._paired_doc
+            calls = {"n": 0}
+
+            def racing_paired(realm: str, ws_id: str):
+                calls["n"] += 1
+                doc = orig_paired(realm, ws_id)
+                if calls["n"] == 2:
+                    doc["cases"][0]["input"]["prompt"] = "Outside user edit during uninstall"
+                return doc
+
+            with mock.patch.object(d, "_paired_doc", side_effect=racing_paired):
+                with self.assertRaisesRegex(ValueError, "changed during uninstall"):
+                    d.handle_rpc("market.uninstallPack", {"realm": "personal", "workspaceId": "ws-a", "packId": "exact-answers"})
+            after = orig_paired("personal", "ws-a")
+            self.assertEqual(len(after["cases"]), 6)
+
+
 if __name__ == "__main__":
     unittest.main()

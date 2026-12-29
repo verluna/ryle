@@ -765,7 +765,10 @@ def resolve_realm_dir(realm: str, *, base_dir: Path | None = None) -> Path:
     """Return an isolated profile directory for a validated realm."""
     if realm not in VALID_REALMS:
         raise ValueError(f"Unsupported realm '{realm}'. Must be one of: {sorted(VALID_REALMS)}")
-    root = (base_dir or (Path.home() / ".ryle" / "profiles")).expanduser().resolve()
+    raw_root = (base_dir or (Path.home() / ".ryle" / "profiles")).expanduser()
+    if raw_root.is_symlink() or (base_dir is None and raw_root.parent.is_symlink()):
+        raise ValueError("The profiles folder is a link, so Ryle will not use it.")
+    root = raw_root.resolve()
     target = root / realm
     if target.is_symlink():  # a link could lead into the other realm
         raise ValueError(f"The {realm} profile folder is a link, so Ryle will not use it.")
@@ -6560,7 +6563,9 @@ class RyleDaemonState:
             fd = os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder)
             with os.fdopen(fd, "wb") as fh:
                 fh.write(data)
-                rec["inode"] = os.fstat(fd).st_ino
+                info = os.fstat(fd)
+                rec["inode"] = info.st_ino
+                rec["dev"] = info.st_dev
             self._write_realm_state_unlocked(realm, st)
             try:
                 os.link(stage, "SKILL.md", src_dir_fd=folder, dst_dir_fd=folder)
@@ -6570,10 +6575,13 @@ class RyleDaemonState:
             os.unlink(stage, dir_fd=folder)
 
     def _clear_staging(self, realm: str, ws_id: str, rec: dict[str, Any] | None) -> None:
-        """Remove the temporary file of an interrupted install. Its random name is in the record, so it cannot be anyone else's."""
-        if rec and rec["kind"] == "skills" and rec.get("state") == "pending":
+        """Remove the temporary file of an interrupted install only if its inode still proves this install created it."""
+        if rec and rec["kind"] == "skills" and rec.get("state") == "pending" and rec.get("inode") is not None:
+            stage = f".{rec['installId']}.tmp"
             with suppress(OSError), self._realm_folder(realm, "skills", ws_id, rec["target"]["skillId"]) as folder:
-                os.unlink(f".{rec['installId']}.tmp", dir_fd=folder)
+                info = os.lstat(stage, dir_fd=folder)
+                if stat.S_ISREG(info.st_mode) and info.st_nlink in (1, 2) and info.st_ino == rec["inode"] and (rec.get("dev") is None or info.st_dev == rec["dev"]):
+                    os.unlink(stage, dir_fd=folder)
 
     def _rpc_market_uninstall(self, params: dict[str, Any]) -> dict[str, Any]:
         realm = self._exact_params(params, {"realm", "workspaceId", "packId"}, {"confirmModified", "confirmToken"})
@@ -6612,8 +6620,11 @@ class RyleDaemonState:
                     self._delete_grant_unlocked(realm, ws_id, voided, grant.get("revision") or 1, grant_id=rec["target"]["grantId"])
                 elif live:
                     doc = self._paired_doc(realm, ws_id)
-                    gone = {i for i, digest in live["now"].items() if digest == rec["digests"][i]}
-                    kept = sorted(set(live["now"]) - gone)
+                    fresh = {c["id"]: _digest(c) for c in doc["cases"] if isinstance(c, dict) and c.get("id") in rec["digests"]}
+                    if fresh != live["now"]:
+                        raise ValueError("The eval file changed during uninstall. Nothing was removed. Try again.")
+                    gone = {i for i, digest in fresh.items() if digest == rec["digests"][i]}
+                    kept = sorted(set(fresh) - gone)
                     if gone:
                         self._write_eval_file(realm, f"{ws_id}_paired.json", {**doc, "cases": [c for c in doc["cases"] if not (isinstance(c, dict) and c.get("id") in gone)]})
                 if live:
@@ -6634,11 +6645,29 @@ class RyleDaemonState:
         try:
             with self._realm_folder(realm, "skills", ws_id) as parent:
                 with self._realm_folder(realm, "skills", ws_id, skill_id) as folder:
-                    if hashlib.sha256(self._plain_bytes(folder, "SKILL.md")).hexdigest() != reviewed:
-                        raise ValueError("SKILL.md was changed just now. Nothing was removed. Try again.")
-                    os.unlink("SKILL.md", dir_fd=folder)
+                    fd = os.open("SKILL.md", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+                    try:
+                        if fcntl is not None:
+                            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        info = os.fstat(fd)
+                        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                            raise PermissionError("not a plain file")
+                        raw = os.read(fd, 4 * SKILL_MAX_CHARS + 1024)
+                        if hashlib.sha256(raw).hexdigest() != reviewed:
+                            raise ValueError("SKILL.md was changed just now. Nothing was removed. Try again.")
+                        cur = os.lstat("SKILL.md", dir_fd=folder)
+                        if (cur.st_dev, cur.st_ino, cur.st_size, cur.st_mtime_ns) != (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns):
+                            raise ValueError("SKILL.md was changed just now. Nothing was removed. Try again.")
+                        os.unlink("SKILL.md", dir_fd=folder)
+                    finally:
+                        if fcntl is not None:
+                            with suppress(OSError):
+                                fcntl.flock(fd, fcntl.LOCK_UN)
+                        os.close(fd)
                 with suppress(OSError):  # other files in the folder belong to the user
                     os.rmdir(skill_id, dir_fd=parent)
+        except ValueError:
+            raise
         except OSError as exc:
             raise ValueError("SKILL.md is not a plain file any more, so Ryle will not delete it. Remove it yourself in Finder.") from exc
 
@@ -6655,7 +6684,15 @@ class RyleDaemonState:
     def _realm_folder(self, realm: str, *parts: str, create: bool = False) -> Iterator[int]:
         """Open a folder of this realm step by step without following links, so nothing outside can ever be reached."""
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-        fd = os.open(resolve_realm_dir(realm, base_dir=self.base_dir), flags)
+        raw_root = (self.base_dir or (Path.home() / ".ryle" / "profiles")).expanduser()
+        if raw_root.is_symlink() or (self.base_dir is None and raw_root.parent.is_symlink()):
+            raise ValueError("The profiles folder is a link, so Ryle will not use it.")
+        resolve_realm_dir(realm, base_dir=self.base_dir)
+        root_fd = os.open(raw_root, flags)
+        try:
+            fd = os.open(realm, flags, dir_fd=root_fd)
+        finally:
+            os.close(root_fd)
         try:
             for part in parts:
                 if create:
@@ -6737,18 +6774,24 @@ class RyleDaemonState:
             text, reason = self._read_skill(realm, ws_id, skill_id)
             if reason == "missing" and skill_id not in enabled:
                 continue
-            if text is not None and enabled.get(skill_id, _digest(text)) != _digest(text):
+            digest = _digest(text) if text is not None else None
+            if text is not None and enabled.get(skill_id, digest) != digest:
                 reason = "modified_needs_reapproval"
-            rows.append({"skillId": skill_id, "enabled": skill_id in enabled, "status": reason or "ready", "markdown": text})
+            rows.append({"skillId": skill_id, "enabled": skill_id in enabled, "status": reason or "ready", "markdown": text, "contentSha256": digest})
         return {"ok": True, "realm": realm, "workspaceId": ws_id, "folder": str(root), "maxEnabled": SKILL_MAX_ENABLED, "maxChars": SKILL_MAX_CHARS, "skills": rows}
 
     def _rpc_skills_set_enabled(self, realm: str, ws_id: str, params: dict[str, Any]) -> dict[str, Any]:
         skill_id, enabled = params.get("skillId"), params.get("enabled")
+        expected_sha = params.get("expectedSha256")
         if not isinstance(skill_id, str) or not _is_skill_id(skill_id):
             raise ValueError("skillId must be a skill folder name (letters, digits, dot, dash or underscore).")
         if type(enabled) is not bool:
             raise ValueError("enabled must be true or false.")
+        if expected_sha is not None and (not enabled or not isinstance(expected_sha, str) or not expected_sha.strip()):
+            raise ValueError("expectedSha256 must be a non-empty digest string and is only valid when enabling.")
         text, status = self._read_skill(realm, ws_id, skill_id) if enabled else (None, None)  # switching off always works
+        if enabled and status is None and expected_sha is not None and _digest(text) != expected_sha.strip():
+            status = "modified_needs_reapproval"
 
         def _apply(st: dict[str, Any]) -> None:
             nonlocal status
@@ -6773,6 +6816,7 @@ class RyleDaemonState:
                 "too_long": f"A skill can have at most {SKILL_MAX_CHARS} characters.",
                 "blocked_by_hygiene": "The text looks like a prompt injection, so Ryle will not use it.",
                 "limit_reached": f"At most {SKILL_MAX_ENABLED} skills can be on in one workspace. Switch one off first.",
+                "modified_needs_reapproval": "SKILL.md changed after you reviewed it. Review the updated text and switch it on again.",
             }
             return {"ok": False, "skillId": skill_id, "enabled": False, "status": status, "note": notes[status]}
         return {"ok": True, "skillId": skill_id, "enabled": enabled, "status": "ok", "note": ""}

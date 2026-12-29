@@ -45,7 +45,7 @@ export function useLocalVoice(workspaceId: string, onTranscript: (text: string) 
     };
     const RecCtor = w.SpeechRecognition || w.webkitSpeechRecognition;
     if (!RecCtor) {
-      setNote('Local ASR binary not installed and WebKit Speech unavailable; install Parakeet MLX in Ryle Market or press Fn+Fn.');
+      setNote('Local ASR binary not installed and WebKit Speech unavailable; see Connections -> Local Tools for Parakeet MLX setup, or press Fn+Fn.');
       return;
     }
     try {
