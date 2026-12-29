@@ -1924,3 +1924,16 @@ test('Research R2 RPCs: live bootstrap leaks zero demo docs, sendChat strips cli
     globalThis.fetch = origFetch;
   }
 });
+
+test('inferModelBrand resolves exact model brand icons instead of defaulting to ollama', async () => {
+  const { inferModelBrand } = await import('./types.ts');
+  assert.equal(inferModelBrand('gemini-helium', 'gemini-helium', 'ollama'), 'gemini');
+  assert.equal(inferModelBrand('gemini-4-neon', 'Gemini 4 Neon'), 'gemini');
+  assert.equal(inferModelBrand('claude-opus-5-6', 'Claude Opus 5.6', 'ollama'), 'claude');
+  assert.equal(inferModelBrand('gpt-6.3-astra', 'GPT-6.3 Astra', 'ollama'), 'openai');
+  assert.equal(inferModelBrand('codex', 'Codex'), 'openai');
+  assert.equal(inferModelBrand('deepseek-r1', 'DeepSeek R1'), 'deepseek');
+  assert.equal(inferModelBrand('intellect-4', 'Intellect 4'), 'prime');
+  assert.equal(inferModelBrand('local-ollama', 'qwen2.5-coder:14b (Local)'), 'ollama');
+  assert.equal(inferModelBrand('auto', 'Auto Routing'), 'ryle');
+});
