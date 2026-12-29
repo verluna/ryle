@@ -18,7 +18,7 @@
       }
     },
     "chat.send": {
-      "description": "Dispatch a user prompt with optional attached doc + Topic Cluster and receive routed turn with explicit executionStatus (responded | failed | blocked | simulated), dispatched flag, optional hairline handover, and persisted pending/completed SQLite turn records.",
+      "description": "Dispatch a user prompt with optional attached doc + Topic Cluster and receive routed turn with explicit executionStatus (responded | failed | blocked | simulated), dispatched flag, optional hairline handover, and persisted pending/completed SQLite turn records. Skills switched on for the workspace are added to the prompt, also for cloud models. The reply lists them in appliedSkills, and any that could not be used in skippedSkills with a reason.",
       "params": {
         "realm": "personal | work",
         "workspaceId": "string",
@@ -52,7 +52,7 @@
       "params": { "realm": "personal | work", "workspaceId": "string", "action": "open | snapshot | click | fill | close", "url": "string?", "ref": "string?", "text": "string?", "session": "string?" }
     },
     "voice.transcribe": {
-      "description": "Transcribe a push-to-talk audio clip strictly locally via parakeet-mlx or whisper-cli in an auto-wiped temp directory (zero cloud upload).",
+      "description": "Transcribe a push-to-talk audio clip strictly locally via parakeet-mlx or whisper-cli in an auto-wiped temp directory (zero cloud upload). whisper-cli needs a ggml model in ~/.ryle/models.",
       "params": { "realm": "personal | work", "workspaceId": "string", "audioBase64": "string", "mimeType": "string?", "engine": "string?" }
     },
     "fs.read": {
@@ -400,7 +400,7 @@
     "routing.dryRun": {
       "description": "Simulate chat.send route selection with the same selector, readiness, spend and hygiene gates. Zero tokens, no telemetry or trace writes, no consumed state. status is blocked with blockedBy when chat would not run.",
       "params": {"realm": "personal | work", "workspaceId": "string", "prompt": "string (1-8000)", "modelMode": "auto | manual", "modelId": "string?", "fastLane": "boolean?", "hasAttachment": "boolean?"},
-      "result": {"ok": "boolean", "realm": "string", "workspaceId": "string", "status": "ready | uncalibrated | insufficient_data | unavailable | blocked | failed", "reason": "string | null (blockedBy[0], or all_harnesses_disabled_fallback | no_enabled_match when a switched-off harness sent the prompt to this Mac)", "taskId": "string | null", "taskRev": "number | null", "hygiene": "{ status: clean | medium | quarantine, codes: string[] }", "rules": "{ harnessId, modelId, matchedRule }", "classifier": "ClassifyResult | null", "selected": "{ harnessId, modelId, decidedBy: rules | classifier | user | spend_cap | undo } | null", "rungs": "Array<{ role: primary | backup | arbiter, modelId, family, readiness: ready | not_installed | needs_sign_in | live_cli_disabled | blocked_by_spend_cap | offline | unknown, checkedAt: number | null }>", "preselectedFrontier": "boolean", "wouldDispatch": "boolean", "blockedBy": "string[]", "fallbackReason": "string | null", "estimatedCostRangeUsd": "[string, string] | null", "costSource": "string | null", "priceRev": "string | null", "tokenAssumptions": "{ inputTokens: number, outputTokens: [number, number] } | null", "rangeBasis": "string | null", "policyRev": "string", "routeLatencyMs": "number", "classifierLatencyMs": "number | null", "matchedTrigger": "string | null", "familyChecks": "Array<{ fromRole, toRole, status: different | same | unknown }> (empty for a single model)", "activeBoundTools": "Array<{ serverName, toolName, safetyPosture: read_only | ask_before_write | full }>", "disabledHarnessesSkipped": "string[]", "plainSummary": "string"}
+      "result": {"ok": "boolean", "realm": "string", "workspaceId": "string", "status": "ready | uncalibrated | insufficient_data | unavailable | blocked | failed", "reason": "string | null (blockedBy[0], or all_harnesses_disabled_fallback | no_enabled_match when a switched-off harness sent the prompt to this Mac)", "taskId": "string | null", "taskRev": "number | null", "hygiene": "{ status: clean | medium | quarantine, codes: string[] }", "rules": "{ harnessId, modelId, matchedRule }", "classifier": "ClassifyResult | null", "selected": "{ harnessId, modelId, decidedBy: rules | classifier | user | spend_cap | undo } | null", "rungs": "Array<{ role: primary | backup | arbiter, modelId, family, readiness: ready | not_installed | needs_sign_in | live_cli_disabled | blocked_by_spend_cap | offline | unknown, checkedAt: number | null }>", "preselectedFrontier": "boolean", "wouldDispatch": "boolean", "blockedBy": "string[]", "fallbackReason": "string | null", "estimatedCostRangeUsd": "[string, string] | null", "costSource": "string | null", "priceRev": "string | null", "tokenAssumptions": "{ inputTokens: number, outputTokens: [number, number] } | null", "rangeBasis": "string | null", "policyRev": "string", "routeLatencyMs": "number", "classifierLatencyMs": "number | null", "matchedTrigger": "string | null", "familyChecks": "Array<{ fromRole, toRole, status: different | same | unknown }> (empty for a single model)", "activeBoundTools": "Array<{ serverName, toolName, safetyPosture: read_only | ask_before_write | full }>", "appliedSkills": "string[]", "skippedSkills": "Array<{ skillId, reason: missing | unreadable | too_long | blocked_by_hygiene }>", "disabledHarnessesSkipped": "string[]", "plainSummary": "string"}
     },
     "routing.harnessTelemetry": {
       "description": "Per-harness counts, latency, spend and human-verified solve rate from request_telemetry. preselectedFrontier counts keyword picks; escalation counts local attempts that failed and fell back.",
@@ -431,6 +431,16 @@
       "description": "Compare engines on one shared set of stored labels. Groups the promoted head has already seen are excluded for every arm.",
       "params": {"realm": "personal | work", "workspaceId": "string", "engines": "Array<rules-only | embed-prototype | qwen-single-token | sidecar | jev-cloud>", "windowDays": "number?"},
       "result": {"ok": "boolean", "realm": "string", "workspaceId": "string", "status": "ready | uncalibrated | insufficient_data | unavailable | blocked | failed", "reason": "string | null", "taskId": "string | null", "taskRev": "number | null", "cohortId": "string | null", "counts": "Counts", "arms": "Array<{ engine, n, predictedN, acceptedN, accuracy, acceptedAccuracy, brier, ece, bins, kappa, kappaN, latencyN, medianLatencyMs, economics }>", "frontier": "ParetoPoint[]", "excludedCounts": "Record<string, number>"}
+    },
+    "skills.list": {
+      "description": "List the skills in this workspace's skills folder. A skill is a folder with a SKILL.md of plain working rules. Nothing in the folder is ever run. markdown is null when the file cannot be used.",
+      "params": {"realm": "personal | work", "workspaceId": "string (required)"},
+      "result": {"ok": "boolean", "realm": "string", "workspaceId": "string", "folder": "string", "maxEnabled": "number", "maxChars": "number", "skills": "Array<{ skillId, enabled: boolean, status: ready | missing | unreadable | too_long | blocked_by_hygiene, markdown: string | null }>"}
+    },
+    "skills.setEnabled": {
+      "description": "Switch a skill on or off for one workspace. Skills are off until switched on. Switching off always works.",
+      "params": {"realm": "personal | work", "workspaceId": "string (required)", "skillId": "string", "enabled": "boolean"},
+      "result": {"ok": "boolean", "skillId": "string", "enabled": "boolean", "status": "ok | missing | unreadable | too_long | blocked_by_hygiene | limit_reached", "note": "string"}
     }
   }
 }

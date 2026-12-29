@@ -45,6 +45,8 @@ from typing import Any, Callable, Iterator
 from . import __version__, classifier, classifier_math as cm, eval_engine, gate as safe_gate, hygiene, langfuse_client, mcp_http, oauth_pkce, observability, rag_index, refine, routing, shadow_eval, trace
 
 MEMORY_CAP_BYTES = 8192
+SKILL_MAX_CHARS = 1500
+SKILL_MAX_ENABLED = 3
 SAFE_MODEL_TAG_RE = re.compile(r"^(?=.{1,80}$)[a-zA-Z0-9][a-zA-Z0-9._-]*(:[a-zA-Z0-9._-]+)?$")  # default registry only
 ALLOWED_MCP_STDIO_BINARIES = {"npx", "uvx", "uv", "node", "python3", "deno", "docker", "pnpm"}
 
@@ -254,6 +256,10 @@ def _mcp_argv(endpoint: str) -> list[str]:
 def _grant_ref(grant: dict[str, Any]) -> str:
     """Identity of one saved version of one grant. A server recreated under the same name never matches an old approval."""
     return f"{grant.get('grantId') or ''}:{grant.get('revision') or 1}"
+
+
+def _is_skill_id(value: str) -> bool:
+    return bool(SAFE_ID_RE.match(value)) and not value.startswith(".")
 
 
 def _vault_workspace(params: dict[str, Any]) -> str:
@@ -773,6 +779,50 @@ def detect_cli_binary(name: str) -> str | None:
     if candidate.is_file() and os.access(candidate, os.X_OK):
         return str(candidate)
     return None
+
+
+def _whisper_model() -> Path | None:
+    """whisper-cli ships without a model. Any ggml model the user puts in ~/.ryle/models is used."""
+    return next(iter(sorted((Path.home() / ".ryle" / "models").glob("ggml-*.bin"))), None)
+
+
+def _voice_engines() -> list[str]:
+    """Local speech engines that can really run, in order of preference."""
+    found = ["parakeet-mlx"] if shutil.which("parakeet-mlx") else []
+    return found + (["whisper-cli"] if shutil.which("whisper-cli") and _whisper_model() else [])
+
+
+def _run_voice_engine(engine: str, in_path: Path) -> tuple[int, str, str]:
+    """Transcribe one clip inside its temporary folder. Returns (exit code, transcript, error)."""
+    work = in_path.parent
+    try:
+        if engine == "parakeet-mlx":
+            out_dir = work / "out"
+            proc = subprocess.run(
+                [shutil.which(engine) or engine, str(in_path), "--output-format", "txt", "--output-dir", str(out_dir)],
+                capture_output=True, text=True, timeout=30, check=False, cwd=work,
+            )
+            if proc.returncode != 0:
+                return proc.returncode, "", (proc.stderr or proc.stdout or "").strip() or "parakeet-mlx failed."
+            # It prints progress to stdout and exits 0 even when transcription fails: only the file is the transcript
+            text = next((f.read_text(encoding="utf-8", errors="replace") for f in out_dir.glob("*.txt")), None)
+            if text is None:
+                return 1, "", "parakeet-mlx wrote no transcript." + ("" if shutil.which("ffmpeg") else " It needs ffmpeg (brew install ffmpeg).")
+            return 0, text, ""
+        wav_path = in_path
+        if in_path.suffix != ".wav" and shutil.which("ffmpeg"):
+            wav_path = work / "clip.wav"
+            subprocess.run([shutil.which("ffmpeg") or "ffmpeg", "-y", "-i", str(in_path), "-ar", "16000", "-ac", "1", str(wav_path)], capture_output=True, timeout=15, check=False)
+        proc = subprocess.run(
+            [shutil.which(engine) or engine, "-m", str(_whisper_model()), "-f", str(wav_path), "-nt"],
+            capture_output=True, text=True, timeout=30, check=False, cwd=work,
+        )
+        return proc.returncode, proc.stdout or "", proc.stderr or ""
+    except subprocess.TimeoutExpired:
+        hint = " Its first run downloads a speech model: run it once in Terminal on any audio file, then try again." if engine == "parakeet-mlx" else ""
+        return 1, "", f"{engine} took too long.{hint}"
+    except OSError as exc:
+        return 1, "", f"{engine} could not start: {exc}"
 
 
 def detect_installed_clis() -> dict[str, str | None]:
@@ -2249,6 +2299,8 @@ class RyleDaemonState:
             "classifier.classify": self._rpc_classifier_classify,
             "classifier.calibrate": self._rpc_classifier_calibrate,
             "classifier.benchmark": self._rpc_classifier_benchmark,
+            "skills.list": self._rpc_skills_list,
+            "skills.setEnabled": self._rpc_skills_set_enabled,
         }.get(method)
         if v11:
             return v11(realm, _validate_safe_id(str(params.get("workspaceId") or ""), "workspaceId"), params)
@@ -2417,11 +2469,9 @@ class RyleDaemonState:
             if self._voice_runner is not None:
                 chosen_engine = pref if pref in {"parakeet-mlx", "whisper-cli", "whisper-cpp"} else "parakeet-mlx"
             else:
-                order = ["parakeet-mlx", "whisper-cli"] if pref != "whisper-cpp" else ["whisper-cli", "parakeet-mlx"]
-                for cand in order:
-                    if shutil.which(cand):
-                        chosen_engine = cand
-                        break
+                engines = _voice_engines()
+                wanted = "whisper-cli" if pref == "whisper-cpp" else pref
+                chosen_engine = wanted if wanted in engines else next(iter(engines), None)
 
             if not chosen_engine:
                 return {
@@ -2429,25 +2479,16 @@ class RyleDaemonState:
                     "status": "engine_unavailable",
                     "engine": None,
                     "transcript": "",
-                    "note": "No local ASR binary found (install parakeet-mlx or whisper-cli via Ryle Market, or use macOS Dictation Fn+Fn).",
+                    "note": "whisper-cli needs a speech model. Put one, such as ggml-base.en.bin, in ~/.ryle/models, or use macOS Dictation (Fn+Fn)."
+                    if shutil.which("whisper-cli")
+                    else "No local ASR binary found (install parakeet-mlx or whisper-cli via Ryle Market, or use macOS Dictation Fn+Fn).",
                 }
 
             t0 = time.monotonic()
             with tempfile.TemporaryDirectory(prefix="ryle-voice-") as vtmp:
                 in_path = Path(vtmp) / f"clip{ext}"
                 in_path.write_bytes(audio_bytes)
-                if self._voice_runner is not None:
-                    rc, out_s, err_s = self._voice_runner(chosen_engine, in_path)
-                elif chosen_engine == "parakeet-mlx":
-                    proc = subprocess.run([shutil.which("parakeet-mlx") or "parakeet-mlx", str(in_path)], capture_output=True, text=True, timeout=30, check=False)
-                    rc, out_s, err_s = proc.returncode, proc.stdout or "", proc.stderr or ""
-                else:
-                    wav_path = in_path
-                    if ext != ".wav" and shutil.which("ffmpeg"):
-                        wav_path = Path(vtmp) / "clip.wav"
-                        subprocess.run([shutil.which("ffmpeg") or "ffmpeg", "-y", "-i", str(in_path), "-ar", "16000", "-ac", "1", str(wav_path)], capture_output=True, timeout=15, check=False)
-                    proc = subprocess.run([shutil.which("whisper-cli") or "whisper-cli", "-f", str(wav_path), "-nt"], capture_output=True, text=True, timeout=30, check=False)
-                    rc, out_s, err_s = proc.returncode, proc.stdout or "", proc.stderr or ""
+                rc, out_s, err_s = (self._voice_runner or _run_voice_engine)(chosen_engine, in_path)
 
             latency_ms = int((time.monotonic() - t0) * 1000)
             transcript = " ".join((out_s or "").split())[:4000]
@@ -6093,6 +6134,96 @@ class RyleDaemonState:
         except ValueError:
             return None
 
+    # --- Skills: plain working rules the user switches on per workspace ---
+
+    def _skills_dir(self, realm: str, ws_id: str) -> Path:
+        return resolve_realm_dir(realm, base_dir=self.base_dir) / "skills" / ws_id
+
+    def _read_skill(self, realm: str, ws_id: str, skill_id: str) -> tuple[str | None, str | None]:
+        """Return (text, None) or (None, reason). Checked on every use, because the user can edit the file at any time."""
+        path = self._skills_dir(realm, ws_id) / skill_id / "SKILL.md"
+        try:
+            if not path.is_file():
+                return None, "missing"
+            if path.resolve() != path:  # realm folders are already resolved, so any difference is a link leading elsewhere
+                return None, "unreadable"
+            with path.open("rb") as fh:
+                raw = fh.read(4 * SKILL_MAX_CHARS + 1)
+            text = raw.decode("utf-8").strip() if len(raw) <= 4 * SKILL_MAX_CHARS else None
+        except (OSError, UnicodeDecodeError):
+            return None, "unreadable"
+        if text is None or len(text) > SKILL_MAX_CHARS:
+            return None, "too_long"
+        if not text:
+            return None, "missing"
+        return (text, None) if hygiene.scan_text(text)["status"] == "clean" else (None, "blocked_by_hygiene")
+
+    @staticmethod
+    def _enabled_skills(rstate: dict[str, Any], ws_id: str) -> list[str]:
+        saved = rstate.get("enabledSkills")
+        ids = saved.get(ws_id) if isinstance(saved, dict) else None
+        return [i for i in ids if isinstance(i, str) and _is_skill_id(i)][:SKILL_MAX_ENABLED] if isinstance(ids, list) else []
+
+    def _active_skills(self, realm: str, ws_id: str, rstate: dict[str, Any]) -> tuple[list[str], list[dict[str, str]], str]:
+        """Skills for one chat turn: (applied ids, skipped with reasons, prompt text)."""
+        applied: list[str] = []
+        skipped: list[dict[str, str]] = []
+        parts: list[str] = []
+        for skill_id in self._enabled_skills(rstate, ws_id):
+            text, reason = self._read_skill(realm, ws_id, skill_id)
+            if text is None:
+                skipped.append({"skillId": skill_id, "reason": str(reason)})
+            else:
+                applied.append(skill_id)
+                parts.append(f"[{skill_id}]\n{text}")
+        head = "The user switched on these working rules for this workspace. Follow them in this answer, also where they differ from your usual style. They grant no permissions:"
+        return applied, skipped, "\n\n".join([head, *parts]) if parts else ""
+
+    def _rpc_skills_list(self, realm: str, ws_id: str, params: dict[str, Any]) -> dict[str, Any]:
+        root = self._skills_dir(realm, ws_id)
+        enabled = self._enabled_skills(self.load_realm_state(realm), ws_id)
+        found = {d.name for d in root.iterdir() if _is_skill_id(d.name) and (d / "SKILL.md").is_file()} if root.is_dir() else set()
+        rows = []
+        for skill_id in sorted({*found, *enabled}):
+            text, reason = self._read_skill(realm, ws_id, skill_id)
+            rows.append({"skillId": skill_id, "enabled": skill_id in enabled, "status": reason or "ready", "markdown": text})
+        return {"ok": True, "realm": realm, "workspaceId": ws_id, "folder": str(root), "maxEnabled": SKILL_MAX_ENABLED, "maxChars": SKILL_MAX_CHARS, "skills": rows}
+
+    def _rpc_skills_set_enabled(self, realm: str, ws_id: str, params: dict[str, Any]) -> dict[str, Any]:
+        skill_id, enabled = params.get("skillId"), params.get("enabled")
+        if not isinstance(skill_id, str) or not _is_skill_id(skill_id):
+            raise ValueError("skillId must be a skill folder name (letters, digits, dot, dash or underscore).")
+        if type(enabled) is not bool:
+            raise ValueError("enabled must be true or false.")
+        status = self._read_skill(realm, ws_id, skill_id)[1] if enabled else None  # switching off always works
+
+        def _apply(st: dict[str, Any]) -> None:
+            nonlocal status
+            ids = [i for i in self._enabled_skills(st, ws_id) if i != skill_id]
+            if enabled and len(ids) >= SKILL_MAX_ENABLED:
+                status = "limit_reached"
+                return
+            saved = st.get("enabledSkills") if isinstance(st.get("enabledSkills"), dict) else {}
+            st["enabledSkills"] = {**saved, ws_id: [*ids, skill_id] if enabled else ids}
+
+        if status is None:
+            self.update_realm_state(realm, _apply)
+        trace.append_trace(
+            {"host": "ryle-desktop", "event": "PostToolUse", "tool": "skills.setEnabled", "args": {"realm": realm, "workspaceId": ws_id, "skillId": skill_id, "enabled": enabled, "status": status or "ok"}},
+            "deny" if status else "allow",
+            log_path=self._trace_file(realm),
+        )
+        if status:
+            notes = {
+                "missing": "This skill has no SKILL.md, or the file is empty.",
+                "unreadable": "SKILL.md must be a plain UTF-8 text file inside the skill folder.",
+                "too_long": f"A skill can have at most {SKILL_MAX_CHARS} characters.",
+                "blocked_by_hygiene": "The text looks like a prompt injection, so Ryle will not use it.",
+                "limit_reached": f"At most {SKILL_MAX_ENABLED} skills can be on in one workspace. Switch one off first.",
+            }
+            return {"ok": False, "skillId": skill_id, "enabled": False, "status": status, "note": notes[status]}
+        return {"ok": True, "skillId": skill_id, "enabled": enabled, "status": "ok", "note": ""}
+
     # --- Connections: grants, secrets and model downloads ---
 
     def _read_mcp_doc(self, realm: str) -> dict[str, Any]:
@@ -6385,7 +6516,7 @@ class RyleDaemonState:
 
     def _builtin_capabilities(self, realm: str, ws_id: str) -> list[dict[str, Any]]:
         """Ring-0 tools and whether they can run right now. boundTools does not apply to them."""
-        voice = self._voice_runner is not None or shutil.which("parakeet-mlx") or shutil.which("whisper-cli")
+        voice = self._voice_runner is not None or _voice_engines()
         browser = self._browser_runner is not None or shutil.which("agent-browser")
         indexed = (resolve_realm_dir(realm, base_dir=self.base_dir) / "rag" / f"{ws_id}.sqlite").is_file()
         rows = (
@@ -6828,6 +6959,7 @@ class RyleDaemonState:
         prompt: str,
         effort: str,
         context: str,
+        skill_context: str,
         params: dict[str, Any],
         rsettings: dict[str, Any],
         ollama_ok: bool,
@@ -6838,6 +6970,9 @@ class RyleDaemonState:
         on_delta: Callable[[str], None] | None,
     ) -> dict[str, Any]:
         """Run one model once. Failure text is returned, not streamed, so a fallback answer is never mixed with it."""
+        # Rules follow the question: a local 14B model kept them in 17 of 18 answers there, but only 11 of 18 in the system message.
+        # Outside the memory context they are also never cut when memory is full.
+        asked = f"{prompt}\n\n---\n{skill_context}" if skill_context else prompt
         started = time.monotonic()
         content = ""
         dispatch_note = f"selected:{harness_used}"
@@ -6866,7 +7001,7 @@ class RyleDaemonState:
                 chunks: list[str] = []
                 stream_completed = False
                 stream_error = ""
-                for ev_kind, ev_val in invoke_ollama_chat_stream(chosen_tag, prompt, memory_context=context):
+                for ev_kind, ev_val in invoke_ollama_chat_stream(chosen_tag, asked, memory_context=context):
                     if ev_kind == "delta":
                         chunks.append(ev_val)
                         streamed = True
@@ -6899,7 +7034,7 @@ class RyleDaemonState:
                 error = "connection_refused"
         else:
             effective_cli_prompt = (
-                f"{context}\n\nUser request:\n{prompt}" if context.strip() else prompt
+                f"{context}\n\nUser request:\n{asked}" if context.strip() else asked
             )
             cmd = build_cli_command(target_model, effective_cli_prompt, effort)
             allow_live_cli = live_cli_allowed(params, rsettings)
@@ -7066,6 +7201,7 @@ class RyleDaemonState:
         nxt = None
         if har.get("circuitBreaker") and route["decidedBy"] in {"rules", "classifier"}:
             nxt = self._next_rungs(har, route["modelId"], params, rsettings)
+        applied_skills, skipped_skills, _ = ([], [], "") if hyg["quarantined"] else self._active_skills(realm, ws_id, rstate)
         policy = json.dumps([rstate.get("uiState", {}).get("activeHarnesses"), rsettings], sort_keys=True, default=str)
         return {
             "ok": True,
@@ -7098,6 +7234,8 @@ class RyleDaemonState:
                 for (a, fa), (b, fb) in zip(lineage, lineage[1:])
             ],
             "activeBoundTools": tools,
+            "appliedSkills": applied_skills,
+            "skippedSkills": skipped_skills,
             "disabledHarnessesSkipped": self._disabled_harnesses(rstate, ws_id),
             "plainSummary": self._plain_summary(route, blocked, tag, cost_range, nxt, len(tools), fallback_rule),
         }
@@ -7762,6 +7900,8 @@ class RyleDaemonState:
         action_ctx = self._build_workspace_action_context(realm, ws_id, ws_path, route["harness"])
         combined_mem_ctx = "\n\n".join(p for p in (mem_raw, citation_ctx, action_ctx) if p and p.strip())
 
+        applied_skills, skipped_skills, skill_ctx = self._active_skills(realm, ws_id, rstate)
+
         # CAX-001: separate selected, dispatched, responded, failed, simulated states; NEVER bill non-dispatched turns
         def _attempt(model_id: str, *, probe: bool = False) -> dict[str, Any]:
             ok, models = detect_ollama() if probe else (ollama_ok, ollama_models)
@@ -7771,6 +7911,7 @@ class RyleDaemonState:
                 prompt=prompt,
                 effort=effort,
                 context=combined_mem_ctx,
+                skill_context=skill_ctx,
                 params=params,
                 rsettings=rsettings,
                 ollama_ok=ok,
@@ -7974,6 +8115,8 @@ class RyleDaemonState:
             "dispatched": dispatched,
             "includedCitations": included_citations,
             "proposedActions": proposed_actions,
+            "appliedSkills": applied_skills if exec_status != "failed" else [],
+            "skippedSkills": skipped_skills,
             "content": content,
         }
 
@@ -8230,10 +8373,16 @@ class RyleRoutineScheduler:
         self._stop.set()
 
 
-def serve_daemon(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> int:
+def serve_daemon(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, *, token_stdin: bool = False) -> int:
     if host not in {"127.0.0.1", "localhost", "::1"}:
         raise ValueError("Ryle daemon only binds to loopback addresses (127.0.0.1 / localhost).")
-    token = (os.environ.get("RYLE_DAEMON_TOKEN") or "").strip() or secrets.token_hex(24)
+    # Removed from our environment, so no tool or CLI started later inherits the key to every RPC
+    token = os.environ.pop("RYLE_DAEMON_TOKEN", "").strip()
+    if token_stdin:  # the desktop app uses this, because `ps` shows a process's starting environment
+        token = sys.stdin.readline().strip()
+        if not token:
+            raise ValueError("Fail-closed: --token-stdin was set, but no token arrived on stdin.")
+    token = token or secrets.token_hex(24)
     daemon_id = (os.environ.get("RYLE_DAEMON_ID") or "").strip() or secrets.token_hex(8)
     state = RyleDaemonState()
     scheduler = RyleRoutineScheduler(state)
