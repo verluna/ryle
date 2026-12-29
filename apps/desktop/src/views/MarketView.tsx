@@ -267,6 +267,13 @@ export const MarketView: React.FC<MarketViewProps> = ({
     const reqRealm = realm;
     const reqWs = workspaceId;
     const expectedSha256 = nextEnabled ? skillsById[pack.id]?.contentSha256 ?? null : null;
+    if (nextEnabled && !expectedSha256) {
+      setNotice({
+        text: `Could not verify the current SKILL.md on disk for "${pack.title}". Click Refresh to review it before enabling.`,
+        isError: true,
+      });
+      return;
+    }
     setBusyId(pack.id);
     setNotice(null);
     const res = await liveRyleClient.setSkillEnabled(reqWs, pack.id, nextEnabled, {
@@ -535,9 +542,11 @@ export const MarketView: React.FC<MarketViewProps> = ({
                       <div>
                         <div className="sv2-card-title">Use in {workspaceName} chats</div>
                         <div className="sv2-card-sub">
-                          {selectedSkillInfo?.status === 'modified_needs_reapproval'
-                            ? 'SKILL.md changed on disk. Review the updated text below and re-approve before chat uses it.'
-                            : 'Ryle asks the model to follow these rules. Enabled skill text is also sent to cloud models when one answers.'}
+                          {!selectedSkillInfo?.contentSha256
+                            ? 'Live SKILL.md could not be verified from disk. Click Refresh to review the file before enabling.'
+                            : selectedSkillInfo.status === 'modified_needs_reapproval'
+                              ? 'SKILL.md changed on disk. Review the updated text below and re-approve before chat uses it.'
+                              : 'Ryle asks the model to follow these rules. Enabled skill text is also sent to cloud models when one answers.'}
                         </div>
                       </div>
                       <button
@@ -546,7 +555,7 @@ export const MarketView: React.FC<MarketViewProps> = ({
                         aria-checked={Boolean(selectedPack.install.enabled)}
                         aria-label={`Toggle ${selectedPack.title}`}
                         className={`sv2-switch ${selectedPack.install.enabled ? 'on' : ''}`}
-                        disabled={busyId === selectedPack.id}
+                        disabled={busyId === selectedPack.id || (!selectedPack.install.enabled && !selectedSkillInfo?.contentSha256)}
                         onClick={() => void handleToggleSkill(selectedPack, !selectedPack.install?.enabled)}
                       />
                     </div>
@@ -559,7 +568,7 @@ export const MarketView: React.FC<MarketViewProps> = ({
                         <button
                           type="button"
                           className="sv2-primary-btn sm"
-                          disabled={busyId === selectedPack.id}
+                          disabled={busyId === selectedPack.id || !selectedSkillInfo.contentSha256}
                           onClick={() => void handleToggleSkill(selectedPack, true)}
                         >
                           Approve updated text
@@ -594,9 +603,15 @@ export const MarketView: React.FC<MarketViewProps> = ({
                   )}
 
                   {selectedPack.preview.kind === 'skills' && (
-                    <pre className="mkt-code-preview">
-                      {selectedSkillInfo?.markdown ?? selectedPack.preview.markdown}
-                    </pre>
+                    selectedPack.install && !selectedSkillInfo?.contentSha256 ? (
+                      <div className="sv2-empty">
+                        <p>Live SKILL.md on disk could not be read. Click Refresh before enabling so you only approve text you have actually seen.</p>
+                      </div>
+                    ) : (
+                      <pre className="mkt-code-preview">
+                        {selectedSkillInfo?.markdown ?? selectedPack.preview.markdown}
+                      </pre>
+                    )
                   )}
 
                   {selectedPack.preview.kind === 'plugins' && (
