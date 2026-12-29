@@ -1,3 +1,5 @@
+mod terminal;
+
 use serde::Serialize;
 use std::fs::File;
 use std::io::{Read, Write};
@@ -214,19 +216,27 @@ pub fn run() {
             spawned,
             saved_bounds: Mutex::new(None),
         })
+        .manage(terminal::Terminals::default())
         .invoke_handler(tauri::generate_handler![
             get_host_runtime_info,
             window_close,
             window_minimize,
             window_toggle_maximize,
             window_start_drag,
-            window_set_widget_mode
+            window_set_widget_mode,
+            terminal::terminal_open,
+            terminal::terminal_read,
+            terminal::terminal_write,
+            terminal::terminal_resize,
+            terminal::terminal_close,
+            terminal::terminal_close_all
         ])
         .build(tauri::generate_context!())
         .expect("error while building Ryle desktop application");
 
     app.run(|app_handle, event| {
         if let RunEvent::Exit = event {
+            app_handle.state::<terminal::Terminals>().stop_all();
             if let Some(state) = app_handle.try_state::<ManagedDaemon>() {
                 if let Ok(mut guard) = state.child.lock() {
                     if let Some(mut proc_child) = guard.take() {

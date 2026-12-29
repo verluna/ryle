@@ -14,6 +14,7 @@ import {
   IconRoutines,
   IconSearch,
   IconSettings,
+  IconTerminal,
   IconWorkspace,
 } from './components/icons/UiIcons';
 import { liveRyleClient as ryleClient } from './transport/liveClient';
@@ -41,6 +42,7 @@ const MarketView = lazy(() => import('./views/MarketView').then((m) => ({ defaul
 const MemoryView = lazy(() => import('./views/MemoryView').then((m) => ({ default: m.MemoryView })));
 const ResearchView = lazy(() => import('./views/ResearchView').then((m) => ({ default: m.ResearchView })));
 const RoutinesView = lazy(() => import('./views/RoutinesView').then((m) => ({ default: m.RoutinesView })));
+const TerminalView = lazy(() => import('./views/TerminalView').then((m) => ({ default: m.TerminalView })));
 
 interface NavSpec {
   id: NavTab;
@@ -51,6 +53,7 @@ interface NavSpec {
 
 const NAV_ITEMS: NavSpec[] = [
   { id: 'workspaces', label: 'Workspaces', simpleVisible: true, icon: IconWorkspace },
+  { id: 'terminal', label: 'Terminal', simpleVisible: true, icon: IconTerminal },
   { id: 'agents', label: 'Harnesses', simpleVisible: false, icon: IconAgents },
   { id: 'evals', label: 'Evals', simpleVisible: false, icon: IconEvals },
   { id: 'connections', label: 'Connections', simpleVisible: false, icon: IconConnections },
@@ -1067,6 +1070,8 @@ export const App: React.FC = () => {
           })()}
 
           <Suspense fallback={null}>
+          {activeTab === 'terminal' && <TerminalView key={activeWorkspace.id} workspace={activeWorkspace} activePack={activePack} />}
+
           {activeTab === 'agents' && (
             <AgentsView
               key={`${realm}:${activeWorkspace.id}`}

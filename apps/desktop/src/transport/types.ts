@@ -18,6 +18,7 @@ export type CapabilityLevel = 'disabled' | 'read_only' | 'write_gated' | 'autono
 
 export type NavTab =
   | 'workspaces'
+  | 'terminal'
   | 'agents'
   | 'evals'
   | 'connections'
