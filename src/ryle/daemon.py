@@ -13,6 +13,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as Futur
 from contextlib import closing, contextmanager, suppress
 from decimal import Decimal
 import difflib
+import errno
 import fcntl
 import hashlib
 import hmac
@@ -765,9 +766,9 @@ def resolve_realm_dir(realm: str, *, base_dir: Path | None = None) -> Path:
     if realm not in VALID_REALMS:
         raise ValueError(f"Unsupported realm '{realm}'. Must be one of: {sorted(VALID_REALMS)}")
     root = (base_dir or (Path.home() / ".ryle" / "profiles")).expanduser().resolve()
-    target = (root / realm).resolve()
-    if root not in target.parents:
-        raise ValueError("Invalid realm path traversal")
+    target = root / realm
+    if target.is_symlink():  # a link could lead into the other realm
+        raise ValueError(f"The {realm} profile folder is a link, so Ryle will not use it.")
     target.mkdir(parents=True, exist_ok=True)
     try:
         os.chmod(target, 0o700)
@@ -787,9 +788,52 @@ def detect_cli_binary(name: str) -> str | None:
     return None
 
 
-def _whisper_model() -> Path | None:
+# Network and external drives. Even asking about a file there can hang, so these are ruled out by name, before any lookup
+REMOTE_ROOTS = ("/Network", "/Volumes", "/net", "/System/Volumes/Data/Network", "/System/Volumes/Data/Volumes")
+
+
+def _is_under(path: str, roots: tuple[str, ...]) -> bool:
+    """Compare names only. macOS ignores letter case in paths, so this does too."""
+    text = path.casefold() + "/"
+    return any(text.startswith(r.casefold() + "/") for r in roots)
+
+
+def _resolve_local(path: str, skip: tuple[str, ...]) -> str | None:
+    """Follow links one step at a time and stop before touching a skipped folder. None: skipped, missing or a link loop."""
+    if not os.path.isabs(path):
+        return None
+    todo, done, hops = path.split("/")[::-1], "/", 0
+    while todo:
+        part = todo.pop()
+        if part in {"", "."}:
+            continue
+        if part == "..":
+            done = os.path.dirname(done)
+            continue
+        step = os.path.join(done, part)
+        if _is_under(step, skip):
+            return None
+        try:
+            target = os.readlink(step)
+        except OSError as exc:
+            if exc.errno != errno.EINVAL:  # EINVAL: it exists and is not a link
+                return None
+            done = step
+            continue
+        hops += 1
+        if hops > 40:
+            return None
+        done = "/" if target.startswith("/") else done
+        todo += target.split("/")[::-1]
+    return done
+
+
+def _whisper_model(skip: tuple[str, ...] = ()) -> Path | None:
     """whisper-cli ships without a model. Any ggml model the user puts in ~/.ryle/models is used."""
-    found = sorted((Path.home() / ".ryle" / "models").glob("ggml-*.bin"))
+    folder = Path.home() / ".ryle" / "models"
+    if skip and _resolve_local(str(folder), skip) is None:
+        return None
+    found = (f for f in sorted(folder.glob("ggml-*.bin")) if not skip or _resolve_local(str(f), skip))
     return next((f for f in found if f.is_file() and os.access(f, os.R_OK)), None)
 
 
@@ -799,18 +843,44 @@ def _voice_engines() -> list[str]:
     return found + (["whisper-cli"] if shutil.which("whisper-cli") and _whisper_model() else [])
 
 
+def _run_capped(argv: list[str], *, timeout: float, cwd: Path) -> tuple[int, str, str]:
+    """Run one program and keep only the first TRANSCRIPT_MAX_BYTES of each output. The rest is read and dropped."""
+    out, err = bytearray(), bytearray()
+    deadline = time.monotonic() + timeout
+    with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd, start_new_session=True) as proc:
+        try:
+            with selectors.DefaultSelector() as sel:
+                sel.register(proc.stdout, selectors.EVENT_READ, out)
+                sel.register(proc.stderr, selectors.EVENT_READ, err)
+                while sel.get_map():
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        raise subprocess.TimeoutExpired(argv, timeout)
+                    events = sel.select(min(0.2, left))
+                    if not events and proc.poll() is not None:
+                        break
+                    for key, _ in events:
+                        chunk = os.read(key.fd, 65_536)
+                        if not chunk:
+                            sel.unregister(key.fileobj)
+                        key.data.extend(chunk[: TRANSCRIPT_MAX_BYTES - len(key.data)])
+            code = proc.wait(max(0.1, deadline - time.monotonic()))
+        except BaseException:
+            with suppress(OSError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            raise
+    return code, out.decode("utf-8", errors="replace"), err.decode("utf-8", errors="replace")
+
+
 def _run_voice_engine(engine: str, in_path: Path) -> tuple[int, str, str]:
     """Transcribe one clip inside its temporary folder. Returns (exit code, transcript, error)."""
     work = in_path.parent
     try:
         if engine == "parakeet-mlx":
             out_dir = work / "out"
-            proc = subprocess.run(
-                [shutil.which(engine) or engine, str(in_path), "--output-format", "txt", "--output-dir", str(out_dir)],
-                capture_output=True, text=True, timeout=30, check=False, cwd=work,
-            )
-            if proc.returncode != 0:
-                return proc.returncode, "", (proc.stderr or proc.stdout or "").strip() or "parakeet-mlx failed."
+            code, said, err = _run_capped([shutil.which(engine) or engine, str(in_path), "--output-format", "txt", "--output-dir", str(out_dir)], timeout=30, cwd=work)
+            if code != 0:
+                return code, "", (err or said).strip() or "parakeet-mlx failed."
             # It prints progress to stdout and exits 0 even when transcription fails: only the file is the transcript
             result = next((f for f in sorted(out_dir.glob("*.txt")) if f.is_file() and not f.is_symlink()), None)
             if result is None:
@@ -823,14 +893,10 @@ def _run_voice_engine(engine: str, in_path: Path) -> tuple[int, str, str]:
             if not ffmpeg:
                 return 1, "", "whisper-cli needs ffmpeg to read this recording (brew install ffmpeg)."
             wav_path = work / "clip.wav"
-            conv = subprocess.run([ffmpeg, "-y", "-i", str(in_path), "-ar", "16000", "-ac", "1", str(wav_path)], capture_output=True, timeout=15, check=False)
-            if conv.returncode != 0 or not wav_path.is_file():
+            code, _, _ = _run_capped([ffmpeg, "-y", "-i", str(in_path), "-ar", "16000", "-ac", "1", str(wav_path)], timeout=15, cwd=work)
+            if code != 0 or not wav_path.is_file():
                 return 1, "", "ffmpeg could not convert the recording."
-        proc = subprocess.run(
-            [shutil.which(engine) or engine, "-m", str(_whisper_model()), "-f", str(wav_path), "-nt"],
-            capture_output=True, text=True, timeout=30, check=False, cwd=work,
-        )
-        return proc.returncode, proc.stdout or "", proc.stderr or ""
+        return _run_capped([shutil.which(engine) or engine, "-m", str(_whisper_model()), "-f", str(wav_path), "-nt"], timeout=30, cwd=work)
     except subprocess.TimeoutExpired:
         hint = " Its first run downloads a speech model: run it once in Terminal on any audio file, then try again." if engine == "parakeet-mlx" else ""
         return 1, "", f"{engine} took too long.{hint}"
@@ -870,17 +936,13 @@ LOCAL_TOOLS: tuple[dict[str, Any], ...] = (
 def _find_local_file(name: str, skip: tuple[str, ...]) -> str | None:
     """Find an executable on PATH by reading file details only. Nothing is started, and only fixed local folders are searched."""
     for entry in os.environ.get("PATH", "").split(os.pathsep):
-        if not os.path.isabs(entry):
-            continue
         path = os.path.join(entry, name)
-        try:
-            real = os.path.realpath(path)
-            if any(p == s or p.startswith(s + os.sep) for p in (os.path.normpath(path), real) for s in skip):
-                continue
+        real = _resolve_local(path, skip)
+        if real is None:
+            continue
+        with suppress(OSError):
             if stat.S_ISREG(os.stat(real).st_mode) and os.access(real, os.X_OK):
                 return path
-        except (OSError, ValueError):
-            continue
     return None
 
 
@@ -1015,23 +1077,20 @@ def _compile_observable_verifier(spec: dict[str, Any]) -> Callable[[Any], bool]:
     """Compile a deterministic, daemon-owned observable verifier from a case spec."""
     vtype = str(spec.get("type") or "").strip().lower()
     val = spec.get("value")
-    if vtype == "contains":
-        needle = str(val or "")
-        if not needle:
-            raise ValueError("contains verifier requires non-empty value")
-        return lambda out: needle.lower() in (out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)).lower()
-    if vtype == "not_contains":
-        needle = str(val or "")
-        if not needle:
-            raise ValueError("not_contains verifier requires non-empty value")
-        return lambda out: needle.lower() not in (out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)).lower()
+    if vtype in {"contains", "not_contains"}:
+        if not isinstance(val, str) or not 0 < len(val.strip()) <= 2000:
+            raise ValueError(f"{vtype} verifier requires a text of 1 to 2000 characters")
+        needle, wanted = val.lower(), vtype == "contains"
+        return lambda out: (needle in (out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)).lower()) is wanted
     if vtype == "regex":
-        pattern = re.compile(str(val or ""))
+        if not isinstance(val, str) or not _is_linear_regex(val):
+            raise ValueError("regex verifier requires a short pattern from ^ to $, without groups and without repeats that can match the same character. Use contains or json_keys instead")
+        pattern = re.compile(val, re.ASCII)
         return lambda out: bool(pattern.search(out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)))
     if vtype == "json_keys":
-        req_keys = [str(k) for k in (val if isinstance(val, list) else []) if isinstance(k, str) and k]
-        if not req_keys:
-            raise ValueError("json_keys verifier requires non-empty key list")
+        if not isinstance(val, list) or not 0 < len(val) <= 50 or not all(isinstance(k, str) and 0 < len(k) <= 200 for k in val):
+            raise ValueError("json_keys verifier requires 1 to 50 key names")
+        req_keys = list(val)
 
         def _check_keys(out: Any) -> bool:
             obj = out
@@ -1044,6 +1103,13 @@ def _compile_observable_verifier(spec: dict[str, Any]) -> Callable[[Any], bool]:
 
         return _check_keys
     raise ValueError(f"Unsupported observable verifier type: {vtype!r}")
+
+
+def _case_verifier(case: dict[str, Any]) -> Callable[[Any], bool]:
+    try:
+        return _compile_observable_verifier(case["verifierSpec"])
+    except ValueError as exc:
+        raise ValueError(f"Test case '{case['id']}' has a check Ryle will not run. Edit or delete it in Evals. {exc}.") from exc
 
 
 def _independent_shadow_safety_verifier(_inp: Any, out: Any) -> bool:
@@ -1848,13 +1914,17 @@ def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
-_REGEX_TOKEN_RE = re.compile(r"(\\.|\[[^\]\\]+\]|[^\\\[\](){}*+?|^$.])([*+?]?)")
+_REGEX_TOKEN_RE = re.compile(r"(\\[sdwnt]|\\[^A-Za-z0-9]|\[[^\]\\^][^\]\\]*\]|[^\\\[\](){}*+?|^$.])([*+?]?)")
 
 
 def _is_linear_regex(pattern: str) -> bool:
-    """Accept only short, anchored patterns without groups, where no character could belong to two open repeats."""
+    """Accept only short, anchored ASCII patterns where the next character always decides how to go on.
+
+    After an optional or repeated part, nothing that follows may start with the same character until one required
+    part has matched. The matcher then never has two ways to read a text, so its time grows only with the length.
+    """
     body = pattern.removeprefix("(?i)")
-    if len(pattern) > 80 or len(body) < 3 or body[0] != "^" or body[-1] != "$":
+    if not pattern.isascii() or len(pattern) > 80 or len(body) < 3 or body[0] != "^" or body[-1] != "$":
         return False
     tokens = list(_REGEX_TOKEN_RE.finditer(body[1:-1]))
     if "".join(t.group(0) for t in tokens) != body[1:-1]:
@@ -1862,34 +1932,22 @@ def _is_linear_regex(pattern: str) -> bool:
     open_sets: list[set[str]] = []
     for t in tokens:
         try:
-            atom = re.compile(t.group(1), re.IGNORECASE)
-        except re.error:  # for example a back-reference
+            atom = re.compile(t.group(1), re.IGNORECASE | re.ASCII)
+        except re.error:
             return False
-        chars = {c for c in map(chr, range(256)) if atom.fullmatch(c)}
+        chars = {c for c in map(chr, range(128)) if atom.fullmatch(c)}
         if any(chars & s for s in open_sets):
             return False
-        if t.group(2) == "":
-            open_sets = []
-        elif t.group(2) in "*+":
-            open_sets.append(chars)
+        open_sets = [*open_sets, chars] if t.group(2) else []
     return True
 
 
 def _check_eval_case(case: Any) -> None:
     if not isinstance(case, dict) or set(case) != {"prompt", "verifierType", "verifierValue"}:
         raise ValueError("each case needs exactly prompt, verifierType and verifierValue")
-    prompt, kind, value = case["prompt"], case["verifierType"], case["verifierValue"]
-    if not isinstance(prompt, str) or not 0 < len(prompt.strip()) <= 2000:
+    if not isinstance(case["prompt"], str) or not 0 < len(case["prompt"].strip()) <= 2000:
         raise ValueError("a case prompt must have 1 to 2000 characters")
-    if kind == "json_keys":
-        ok = isinstance(value, list) and 0 < len(value) <= 10 and all(isinstance(k, str) and 0 < len(k) <= 60 for k in value)
-    elif kind in {"contains", "not_contains"}:
-        ok = isinstance(value, str) and 0 < len(value.strip()) <= 200
-    else:
-        ok = kind == "regex" and isinstance(value, str) and _is_linear_regex(value)
-    if not ok:
-        raise ValueError(f"unsupported or unsafe {kind} check")
-    _compile_observable_verifier({"type": kind, "value": value})
+    _compile_observable_verifier({"type": case["verifierType"], "value": case["verifierValue"]})
 
 
 def _all_strings(value: Any) -> Iterator[str]:
@@ -2389,6 +2447,15 @@ class RyleDaemonState:
             self._write_realm_state_unlocked(realm, st)
             return st
 
+    @staticmethod
+    def _harness_revision(st: dict[str, Any], *, bump: bool = False) -> int:
+        """Counts every change to the saved harnesses, so a stale screen can be told apart from a current one."""
+        saved = st.get("activeHarnessesRevision")
+        rev = saved if type(saved) is int else 0
+        if bump:
+            rev = st["activeHarnessesRevision"] = rev + 1
+        return rev
+
     def _invoke_eval_model(
         self,
         model_id: str,
@@ -2540,6 +2607,7 @@ class RyleDaemonState:
                 "routines": rstate.get("routines", {}),
                 "secretKeys": rstate.get("secretKeys", []),
                 "uiState": rstate.get("uiState", {}),
+                "activeHarnessesRevision": self._harness_revision(rstate),
                 "quietInbox": rstate.get("quietInbox", []),
                 "marketCatalog": [],
                 "memoryMdBytes": self._memory_md_path(realm).stat().st_size if self._memory_md_path(realm).is_file() else 0,
@@ -2917,6 +2985,9 @@ class RyleDaemonState:
             if key not in ALLOWED_UI_STATE_KEYS:
                 raise ValueError(f"Unsupported state key: {key}")
             value = params.get("value")
+            expected = params.get("expectedRevision")
+            if expected is not None and (key != "activeHarnesses" or type(expected) is not int):
+                raise ValueError("expectedRevision must be a whole number and works only for activeHarnesses.")
             if key == "activeHarnesses":
                 value = sanitize_harnesses(value, self.cards)
             elif key == "repoGroups":
@@ -2925,16 +2996,19 @@ class RyleDaemonState:
                 value = sanitize_workspaces(value, realm)
 
             def _save_ui(st: dict[str, Any]) -> None:
+                if expected is not None and expected != self._harness_revision(st):
+                    raise ValueError("REVISION_CONFLICT: the harnesses were changed elsewhere. Reload and try again. Nothing was saved.")
                 st.setdefault("uiState", {})[key] = value
                 if key == "activeHarnesses":
+                    self._harness_revision(st, bump=True)
                     # A harness removed here is no longer Market's, even if one with the same id appears later
                     ids = {h["id"] for h in value}
                     for packs in (st.get("marketInstalls") or {}).values():
                         for pack_id in [p for p, rec in packs.items() if rec["kind"] == "harnesses" and rec["target"]["harnessId"] not in ids]:
                             del packs[pack_id]
 
-            self.update_realm_state(realm, _save_ui)
-            return {"ok": True, "key": key}
+            st = self.update_realm_state(realm, _save_ui)
+            return {"ok": True, "key": key, "activeHarnessesRevision": self._harness_revision(st)}
 
         if method == "chat.send":
             return self._handle_chat_send(realm, params)
@@ -3550,9 +3624,8 @@ class RyleDaemonState:
             ).hexdigest()[:16]
             hyg = hygiene.scan_text(f"{entry.get('title', '')}\n{entry.get('content', '')}", doc_mode=True)
             safety_unchanged = not bool(hyg.get("quarantined"))
-            eval_file = resolve_realm_dir(realm, base_dir=self.base_dir) / "evals" / f"{ws_id}.json"
-            if eval_file.is_file():
-                stored = json.loads(eval_file.read_text(encoding="utf-8"))
+            stored = self._read_eval_file(realm, f"{ws_id}.json")
+            if stored is not None:
                 baseline = str(stored.get("baseline_model") or "local-ollama")
                 candidate = str(stored.get("candidate_model") or "claude-opus-5-6")
                 cases = stored.get("cases") or []
@@ -3621,12 +3694,9 @@ class RyleDaemonState:
                 origin = "traffic"
             # Validate observable verifier spec eagerly
             _compile_observable_verifier({"type": vtype, "value": vval})
-            evals_dir = resolve_realm_dir(realm, base_dir=self.base_dir) / "evals"
-            evals_dir.mkdir(parents=True, exist_ok=True)
-            paired_file = evals_dir / f"{ws_id}_paired.json"
             with self._realm_lock(realm, shared=False):
-                doc = json.loads(paired_file.read_text(encoding="utf-8")) if paired_file.is_file() else {"suiteId": f"{ws_id}-paired-v1", "cases": []}
-                cases_list = [c for c in (doc.get("cases") or []) if isinstance(c, dict) and c.get("id") != case_id]
+                doc = self._paired_doc(realm, ws_id)
+                cases_list = [c for c in doc["cases"] if isinstance(c, dict) and c.get("id") != case_id]
                 cases_list.append(
                     {
                         "id": case_id,
@@ -3636,38 +3706,27 @@ class RyleDaemonState:
                         **({"sourceThread": str(src["thread_id"])} if origin == "traffic" else {}),
                     }
                 )
-                doc["cases"] = cases_list[-MAX_PAIRED_CASES:]
-                tmp_p = paired_file.with_suffix(".tmp")
-                tmp_p.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
-                tmp_p.replace(paired_file)
+                if len(cases_list) > MAX_PAIRED_CASES:
+                    raise ValueError(f"A workspace keeps at most {MAX_PAIRED_CASES} test cases. Delete one first. Nothing was changed.")
+                doc["cases"] = cases_list
+                self._write_eval_file(realm, f"{ws_id}_paired.json", doc)
             return {"ok": True, "workspaceId": ws_id, "caseId": case_id, "caseCount": len(doc["cases"])}
 
         if method == "evals.listPairedCases":
             ws_id = _validate_safe_id(str(params.get("workspaceId") or "ws-acme"), "workspaceId")
-            paired_file = resolve_realm_dir(realm, base_dir=self.base_dir) / "evals" / f"{ws_id}_paired.json"
-            if not paired_file.is_file():
-                return {"ok": True, "workspaceId": ws_id, "suiteId": f"{ws_id}-paired-v1", "cases": []}
-            try:
-                doc = json.loads(paired_file.read_text(encoding="utf-8"))
-            except json.JSONDecodeError:
-                doc = {"suiteId": f"{ws_id}-paired-v1", "cases": []}
-            cases_out = [c for c in (doc.get("cases") or []) if isinstance(c, dict) and c.get("id")]
+            doc = self._paired_doc(realm, ws_id)
+            cases_out = [c for c in doc["cases"] if isinstance(c, dict) and c.get("id")]
             return {"ok": True, "workspaceId": ws_id, "suiteId": str(doc.get("suiteId") or f"{ws_id}-paired-v1"), "cases": cases_out}
 
         if method == "evals.deletePairedCase":
             ws_id = _validate_safe_id(str(params.get("workspaceId") or "ws-acme"), "workspaceId")
             case_id = _validate_safe_id(str(params.get("caseId") or ""), "caseId")
-            paired_file = resolve_realm_dir(realm, base_dir=self.base_dir) / "evals" / f"{ws_id}_paired.json"
-            if not paired_file.is_file():
-                return {"ok": True, "workspaceId": ws_id, "deleted": False, "caseCount": 0}
             with self._realm_lock(realm, shared=False):
-                doc = json.loads(paired_file.read_text(encoding="utf-8"))
-                before = doc.get("cases") or []
+                doc = self._paired_doc(realm, ws_id)
+                before = doc["cases"]
                 after = [c for c in before if not (isinstance(c, dict) and c.get("id") == case_id)]
-                doc["cases"] = after
-                tmp_p = paired_file.with_suffix(".tmp")
-                tmp_p.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
-                tmp_p.replace(paired_file)
+                if len(after) < len(before):
+                    self._write_eval_file(realm, f"{ws_id}_paired.json", {**doc, "cases": after})
             return {"ok": True, "workspaceId": ws_id, "deleted": len(after) < len(before), "caseCount": len(after)}
 
         if method == "evals.runShootout":
@@ -3680,21 +3739,21 @@ class RyleDaemonState:
             allow_live_cli = live_cli_allowed(params, rsettings)
             spend_cap = float(rsettings.get("dailySpendCapUsd", -1.0))
 
-            paired_file = resolve_realm_dir(realm, base_dir=self.base_dir) / "evals" / f"{ws_id}_paired.json"
-            if not paired_file.is_file():
+            stored = self._read_eval_file(realm, f"{ws_id}_paired.json")
+            if stored is None:
                 return {
                     "ok": False,
                     "workspaceId": ws_id,
                     "status": "missing_paired_suite",
                     "note": f"Save verifiable held-out cases in workspace '{ws_id}' before running a live head-to-head shootout.",
                 }
-            stored = json.loads(paired_file.read_text(encoding="utf-8"))
             raw_cases = [c for c in (stored.get("cases") or []) if isinstance(c, dict) and c.get("id") and isinstance(c.get("verifierSpec"), dict)]
             if not raw_cases:
                 return {"ok": False, "workspaceId": ws_id, "status": "empty_suite", "note": "No valid paired cases found."}
             # Least recently evaluated first, so repeated runs cover the whole suite instead of the same head
             seen = self._obs_store(realm).paired_case_times(ws_id, (self._local_model_id() or "") if cand_model == "local-ollama" else cand_model)
             raw_cases = sorted(raw_cases, key=lambda c: seen.get(str(c["id"]), 0))[:max_cases]
+            verifiers = [_case_verifier(c) for c in raw_cases]  # all checked before the first model runs
             evidence = self._evidence_recorder(realm, ws_id, rstate)
 
             def _run_model(model_id: str, prompt_str: str) -> dict[str, Any]:
@@ -3707,9 +3766,8 @@ class RyleDaemonState:
             base_lats: list[int] = []
             cand_lats: list[int] = []
 
-            for c in raw_cases:
+            for c, verify_fn in zip(raw_cases, verifiers):
                 p_txt = str((c.get("input") or {}).get("prompt") or "")
-                verify_fn = _compile_observable_verifier(c["verifierSpec"])
                 b_run = _run_model(base_model, p_txt)
                 c_run = _run_model(cand_model, p_txt)
                 b_pass = bool(b_run.get("ok")) and (verify_fn(b_run.get("output") or "") is True)
@@ -4389,18 +4447,15 @@ class RyleDaemonState:
             pulled = langfuse_client.fetch_langfuse_dataset_items(host, pub_key, sec_key, dataset_name)
             if not pulled.get("ok"):
                 return {**pulled, "imported": 0}
-            evals_dir = resolve_realm_dir(realm, base_dir=self.base_dir) / "evals"
-            evals_dir.mkdir(parents=True, exist_ok=True)
-            paired_file = evals_dir / f"{ws_id}_paired.json"
             with self._realm_lock(realm, shared=False):
-                doc = json.loads(paired_file.read_text(encoding="utf-8")) if paired_file.is_file() else {"suiteId": f"{ws_id}-paired-v1", "cases": []}
-                existing_by_id = {str(c.get("id")): c for c in (doc.get("cases") or []) if isinstance(c, dict) and c.get("id")}
+                doc = self._paired_doc(realm, ws_id)
+                existing_by_id = {str(c.get("id")): c for c in doc["cases"] if isinstance(c, dict) and c.get("id")}
                 for item in pulled["items"]:
                     existing_by_id[str(item["id"])] = item
-                doc["cases"] = list(existing_by_id.values())[-50:]
-                tmp_p = paired_file.with_suffix(".tmp")
-                tmp_p.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
-                tmp_p.replace(paired_file)
+                if len(existing_by_id) > MAX_PAIRED_CASES:
+                    raise ValueError(f"A workspace keeps at most {MAX_PAIRED_CASES} test cases, so this dataset does not fit. Nothing was imported.")
+                doc["cases"] = list(existing_by_id.values())
+                self._write_eval_file(realm, f"{ws_id}_paired.json", doc)
             self.update_realm_state(
                 realm,
                 lambda s: s.setdefault("langfuse", {}).setdefault(ws_id, {}).update({"lastSyncAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}),
@@ -4667,12 +4722,8 @@ class RyleDaemonState:
             cur_settings = _sanitize_realm_settings({}, st.get("settings") if isinstance(st.get("settings"), dict) else None)
             paired_count = 0
             if ws_id != "all":
-                pf = resolve_realm_dir(realm, base_dir=self.base_dir) / "evals" / f"{ws_id}_paired.json"
-                if pf.is_file():
-                    try:
-                        paired_count = len(json.loads(pf.read_text(encoding="utf-8")).get("cases") or [])
-                    except json.JSONDecodeError:
-                        paired_count = 0
+                with suppress(ValueError):
+                    paired_count = len(self._paired_doc(realm, ws_id)["cases"])
             recs = self._obs_store(realm).synthesize_recommendations(
                 current_settings=cur_settings,
                 workspace_id=ws_id,
@@ -4729,6 +4780,7 @@ class RyleDaemonState:
                         updated_harness = new_h
                     _validate_harness(updated_harness, self.cards)
                     ui["activeHarnesses"] = harnesses
+                    self._harness_revision(st, bump=True)
 
             self.update_realm_state(realm, _apply)
             trace.append_trace(
@@ -4779,8 +4831,8 @@ class RyleDaemonState:
             entry = next((r for r in refs if r.get("id") == ref_id), None)
             if entry is None:
                 raise KeyError(f"Refinement '{ref_id}' not found in {realm} realm")
-            paired_file = resolve_realm_dir(realm, base_dir=self.base_dir) / "evals" / f"{ws_id}_paired.json"
-            if not paired_file.is_file():
+            stored = self._read_eval_file(realm, f"{ws_id}_paired.json")
+            if stored is None:
                 return {
                     "ok": False,
                     "refId": ref_id,
@@ -4789,7 +4841,6 @@ class RyleDaemonState:
                     "blockReason": "missing_paired_suite",
                     "note": f"No held-out paired eval cases saved for workspace '{ws_id}'. Save at least {min_cases} verifiable cases via evals.savePairedCase first.",
                 }
-            stored = json.loads(paired_file.read_text(encoding="utf-8"))
             raw_cases = stored.get("cases") or []
             suite_id = str(params.get("suiteId") or stored.get("suiteId") or f"{ws_id}-paired-v1")
             compiled_cases: list[dict[str, Any]] = []
@@ -4801,7 +4852,7 @@ class RyleDaemonState:
                         "id": str(c["id"]),
                         "input": c.get("input") if isinstance(c.get("input"), dict) else {"prompt": str(c.get("prompt") or "")},
                         "verifierSpec": c["verifierSpec"],
-                        "verifier": _compile_observable_verifier(c["verifierSpec"]),
+                        "verifier": _case_verifier(c),
                     }
                 )
             runner = self._shadow_runner
@@ -4900,12 +4951,11 @@ class RyleDaemonState:
             )
             # Slice 0 hardening: re-verify current held-out suiteSha256 so editing dataset invalidates stale receipts
             if ev_ok:
-                paired_file = resolve_realm_dir(realm, base_dir=self.base_dir) / "evals" / f"{ws_id}_paired.json"
-                if not paired_file.is_file():
-                    ev_ok, ev_reason = False, "suite_missing"
-                else:
-                    try:
-                        stored_s = json.loads(paired_file.read_text(encoding="utf-8"))
+                try:
+                    stored_s = self._read_eval_file(realm, f"{ws_id}_paired.json")
+                    if stored_s is None:
+                        ev_ok, ev_reason = False, "suite_missing"
+                    else:
                         cur_suite_id = str(receipt.get("suiteId") or stored_s.get("suiteId") or f"{ws_id}-paired-v1")
                         cur_items = [
                             {
@@ -4919,8 +4969,8 @@ class RyleDaemonState:
                         cur_suite_sha = hashlib.sha256(shadow_eval._json([cur_suite_id, cur_items])).hexdigest()
                         if cur_suite_sha != str(receipt.get("suiteSha256") or ""):
                             ev_ok, ev_reason = False, "suite_changed"
-                    except (OSError, json.JSONDecodeError, KeyError, TypeError):
-                        ev_ok, ev_reason = False, "suite_unreadable"
+                except (ValueError, KeyError, TypeError):
+                    ev_ok, ev_reason = False, "suite_unreadable"
             if not ev_ok:
                 trace.append_trace(
                     {"host": "ryle-desktop", "event": "PreToolUse", "tool": "memory.promoteRefinement", "args": {"realm": realm, "id": ref_id, "status": f"evidence_rejected:{ev_reason}"}},
@@ -5036,15 +5086,8 @@ class RyleDaemonState:
             hyg = hygiene.scan_text(prompt_summary, doc_mode=True)
             if hyg.get("quarantined"):
                 raise ValueError(f"Blocked by hygiene.py ({hyg['findings'][0]['code']})")
-            eval_dir = resolve_realm_dir(realm, base_dir=self.base_dir) / "evals"
-            eval_dir.mkdir(parents=True, exist_ok=True)
-            eval_file = eval_dir / f"{ws_id}.json"
             with self._realm_lock(realm, shared=False):
-                stored = (
-                    json.loads(eval_file.read_text(encoding="utf-8"))
-                    if eval_file.is_file()
-                    else {"baseline_model": baseline_model, "candidate_model": candidate_model, "cases": []}
-                )
+                stored = self._read_eval_file(realm, f"{ws_id}.json") or {"baseline_model": baseline_model, "candidate_model": candidate_model, "cases": []}
                 cases = [c for c in stored.get("cases", []) if c.get("id") != case_id]
                 new_case = {
                     "id": case_id,
@@ -5069,9 +5112,7 @@ class RyleDaemonState:
                 }
                 cases.append(new_case)
                 stored["cases"] = cases
-                tmp_ev = eval_file.with_suffix(".tmp")
-                tmp_ev.write_text(json.dumps(stored, indent=2) + "\n", encoding="utf-8")
-                tmp_ev.replace(eval_file)
+                self._write_eval_file(realm, f"{ws_id}.json", stored)
             trace.append_trace(
                 {"host": "ryle-desktop", "event": "PostToolUse", "tool": "evals.saveCase", "args": {"realm": realm, "workspaceId": ws_id, "caseId": case_id}},
                 "allow",
@@ -5472,9 +5513,8 @@ class RyleDaemonState:
                 cases_source = "caller"
                 provenance = "caller-replay"
             else:
-                eval_file = resolve_realm_dir(realm, base_dir=self.base_dir) / "evals" / f"{ws_id}.json"
-                if eval_file.is_file():
-                    stored = json.loads(eval_file.read_text(encoding="utf-8"))
+                stored = self._read_eval_file(realm, f"{ws_id}.json")
+                if stored is not None:
                     baseline = str(stored.get("baseline_model") or "local-ollama")
                     candidate = str(stored.get("candidate_model") or "claude-opus-5-6")
                     cases = stored.get("cases") or []
@@ -6263,11 +6303,12 @@ class RyleDaemonState:
         """Look for tools by name only. Starts nothing, opens no connection and writes nothing."""
         realm = self._exact_params(params, {"realm"})
         ui = self.load_realm_state(realm).get("uiState") or {}
-        folders = [os.path.expanduser(str(w.get("repoLabel") or "")) for w in ui.get("workspaces") or [] if isinstance(w, dict)]
-        skip = ("/Network", "/Volumes", *(os.path.realpath(f) for f in folders if os.path.isabs(f) and os.path.realpath(f) not in {"/", str(Path.home().resolve())}))
+        labels = [os.path.expanduser(str(w.get("repoLabel") or "")) for w in ui.get("workspaces") or [] if isinstance(w, dict)]
+        folders = {f for x in labels if os.path.isabs(x) for f in (os.path.normpath("/" + x.lstrip("/")), _resolve_local(x, REMOTE_ROOTS)) if f}
+        skip = (*REMOTE_ROOTS, *(folders - {"/", str(Path.home()), _resolve_local(str(Path.home()), REMOTE_ROOTS)}))
         tools = []
         for tool in LOCAL_TOOLS:
-            files = {n: (str(_whisper_model() or "") or None) if n == WHISPER_MODEL else _find_local_file(n, skip) for alt in tool["needs"] for n in alt}
+            files = {n: (str(_whisper_model(skip) or "") or None) if n == WHISPER_MODEL else _find_local_file(n, skip) for alt in tool["needs"] for n in alt}
             gaps = [[n for n in alt if not files[n]] for alt in tool["needs"]]
             nearest = min(gaps, key=len)
             started = len(nearest) < max(map(len, tool["needs"]))
@@ -6300,23 +6341,49 @@ class RyleDaemonState:
             raise ValueError(f"WORKSPACE_NOT_SAVED: '{ws_id}' is not a saved workspace in {realm}.")
         return st
 
-    def _paired_doc(self, realm: str, ws_id: str) -> tuple[Path, dict[str, Any]]:
-        path = resolve_realm_dir(realm, base_dir=self.base_dir) / "evals" / f"{ws_id}_paired.json"
+    def _read_eval_file(self, realm: str, name: str) -> dict[str, Any] | None:
+        """The one way to read a saved suite. Links are never followed, so one realm cannot reach the other. None: no file yet."""
         try:
-            doc = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"suiteId": f"{ws_id}-paired-v1", "cases": []}
-        except ValueError:
+            with self._realm_folder(realm, "evals") as folder:
+                doc = json.loads(self._plain_bytes(folder, name))
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError):
             doc = None
         if not isinstance(doc, dict) or not isinstance(doc.get("cases"), list):
             raise ValueError("The saved eval cases of this workspace cannot be read. Nothing was changed.")
-        return path, doc
+        return doc
+
+    def _write_eval_file(self, realm: str, name: str, doc: dict[str, Any]) -> None:
+        """The one way to write a saved suite: a new private file replaces the old one inside the same open folder."""
+        tmp = f".{name}.{secrets.token_hex(8)}.tmp"
+        try:
+            with self._realm_folder(realm, "evals", create=True) as folder:
+                try:
+                    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder), "w", encoding="utf-8") as fh:
+                        fh.write(json.dumps(doc, indent=2) + "\n")
+                    os.replace(tmp, name, src_dir_fd=folder, dst_dir_fd=folder)
+                except BaseException:
+                    with suppress(OSError):
+                        os.unlink(tmp, dir_fd=folder)
+                    raise
+        except OSError as exc:
+            raise ValueError("The eval cases of this workspace cannot be saved. Nothing was changed.") from exc
+
+    def _paired_doc(self, realm: str, ws_id: str) -> dict[str, Any]:
+        return self._read_eval_file(realm, f"{ws_id}_paired.json") or {"suiteId": f"{ws_id}-paired-v1", "cases": []}
 
     def _market_live(self, realm: str, ws_id: str, st: dict[str, Any], rec: dict[str, Any] | None) -> dict[str, Any] | None:
-        """What is really there for one install record: its current digests and switch, or None when it is gone."""
+        """What is really there for one install record: its current digests and switch, or None when it is gone.
+
+        A record is pending until the install finished. Until then only something proven to be ours counts.
+        """
         if not rec:
             return None
         kind, target = rec["kind"], rec["target"]
         now: dict[str, str] = {}
         enabled: bool | None = None
+        inode: int | None = None
         if kind == "harnesses":
             rows = st.get("uiState", {}).get("activeHarnesses")
             row = next((h for h in (rows if isinstance(rows, list) else []) if isinstance(h, dict) and h.get("id") == target["harnessId"]), None)
@@ -6327,14 +6394,16 @@ class RyleDaemonState:
             now, enabled = {k: _digest(v) for k, v in row.items() if k != "enabled"}, row.get("enabled") is not False
         elif kind == "skills":
             try:
-                with self._skill_folder(realm, ws_id, target["skillId"]) as folder:
+                with self._realm_folder(realm, "skills", ws_id, target["skillId"]) as folder:
                     now = {n: _digest("unexpected file") for n in os.listdir(folder) if n not in {"SKILL.md", ".DS_Store"}}
-                    now["SKILL.md"] = hashlib.sha256(self._skill_bytes(folder)).hexdigest()
+                    inode = os.stat("SKILL.md", dir_fd=folder, follow_symlinks=False).st_ino
+                    now["SKILL.md"] = hashlib.sha256(self._plain_bytes(folder, "SKILL.md")).hexdigest()
             except FileNotFoundError:
                 return None
             except OSError:
                 now["SKILL.md"] = "not a plain file"
-            enabled = target["skillId"] in self._enabled_skills(st, ws_id)
+            text, agreed = self._read_skill(realm, ws_id, target["skillId"])[0], self._enabled_skills(st, ws_id).get(target["skillId"])
+            enabled = text is not None and agreed == _digest(text)  # On means it is really used
         elif kind == "plugins":
             grants = (self._read_mcp_doc(realm).get("workspaces") or {}).get(ws_id) or []
             grant = next((g for g in grants if isinstance(g, dict) and g.get("grantId") == target["grantId"]), None)
@@ -6342,10 +6411,12 @@ class RyleDaemonState:
                 return None
             now, enabled = {k: _digest(grant.get(k)) for k in GRANT_FIELDS}, safety_posture(grant) != "disabled"
         else:
-            now = {c["id"]: _digest(c) for c in self._paired_doc(realm, ws_id)[1]["cases"] if isinstance(c, dict) and c.get("id") in rec["digests"]}
+            now = {c["id"]: _digest(c) for c in self._paired_doc(realm, ws_id)["cases"] if isinstance(c, dict) and c.get("id") in rec["digests"]}
             if not now:
                 return None
         was = rec["digests"]
+        if rec.get("state") == "pending" and kind != "plugins" and (now != was or inode != rec.get("inode")):
+            return None  # a new MCP server is proven by its random grantId alone
         return {"now": now, "install": {"installedAt": rec["installedAt"], "enabled": enabled, "modified": sorted(k for k in {*was, *now} if was.get(k) != now.get(k))}}
 
     def _rpc_market_catalog(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -6381,34 +6452,40 @@ class RyleDaemonState:
         if pack is None:
             raise ValueError(f"Unknown pack: {str(pack_id)[:60]!r}")
         kind = pack["kind"]
-        with self._realm_lock(realm, shared=True):
-            st = self._market_state(realm, ws_id)
-            there = self._market_live(realm, ws_id, st, st.get("marketInstalls", {}).get(ws_id, {}).get(pack_id))
-        if kind == "plugins" and not there:
-            # A name lookup only. It runs before the lock, so a slow network cannot block the rest of Ryle
-            self._check_destination(pack["content"]["serverName"], "http", pack["content"]["endpoint"], "")
-        result: dict[str, Any]
-        try:
+        result: dict[str, Any] | None = None
+        looked_up = kind != "plugins"
+        while result is None:
             with self._realm_lock(realm, shared=False):
-                changed = self._market_install_locked(realm, ws_id, pack)
-                st = self._market_state(realm, ws_id)
-                now = self._market_live(realm, ws_id, st, st["marketInstalls"][ws_id][pack_id])
-            if now is None:
-                raise ValueError("The pack could not be confirmed after writing. Try again.")
-            result = {"ok": True, "packId": pack_id, "changed": changed, "install": now["install"], "openIn": {"plugins": "connections", "skills": "market"}.get(kind, kind)}
-        except MarketRefusal as no:
-            result = {"ok": False, "packId": pack_id, "status": no.status, "note": no.note}
+                try:
+                    changed = self._market_install_locked(realm, ws_id, pack, looked_up)
+                    if changed is not None:
+                        st = self._market_state(realm, ws_id)
+                        now = self._market_live(realm, ws_id, st, st["marketInstalls"][ws_id][pack_id])
+                        if now is None:
+                            raise ValueError("The pack could not be confirmed after writing. Try again.")
+                        result = {"ok": True, "packId": pack_id, "changed": changed, "install": now["install"], "openIn": {"plugins": "connections", "skills": "market"}.get(kind, kind)}
+                except MarketRefusal as no:
+                    result = {"ok": False, "packId": pack_id, "status": no.status, "note": no.note}
+            if result is None:
+                # A name lookup only. It runs without the lock, so a slow network cannot block the rest of Ryle
+                self._check_destination(pack["content"]["serverName"], "http", pack["content"]["endpoint"], "")
+                looked_up = True
         self._trace_market("market.installPack", realm, ws_id, pack_id, "installed" if result.get("changed") else result.get("status", "unchanged"), result["ok"])
         return result
 
-    def _market_install_locked(self, realm: str, ws_id: str, pack: dict[str, Any]) -> bool:
-        """Record first, artifact second. After a crash in between, the pack just counts as not installed and a retry is safe."""
+    def _market_install_locked(self, realm: str, ws_id: str, pack: dict[str, Any], looked_up: bool) -> bool | None:
+        """Record as pending, write the item, then mark it installed. None: a new server is needed but its address was not looked up yet."""
         st = self._market_state(realm, ws_id)
         records = st.setdefault("marketInstalls", {}).setdefault(ws_id, {})
-        if self._market_live(realm, ws_id, st, records.get(pack["id"])):
-            return False
+        rec = records.get(pack["id"])
+        self._clear_staging(realm, ws_id, rec)
+        if self._market_live(realm, ws_id, st, rec):
+            if rec.get("state") != "pending":
+                return False
+            rec["state"] = "installed"  # the interrupted install had already written its item
+            self._write_realm_state_unlocked(realm, st)
+            return True
         kind, c, pid = pack["kind"], pack["content"], pack["id"]
-        write: Callable[[], Any] = lambda: None
         if kind == "harnesses":
             row = _market_harness(pack, ws_id, self.cards)
             ui = st.setdefault("uiState", {})
@@ -6420,24 +6497,25 @@ class RyleDaemonState:
             if len(rows) >= MAX_HARNESSES:
                 raise MarketRefusal("limit_reached", f"Ryle keeps at most {MAX_HARNESSES} harnesses. Remove one first.")
             ui["activeHarnesses"] = [*rows, row]
+            self._harness_revision(st, bump=True)
             target, digests = {"harnessId": row["id"]}, {k: _digest(v) for k, v in row.items() if k != "enabled"}
         elif kind == "skills":
             data = (c["markdown"].strip() + "\n").encode("utf-8")
             target, digests = {"skillId": pid}, {"SKILL.md": hashlib.sha256(data).hexdigest()}
             self._check_skill_free(realm, ws_id, pid)
-            switches = st.setdefault("enabledSkills", {})
-            if pid in (switches.get(ws_id) or []):  # a switch left over from a deleted skill must not turn this one on
-                switches[ws_id] = [i for i in switches[ws_id] if i != pid]
-            write = lambda: self._write_skill(realm, ws_id, pid, data)
+            self._switch_skill_off(st, ws_id, pid)  # a switch left over from a deleted skill must not turn this one on
+            write = lambda: self._write_skill(realm, ws_id, st, rec, data)
         elif kind == "plugins":
             new = {"name": c["serverName"], "transport": "http", "endpoint": c["endpoint"], "capability": "disabled", "allowedTools": [], "tokenSecretKey": "", "approveDiscovery": False}
             self._check_grant_free((self._read_mcp_doc(realm).get("workspaces") or {}).get(ws_id) or [], new["name"], "http", new["endpoint"])
+            if not looked_up:
+                return None
             grant_id = secrets.token_hex(8)
             target = {"grantId": grant_id, "grantRevision": 1, "serverName": new["name"]}
             digests = {k: _digest({**new, "discoveryApproved": False, "revision": 1}[k]) for k in GRANT_FIELDS}
             write = lambda: self._save_grant_unlocked(realm, ws_id, new, create_id=grant_id)
         else:
-            path, doc = self._paired_doc(realm, ws_id)
+            doc = self._paired_doc(realm, ws_id)
             cases = [
                 {"id": f"mkt-{pid}-{n}", "input": {"prompt": x["prompt"]}, "verifierSpec": {"type": x["verifierType"], "value": x["verifierValue"]}, "origin": "curated"}
                 for n, x in enumerate(c["cases"], 1)
@@ -6448,18 +6526,26 @@ class RyleDaemonState:
             if len(doc["cases"]) + len(cases) > MAX_PAIRED_CASES:
                 raise MarketRefusal("limit_reached", f"A workspace keeps at most {MAX_PAIRED_CASES} test cases. None of yours were removed.")
             target, digests = {"caseIds": [x["id"] for x in cases]}, {x["id"]: _digest(x) for x in cases}
-            path.parent.mkdir(parents=True, exist_ok=True)
-            write = lambda: self._write_private(path, {**doc, "cases": [*doc["cases"], *cases]})
-        records[pid] = {"kind": kind, "packRevision": pack["revision"], "installedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "target": target, "digests": digests}
+            write = lambda: self._write_eval_file(realm, f"{ws_id}_paired.json", {**doc, "cases": [*doc["cases"], *cases]})
+        # The harness list and this record are one file, so a harness is never half installed
+        rec = records[pid] = {"state": "installed" if kind == "harnesses" else "pending", "installId": secrets.token_hex(8), "kind": kind, "packRevision": pack["revision"], "installedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "target": target, "digests": digests}
         self._write_realm_state_unlocked(realm, st)
-        write()
+        if kind != "harnesses":
+            try:
+                write()
+            except MarketRefusal:
+                del records[pid]
+                self._write_realm_state_unlocked(realm, st)
+                raise
+            rec["state"] = "installed"
+            self._write_realm_state_unlocked(realm, st)
         return True
 
     def _check_skill_free(self, realm: str, ws_id: str, skill_id: str) -> None:
-        """Only an empty folder may be reused. .SKILL.tmp is our own half-written file from an interrupted install."""
+        """Only an empty folder may be reused. Anything in it, even a temporary file, belongs to someone else."""
         try:
-            with self._skill_folder(realm, ws_id, skill_id) as folder:
-                if set(os.listdir(folder)) <= {".DS_Store", ".SKILL.tmp"}:
+            with self._realm_folder(realm, "skills", ws_id, skill_id) as folder:
+                if set(os.listdir(folder)) <= {".DS_Store"}:
                     return
         except FileNotFoundError:
             return
@@ -6467,64 +6553,89 @@ class RyleDaemonState:
             pass
         raise MarketRefusal("name_taken", f"The skills folder of this workspace already contains '{skill_id}'. It was not changed.")
 
-    def _write_skill(self, realm: str, ws_id: str, skill_id: str, data: bytes) -> None:
-        with self._skill_folder(realm, ws_id, skill_id, create=True) as folder:
-            with suppress(FileNotFoundError):
-                os.unlink(".SKILL.tmp", dir_fd=folder)
-            fd = os.open(".SKILL.tmp", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder)
+    def _write_skill(self, realm: str, ws_id: str, st: dict[str, Any], rec: dict[str, Any], data: bytes) -> None:
+        """Write under a name only this install knows, note which file it is, then publish it without ever replacing another file."""
+        stage = f".{rec['installId']}.tmp"
+        with self._realm_folder(realm, "skills", ws_id, rec["target"]["skillId"], create=True) as folder:
+            fd = os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder)
             with os.fdopen(fd, "wb") as fh:
                 fh.write(data)
-            os.rename(".SKILL.tmp", "SKILL.md", src_dir_fd=folder, dst_dir_fd=folder)
+                rec["inode"] = os.fstat(fd).st_ino
+            self._write_realm_state_unlocked(realm, st)
+            try:
+                os.link(stage, "SKILL.md", src_dir_fd=folder, dst_dir_fd=folder)
+            except FileExistsError:
+                os.unlink(stage, dir_fd=folder)
+                raise MarketRefusal("name_taken", "Another SKILL.md appeared in this skill folder. It was not changed.") from None
+            os.unlink(stage, dir_fd=folder)
+
+    def _clear_staging(self, realm: str, ws_id: str, rec: dict[str, Any] | None) -> None:
+        """Remove the temporary file of an interrupted install. Its random name is in the record, so it cannot be anyone else's."""
+        if rec and rec["kind"] == "skills" and rec.get("state") == "pending":
+            with suppress(OSError), self._realm_folder(realm, "skills", ws_id, rec["target"]["skillId"]) as folder:
+                os.unlink(f".{rec['installId']}.tmp", dir_fd=folder)
 
     def _rpc_market_uninstall(self, params: dict[str, Any]) -> dict[str, Any]:
-        realm = self._exact_params(params, {"realm", "workspaceId", "packId"}, {"confirmModified"})
+        realm = self._exact_params(params, {"realm", "workspaceId", "packId"}, {"confirmModified", "confirmToken"})
         ws_id, pack_id, confirmed = _exact_workspace(params["workspaceId"]), params["packId"], params.get("confirmModified", False)
+        if not isinstance(pack_id, str) or not PACK_ID_RE.match(pack_id):
+            raise ValueError(f"Unknown pack: {str(pack_id)[:60]!r}")
         if type(confirmed) is not bool:
             raise ValueError("confirmModified must be true or false.")
+        if "confirmToken" in params and (not confirmed or not isinstance(params["confirmToken"], str)):
+            raise ValueError("confirmToken must be text and needs confirmModified: true.")
         kept: list[str] = []
+        deleted = 0
         voided: str | None = None
         with self._realm_lock(realm, shared=False):
             st = self._market_state(realm, ws_id)
             records = st.get("marketInstalls", {}).get(ws_id, {})
-            rec = records.get(pack_id) if isinstance(pack_id, str) else None  # also works for packs no longer in the catalog
-            if rec is None and (not isinstance(pack_id, str) or pack_id not in self._market_packs()):
-                raise ValueError(f"Unknown pack: {str(pack_id)[:60]!r}")
+            rec = records.get(pack_id)  # also works for packs no longer in the catalog
+            self._clear_staging(realm, ws_id, rec)
             live = self._market_live(realm, ws_id, st, rec)
             changed = live["install"]["modified"] if live else []
-            if live and changed and not confirmed:
-                result = {"ok": False, "packId": pack_id, "status": "modified", "modified": changed, "note": "You changed this after installing it. Nothing was removed."}
+            # The token stands for exactly what the user was shown: this install, in this state
+            token = _digest([realm, ws_id, pack_id, rec["installedAt"], rec.get("installId"), rec["target"], live["now"], live["install"]["enabled"]]) if live else None
+            if live and (params.get("confirmToken") != token if confirmed else changed):
+                note = "This is not the state you confirmed. Look at it again. Nothing was removed." if confirmed else "You changed this after installing it. Nothing was removed."
+                result = {"ok": False, "packId": pack_id, "status": "modified", "modified": changed, "confirmToken": token, "note": note}
             else:
                 if live and rec["kind"] == "harnesses":
                     ui = st["uiState"]
                     ui["activeHarnesses"] = [h for h in ui["activeHarnesses"] if not (isinstance(h, dict) and h.get("id") == rec["target"]["harnessId"])]
+                    self._harness_revision(st, bump=True)
                 elif live and rec["kind"] == "skills":
-                    self._remove_skill(realm, ws_id, rec["target"]["skillId"])
-                    switches = st.get("enabledSkills", {})
-                    switches[ws_id] = [i for i in switches.get(ws_id) or [] if i != rec["target"]["skillId"]]
+                    self._remove_skill(realm, ws_id, rec["target"]["skillId"], live["now"].get("SKILL.md"))
                 elif live and rec["kind"] == "plugins":
                     grant = next(g for g in self._read_mcp_doc(realm)["workspaces"][ws_id] if isinstance(g, dict) and g.get("grantId") == rec["target"]["grantId"])
                     voided = str(grant["name"])
-                    self._delete_grant_unlocked(realm, ws_id, voided, grant.get("revision") or 1)
+                    self._delete_grant_unlocked(realm, ws_id, voided, grant.get("revision") or 1, grant_id=rec["target"]["grantId"])
                 elif live:
-                    path, doc = self._paired_doc(realm, ws_id)
+                    doc = self._paired_doc(realm, ws_id)
                     gone = {i for i, digest in live["now"].items() if digest == rec["digests"][i]}
                     kept = sorted(set(live["now"]) - gone)
-                    self._write_private(path, {**doc, "cases": [c for c in doc["cases"] if not (isinstance(c, dict) and c.get("id") in gone)]})
+                    if gone:
+                        self._write_eval_file(realm, f"{ws_id}_paired.json", {**doc, "cases": [c for c in doc["cases"] if not (isinstance(c, dict) and c.get("id") in gone)]})
+                if live:
+                    deleted = len(gone) if rec["kind"] == "evals" else 1
                 if rec is not None:
+                    if rec["kind"] == "skills":  # also when the file is already gone: a later file must not come on by itself
+                        self._switch_skill_off(st, ws_id, rec["target"]["skillId"])
                     del records[pack_id]
                     self._write_realm_state_unlocked(realm, st)
-                result = {"ok": True, "packId": pack_id, "removed": live is not None, "kept": kept}
+                result = {"ok": True, "packId": pack_id, "removed": live is not None, "deletedCount": deleted, "kept": kept}
         if voided is not None:
             self._void_server_proposals(realm, ws_id, voided)
         self._trace_market("market.uninstallPack", realm, ws_id, pack_id, result.get("status") or ("removed" if result["removed"] else "unchanged"), result["ok"])
         return result
 
-    def _remove_skill(self, realm: str, ws_id: str, skill_id: str) -> None:
+    def _remove_skill(self, realm: str, ws_id: str, skill_id: str, reviewed: str | None) -> None:
         """Remove one plain SKILL.md and then its folder if that is empty. Never deletes recursively or follows a link."""
         try:
-            with self._skill_folder(realm, ws_id) as parent:
-                with self._skill_folder(realm, ws_id, skill_id) as folder:
-                    self._skill_bytes(folder)
+            with self._realm_folder(realm, "skills", ws_id) as parent:
+                with self._realm_folder(realm, "skills", ws_id, skill_id) as folder:
+                    if hashlib.sha256(self._plain_bytes(folder, "SKILL.md")).hexdigest() != reviewed:
+                        raise ValueError("SKILL.md was changed just now. Nothing was removed. Try again.")
                     os.unlink("SKILL.md", dir_fd=folder)
                 with suppress(OSError):  # other files in the folder belong to the user
                     os.rmdir(skill_id, dir_fd=parent)
@@ -6541,12 +6652,12 @@ class RyleDaemonState:
     # --- Skills: plain working rules the user switches on per workspace ---
 
     @contextmanager
-    def _skill_folder(self, realm: str, *parts: str, create: bool = False) -> Iterator[int]:
-        """Open a folder below skills/ step by step without following links, so nothing outside can ever be reached."""
+    def _realm_folder(self, realm: str, *parts: str, create: bool = False) -> Iterator[int]:
+        """Open a folder of this realm step by step without following links, so nothing outside can ever be reached."""
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
         fd = os.open(resolve_realm_dir(realm, base_dir=self.base_dir), flags)
         try:
-            for part in ("skills", *parts):
+            for part in parts:
                 if create:
                     with suppress(FileExistsError):
                         os.mkdir(part, 0o700, dir_fd=fd)
@@ -6560,20 +6671,20 @@ class RyleDaemonState:
             os.close(fd)
 
     @staticmethod
-    def _skill_bytes(folder: int) -> bytes:
-        """Read SKILL.md if it is one plain file. Links, hard links and special files are refused."""
-        fd = os.open("SKILL.md", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+    def _plain_bytes(folder: int, name: str, limit: int = -1) -> bytes:
+        """Read one plain file. Links, hard links and special files are refused."""
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
         with os.fdopen(fd, "rb") as fh:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                 raise PermissionError("not a plain file")
-            return fh.read(4 * SKILL_MAX_CHARS + 1)
+            return fh.read(limit)
 
     def _read_skill(self, realm: str, ws_id: str, skill_id: str) -> tuple[str | None, str | None]:
         """Return (text, None) or (None, reason). Checked on every use, because the user can edit the file at any time."""
         try:
-            with self._skill_folder(realm, ws_id, skill_id) as folder:
-                raw = self._skill_bytes(folder)
+            with self._realm_folder(realm, "skills", ws_id, skill_id) as folder:
+                raw = self._plain_bytes(folder, "SKILL.md", 4 * SKILL_MAX_CHARS + 1)
             text = raw.decode("utf-8").strip() if len(raw) <= 4 * SKILL_MAX_CHARS else None
         except FileNotFoundError:
             return None, "missing"
@@ -6586,18 +6697,27 @@ class RyleDaemonState:
         return (text, None) if hygiene.scan_text(text, doc_mode=False)["status"] == "clean" else (None, "blocked_by_hygiene")
 
     @staticmethod
-    def _enabled_skills(rstate: dict[str, Any], ws_id: str) -> list[str]:
+    def _enabled_skills(rstate: dict[str, Any], ws_id: str) -> dict[str, str]:
+        """Switched-on skills with the digest of the text the user agreed to. Older saves have no digest, so they need a new OK."""
         saved = rstate.get("enabledSkills")
-        ids = saved.get(ws_id) if isinstance(saved, dict) else None
-        return [i for i in ids if isinstance(i, str) and _is_skill_id(i)][:SKILL_MAX_ENABLED] if isinstance(ids, list) else []
+        rows = saved.get(ws_id) if isinstance(saved, dict) else None
+        rows = dict.fromkeys((i for i in rows if isinstance(i, str)), "") if isinstance(rows, list) else rows
+        return dict([(i, str(d)) for i, d in rows.items() if _is_skill_id(i)][:SKILL_MAX_ENABLED]) if isinstance(rows, dict) else {}
+
+    def _switch_skill_off(self, st: dict[str, Any], ws_id: str, skill_id: str) -> None:
+        rows = self._enabled_skills(st, ws_id)
+        if rows.pop(skill_id, None) is not None:
+            st["enabledSkills"][ws_id] = rows
 
     def _active_skills(self, realm: str, ws_id: str, rstate: dict[str, Any]) -> tuple[list[str], list[dict[str, str]], str]:
         """Skills for one chat turn: (applied ids, skipped with reasons, prompt text)."""
         applied: list[str] = []
         skipped: list[dict[str, str]] = []
         parts: list[str] = []
-        for skill_id in self._enabled_skills(rstate, ws_id):
+        for skill_id, agreed in self._enabled_skills(rstate, ws_id).items():
             text, reason = self._read_skill(realm, ws_id, skill_id)
+            if text is not None and _digest(text) != agreed:
+                text, reason = None, "modified_needs_reapproval"
             if text is None:
                 skipped.append({"skillId": skill_id, "reason": str(reason)})
             else:
@@ -6610,13 +6730,15 @@ class RyleDaemonState:
         root = resolve_realm_dir(realm, base_dir=self.base_dir) / "skills" / ws_id
         enabled = self._enabled_skills(self.load_realm_state(realm), ws_id)
         found: list[str] = []
-        with suppress(OSError), self._skill_folder(realm, ws_id) as folder:
+        with suppress(OSError), self._realm_folder(realm, "skills", ws_id) as folder:
             found = [n for n in os.listdir(folder) if _is_skill_id(n)]
         rows = []
         for skill_id in sorted({*found, *enabled}):
             text, reason = self._read_skill(realm, ws_id, skill_id)
             if reason == "missing" and skill_id not in enabled:
                 continue
+            if text is not None and enabled.get(skill_id, _digest(text)) != _digest(text):
+                reason = "modified_needs_reapproval"
             rows.append({"skillId": skill_id, "enabled": skill_id in enabled, "status": reason or "ready", "markdown": text})
         return {"ok": True, "realm": realm, "workspaceId": ws_id, "folder": str(root), "maxEnabled": SKILL_MAX_ENABLED, "maxChars": SKILL_MAX_CHARS, "skills": rows}
 
@@ -6626,16 +6748,16 @@ class RyleDaemonState:
             raise ValueError("skillId must be a skill folder name (letters, digits, dot, dash or underscore).")
         if type(enabled) is not bool:
             raise ValueError("enabled must be true or false.")
-        status = self._read_skill(realm, ws_id, skill_id)[1] if enabled else None  # switching off always works
+        text, status = self._read_skill(realm, ws_id, skill_id) if enabled else (None, None)  # switching off always works
 
         def _apply(st: dict[str, Any]) -> None:
             nonlocal status
-            ids = [i for i in self._enabled_skills(st, ws_id) if i != skill_id]
-            if enabled and len(ids) >= SKILL_MAX_ENABLED:
+            rows = {i: agreed for i, agreed in self._enabled_skills(st, ws_id).items() if i != skill_id}
+            if enabled and len(rows) >= SKILL_MAX_ENABLED:
                 status = "limit_reached"
                 return
             saved = st.get("enabledSkills") if isinstance(st.get("enabledSkills"), dict) else {}
-            st["enabledSkills"] = {**saved, ws_id: [*ids, skill_id] if enabled else ids}
+            st["enabledSkills"] = {**saved, ws_id: {**rows, skill_id: _digest(text)} if enabled else rows}
 
         if status is None:
             self.update_realm_state(realm, _apply)
@@ -6790,10 +6912,10 @@ class RyleDaemonState:
         used_by = self._describe_grants(realm, ws_id, [prev])[0][0]["usedBy"] if prev else []
         return {"removed": prev is not None, "voidedProposals": voided, "usedBy": used_by}
 
-    def _delete_grant_unlocked(self, realm: str, ws_id: str, name: str, expected_rev: Any) -> dict[str, Any] | None:
+    def _delete_grant_unlocked(self, realm: str, ws_id: str, name: str, expected_rev: Any, *, grant_id: str | None = None) -> dict[str, Any] | None:
         doc = self._read_mcp_doc(realm)
         rows = (doc.get("workspaces") or {}).get(ws_id) or []
-        prev = next((g for g in rows if isinstance(g, dict) and str(g.get("name") or "").strip() == name), None)
+        prev = next((g for g in rows if isinstance(g, dict) and str(g.get("name") or "").strip() == name and grant_id in {None, g.get("grantId")}), None)
         if prev is not None:
             self._check_revision(prev, expected_rev)
             doc["workspaces"][ws_id] = [g for g in rows if g is not prev]
@@ -8184,9 +8306,8 @@ class RyleDaemonState:
         seen = set(head["seenGroups"]) if head else set()
         fresh = [r for _, r in sorted(one.items()) if seen.isdisjoint(r["members"])]
         excluded = {**excluded, "seen_by_active_head": len(one) - len(fresh)}
-        paired_file = resolve_realm_dir(realm, base_dir=self.base_dir) / "evals" / f"{ws_id}_paired.json"
-        suite = classifier._read_json(paired_file) or {}
-        prompts = {hashlib.sha256(p.encode("utf-8")).hexdigest(): p for c in suite.get("cases") or [] if isinstance(c, dict) and (p := str((c.get("input") or {}).get("prompt") or ""))}
+        suite = self._paired_doc(realm, ws_id)
+        prompts = {hashlib.sha256(p.encode("utf-8")).hexdigest(): p for c in suite["cases"] if isinstance(c, dict) and (p := str((c.get("input") or {}).get("prompt") or ""))}
         arms = [self._benchmark_arm(name, fresh, prompts, head, realm, ws_id, rsettings) for name in dict.fromkeys(names)]
         points, _, cases = classifier.pareto(self._obs_store(realm).pareto_points(ws_id, days))
         ready = len(fresh) >= 5

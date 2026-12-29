@@ -30,6 +30,7 @@ TASK_ID = "local-eligibility"  # would the local attempt pass the task verifier?
 TASK_REV = 1
 LABELS = ["false", "true"]
 FEATURE_REV = "cls1-2000"
+ELIGIBILITY_POLICY = "traffic_only_v2"  # raise this when the rules for counting evidence change: older heads then need a new calibration
 PROTOTYPE_REV = "p1"
 HEAD_DOMAIN = b"ryle.classifier-head.v1\0"
 CHAT_DEADLINE_S = 0.4
@@ -319,6 +320,8 @@ def verify_head(head: dict[str, Any] | None, *, realm: str, workspace_id: str, d
             return "seal_invalid"
     except (TypeError, ValueError):
         return "seal_invalid"
+    if head.get("eligibilityPolicy") != ELIGIBILITY_POLICY:
+        return "eligibility_policy_changed"
     want = {"realm": realm, "workspaceId": workspace_id, "taskId": TASK_ID, "taskRev": TASK_REV, "labelOrder": LABELS, "featureRev": FEATURE_REV}
     if any(head.get(k) != v for k, v in want.items()):
         return "seal_invalid"
@@ -511,7 +514,7 @@ def calibrate(examples: list[dict[str, Any]], *, raw_n: int, scope: dict[str, An
         centers = cm.fit_centroid_calibrator([e["vector"] for e in train], [e["y"] for e in train], class_count=2)
         temp = cm.fit_logistic_calibrator([center_scores(e["vector"], centers) for e in calib], [e["y"] for e in calib])
         head = {
-            **scope, "schema": 1, "taskId": TASK_ID, "taskRev": TASK_REV, "labelOrder": LABELS, "featureRev": FEATURE_REV,
+            **scope, "schema": 1, "eligibilityPolicy": ELIGIBILITY_POLICY, "taskId": TASK_ID, "taskRev": TASK_REV, "labelOrder": LABELS, "featureRev": FEATURE_REV,
             "centers": centers, "temperature": temp, "minConfidence": min_confidence, "minMargin": MIN_MARGIN,
             "trainedAt": int(time.time() * 1000), "sampleCount": sum(map(len, split.values())), "counts": counts,
             "suiteSha256": suite, "splitSha256": split_sha, "seenGroups": sorted(g for v in split.values() for e in v for g in e["members"]),

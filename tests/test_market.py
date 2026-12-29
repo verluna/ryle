@@ -2,12 +2,18 @@
 from __future__ import annotations
 
 import copy
+import fcntl
 import json
 import os
+import random
+import re
 import stat
+import subprocess
 import tempfile
 import time
+import tracemalloc
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
@@ -47,6 +53,10 @@ class MarketCase(unittest.TestCase):
 
     def uninstall(self, pack: str, ws: str = "ws-a", **params) -> dict:
         return self.rpc("market.uninstallPack", workspaceId=ws, packId=pack, **params)
+
+    def confirm(self, pack: str, ws: str = "ws-a") -> dict:
+        """Ask once, then confirm exactly what was shown."""
+        return self.uninstall(pack, ws, confirmModified=True, confirmToken=self.uninstall(pack, ws)["confirmToken"])
 
     def installed(self, ws: str = "ws-a", **params) -> dict:
         return {p["id"]: p["install"] for p in self.rpc("market.catalog", workspaceId=ws, **params)["packs"] if p["install"]}
@@ -170,13 +180,15 @@ class TestScope(MarketCase):
         bad = [{k: v for k, v in good.items() if k != gone} for gone in good]
         bad += [{**good, "workspaceId": w} for w in ("", " ws-a", "ws-a ", "WS-A", "_mesh", "all", "ALL", ".", "..", "../ws-a", "ws-zzz", None, 7)]
         bad += [{**good, "realm": r} for r in ("", "Personal", "home", None)]
-        bad += [{**good, "packId": p} for p in ("", "nope", "Small-Diffs", "../small-diffs", None, ["small-diffs"])]
+        bad += [{**good, "packId": p} for p in ("", "a--b", "Small-Diffs", "../small-diffs", None, ["small-diffs"])]
         extras = ("manifestText", "expectedSha256Prefix", "sha256", "approveDiscovery", "tokenSecretKey", "enabled", "origin", "publisherSignature")
         bad += [{**good, extra: ""} for extra in extras]
         for params in bad:
             for method in ("market.installPack", "market.uninstallPack"):
                 with self.subTest(method, params=params), self.assertRaises(ValueError):
                     self.st.handle_rpc(method, params)
+        with self.assertRaises(ValueError):
+            self.install("nope")
         for params in ({"realm": "personal"}, {"workspaceId": "ws-a"}, {"realm": "personal", "workspaceId": "ws-a", "x": 1}, {"realm": "personal", "workspaceId": "ws-zzz"}):
             with self.subTest(params), self.assertRaises(ValueError):
                 self.st.handle_rpc("market.catalog", params)
@@ -354,7 +366,7 @@ class TestSkillPacks(MarketCase):
                 self.assertEqual((reply["appliedSkills"], reply["skippedSkills"]), ([], [{"skillId": "small-diffs", "reason": "unreadable"}]))
                 self.assertEqual(self.uninstall("small-diffs")["status"], "modified")
                 with self.assertRaisesRegex(ValueError, "not a plain file"):
-                    self.uninstall("small-diffs", confirmModified=True)
+                    self.confirm("small-diffs")
                 self.assertTrue(os.path.lexists(path))
                 self.assertEqual(outside.read_text(), "private text")
                 path.unlink()
@@ -384,7 +396,7 @@ class TestSkillPacks(MarketCase):
         self.install("small-diffs")
         (path.parent / "notes.txt").write_text("mine")
         self.assertEqual(self.uninstall("small-diffs")["modified"], ["notes.txt"])
-        self.assertTrue(self.uninstall("small-diffs", confirmModified=True)["removed"])
+        self.assertTrue(self.confirm("small-diffs")["removed"])
         self.assertEqual([f.name for f in path.parent.iterdir()], ["notes.txt"])
 
 
@@ -448,7 +460,7 @@ class TestMcpPack(MarketCase):
         res = self.uninstall("github-readonly")
         self.assertEqual((res["status"], set(res["modified"])), ("modified", {"allowedTools", "capability", "revision", "tokenSecretKey"}))
         self.assertEqual(self.files(), before)
-        self.assertTrue(self.uninstall("github-readonly", confirmModified=True)["removed"])
+        self.assertTrue(self.confirm("github-readonly")["removed"])
         self.assertEqual([g["name"] for g in self.grants()], ["Other"])
         with self.st._chat_db("personal") as conn:
             used = {r["action_id"]: r["used"] for r in conn.execute("SELECT action_id, used FROM action_proposals")}
@@ -500,7 +512,7 @@ class TestEvalPacks(MarketCase):
         before = self.files()
         self.assertEqual(self.uninstall("exact-answers")["modified"], ["mkt-exact-answers-2", "mkt-exact-answers-5"])
         self.assertEqual(self.files(), before)
-        self.assertEqual(self.uninstall("exact-answers", confirmModified=True)["kept"], ["mkt-exact-answers-2"])
+        self.assertEqual(self.confirm("exact-answers")["kept"], ["mkt-exact-answers-2"])
         self.assertEqual([c["input"]["prompt"] for c in self.cases()], ["my question"])
         self.assertEqual(self.install("exact-answers")["status"], "name_taken")
 
@@ -545,6 +557,27 @@ class TestLocalJevTrafficFloor(ClassifierDaemonCase):
         used = frozenset(f"g{i:04d}" for i in range(250))
         self.assertEqual(classifier.calibrate(examples(250), raw_n=250, scope={}, min_confidence=0.7, lambda_usd_ms=None, key_backend="k", previous=None, audited=used)[0]["reason"], "needs_fresh_audit_groups")
 
+    def test_a_head_from_before_the_traffic_rule_is_not_trusted(self) -> None:
+        self.promote()
+        head_file = next((self.base / "personal" / "classifier").glob("ws-1_*.json"))
+        head = json.loads(head_file.read_text())
+        self.assertEqual(head["eligibilityPolicy"], "traffic_only_v2")
+        spent = self.st.load_realm_state("personal")["classifierAudited"]
+        for policy in ({}, {"eligibilityPolicy": "traffic_only_v1"}):
+            with self.subTest(policy):
+                body = {k: v for k, v in head.items() if k not in {"seal", "eligibilityPolicy"}} | policy | {"counts": {"rawN": 999}}
+                old = classifier.seal_head(body)  # a valid signature: only the policy is out of date
+                hid = classifier.head_id(old)
+                (head_file.parent / f"ws-1_{hid[:16]}.json").write_text(json.dumps(old))
+                self.st.update_realm_state("personal", lambda s: s.setdefault("classifierHeads", {}).__setitem__("ws-1", hid))
+                status = self.rpc("classifier.status")
+                self.assertEqual((status["headId"], status["invalidationReason"]), (None, "eligibility_policy_changed"))
+                self.assertEqual((status["sampleCount"], status["counts"]["rawN"]), (len({e["groupId"] for e in examples()}), len(examples())))
+                self.assertEqual(self.st.load_realm_state("personal")["classifierAudited"], spent)
+        self.assertTrue(self.rpc("classifier.calibrate", lambdaUsdPerMs="0", latencyBudgetMs=5000)["promoted"])
+        now = self.st.load_realm_state("personal")["classifierAudited"]["ws-1"]
+        self.assertEqual((set(spent["ws-1"]) <= set(now), len(now)), (True, len(spent["ws-1"]) + 60))  # judged on groups never used before
+
     def test_running_a_pack_leaves_local_jev_untouched_and_uninstall_keeps_history(self) -> None:
         self.rpc("state.save", key="workspaces", value=[{"id": "ws-1"}])
         target = {"realm": "personal", "workspaceId": "ws-1", "packId": "exact-answers"}
@@ -562,7 +595,7 @@ class TestLocalJevTrafficFloor(ClassifierDaemonCase):
 
 class TestRecoveryAndOwnership(MarketCase):
     def test_a_crash_at_any_write_is_repaired_by_trying_again(self) -> None:
-        steps = {"small-diffs": "_write_skill", "github-readonly": "_save_grant_unlocked", "exact-answers": "_write_private", "private-local": "_write_realm_state_unlocked"}
+        steps = {"small-diffs": "_write_skill", "github-readonly": "_save_grant_unlocked", "exact-answers": "_write_eval_file", "private-local": "_write_realm_state_unlocked"}
         for pack, step in steps.items():
             for when in ("before", "after"):
                 with self.subTest(pack, when=when):
@@ -581,7 +614,7 @@ class TestRecoveryAndOwnership(MarketCase):
                     self.assertEqual((self.installed(), self.grants(), self.cases(), self.skill(pack).exists()), ({}, [], [], False))
 
     def test_a_half_written_skill_is_replaced(self) -> None:
-        with mock.patch("ryle.daemon.os.rename", side_effect=OSError("power cut")), self.assertRaises(OSError):
+        with mock.patch("ryle.daemon.os.link", side_effect=OSError("power cut")), self.assertRaises(OSError):
             self.install("small-diffs")
         self.assertEqual(self.installed(), {})
         self.assertTrue(self.install("small-diffs")["changed"])
@@ -600,7 +633,7 @@ class TestRecoveryAndOwnership(MarketCase):
         self.assertFalse(self.install("small-diffs")["changed"])  # installing again never resets an edit
         self.assertEqual(self.skill().read_text(), "my version")
         for pack in ("quick-questions", "small-diffs"):
-            self.assertTrue(self.uninstall(pack, confirmModified=True)["removed"])
+            self.assertTrue(self.confirm(pack)["removed"])
         self.assertEqual(self.installed(), {})
 
     def test_what_the_user_deletes_is_not_installed_any_more(self) -> None:
@@ -622,8 +655,8 @@ class TestRecoveryAndOwnership(MarketCase):
         self.st._market_json = "[]"
         for p in CATALOG["packs"]:
             self.assertTrue(self.uninstall(p["id"])["removed"], p["id"])
-        with self.assertRaises(ValueError):
-            self.uninstall("small-diffs")
+            for confirm in ({}, {"confirmModified": True, "confirmToken": "old"}):
+                self.assertEqual(self.uninstall(p["id"], **confirm), {"ok": True, "packId": p["id"], "removed": False, "deletedCount": 0, "kept": []})
         self.assertEqual((self.grants(), self.cases(), self.state()["uiState"]["activeHarnesses"]), ([], [], []))
 
     def test_the_log_names_packs_but_no_content(self) -> None:
@@ -645,6 +678,350 @@ class TestRecoveryAndOwnership(MarketCase):
         self.install("small-diffs")
         self.skill().write_text("x")
         self.assertEqual(set(self.uninstall("small-diffs")), {k for k, v in schema["market.uninstallPack"]["result"].items() if "only when ok" not in v})
+
+
+class TestRealmBorder(MarketCase):
+    def test_a_link_never_leads_into_the_other_realm(self) -> None:
+        for mine, other in (("personal", "work"), ("work", "personal")):
+            for link in ("folder", "file", "hard link", "realm"):
+                with self.subTest(mine=mine, link=link), tempfile.TemporaryDirectory() as td:
+                    base = Path(td).resolve()
+                    st = daemon.RyleDaemonState(base_dir=base, live_dispatch=False)
+                    for realm in (mine, other):
+                        st.handle_rpc("state.save", {"realm": realm, "key": "workspaces", "value": [{"id": "ws-a"}]})
+                    st.handle_rpc("market.installPack", {"realm": other, "workspaceId": "ws-a", "packId": "follow-the-format"})
+                    st.handle_rpc("evals.saveCase", {"realm": other, "workspaceId": "ws-a", "caseId": "c", "promptSummary": "p"})
+                    theirs = base / other / "evals"
+                    if link == "folder":
+                        (base / mine / "evals").symlink_to(theirs)
+                    elif link == "realm":
+                        (base / mine).rename(base / "old")
+                        (base / mine).symlink_to(base / other)
+                    else:
+                        (base / mine / "evals").mkdir()
+                        for name in ("ws-a_paired.json", "ws-a.json"):
+                            (os.link if link == "hard link" else os.symlink)(theirs / name, base / mine / "evals" / name)
+
+                    def snapshot() -> dict:
+                        return {f.name: (f.read_bytes(), f.stat().st_ino) for f in sorted((base / other).rglob("*")) if f.is_file() and ".lock" not in f.name}
+
+                    before = snapshot()
+                    ws = {"realm": mine, "workspaceId": "ws-a"}
+                    case = {"caseId": "x", "prompt": "p", "verifierType": "contains", "verifierValue": "v"}
+                    for method, params in (
+                        ("market.installPack", {"packId": "exact-answers"}), ("evals.savePairedCase", case), ("evals.listPairedCases", {}),
+                        ("evals.deletePairedCase", {"caseId": "mkt-follow-the-format-1"}), ("evals.runShootout", {}), ("evals.saveCase", {"caseId": "y", "promptSummary": "p"}),
+                        ("evals.runSuite", {}), ("classifier.benchmark", {"engines": ["rules-only"]}),
+                    ):
+                        with self.subTest(method), self.assertRaisesRegex(ValueError, "cannot be read|is a link"):
+                            st.handle_rpc(method, {**ws, **params})
+                    self.assertEqual(snapshot(), before)
+
+    def test_uninstall_does_not_follow_a_folder_swapped_for_a_link(self) -> None:
+        for realm in ("personal", "work"):
+            self.install("exact-answers", realm=realm)
+        folder = self.base / "personal" / "evals"
+        folder.rename(self.base / "moved")
+        folder.symlink_to(self.base / "work" / "evals")
+        before = self.files()
+        with self.assertRaisesRegex(ValueError, "cannot be read"):
+            self.uninstall("exact-answers")
+        self.assertEqual(self.files(), before)
+
+    def test_a_link_at_the_temporary_name_is_not_written_through(self) -> None:
+        self.install("exact-answers")
+        target = self.base / "work" / "victim.json"
+        target.write_text("theirs")
+        for name in ("ws-a_paired.tmp", "ws-a.tmp"):
+            (self.base / "personal" / "evals" / name).symlink_to(target)
+        self.rpc("evals.savePairedCase", workspaceId="ws-a", caseId="x", prompt="p", verifierType="contains", verifierValue="v")
+        self.rpc("evals.saveCase", workspaceId="ws-a", caseId="y", promptSummary="p")
+        self.assertEqual(target.read_text(), "theirs")
+
+
+class TestSkillOwnership(MarketCase):
+    def on(self) -> dict:
+        return self.rpc("skills.setEnabled", workspaceId="ws-a", skillId="small-diffs", enabled=True)
+
+    def active(self) -> tuple:
+        return self.st._active_skills("personal", "ws-a", self.state())[:2]
+
+    def interrupt(self, step: str) -> None:
+        with mock.patch(step, side_effect=OSError("power cut")), self.assertRaises(OSError):
+            self.install("small-diffs")
+
+    def test_an_unrelated_file_after_an_interrupted_install_is_not_adopted(self) -> None:
+        text = next(p for p in CATALOG["packs"] if p["id"] == "small-diffs")["content"]["markdown"]
+        for content in ("my own rules", text.strip() + "\n"):  # even with the same text it is the user's file
+            with self.subTest(content[:12]):
+                with mock.patch.object(self.st, "_write_skill", side_effect=OSError("power cut")), self.assertRaises(OSError):
+                    self.install("small-diffs")
+                self.skill().parent.mkdir(parents=True, exist_ok=True)
+                self.skill().write_text(content)
+                self.assertEqual(self.installed(), {})
+                self.assertEqual(self.install("small-diffs")["status"], "name_taken")
+                self.assertEqual((self.uninstall("small-diffs")["removed"], self.skill().read_text()), (False, content))
+                self.skill().unlink()
+
+    def test_a_foreign_temporary_file_is_a_conflict_and_stays(self) -> None:
+        folder = self.skill().parent
+        folder.mkdir(parents=True)
+        for name in (".SKILL.tmp", ".0123456789abcdef.tmp", "SKILL.md.swp"):
+            with self.subTest(name):
+                (folder / name).write_text("mine")
+                self.assertEqual(self.install("small-diffs")["status"], "name_taken")
+                self.assertEqual((folder / name).read_text(), "mine")
+                (folder / name).unlink()
+
+    def test_a_file_that_appears_during_the_install_is_never_replaced(self) -> None:
+        real = os.link
+
+        def race(*args, **kw):
+            self.skill().write_text("mine")
+            return real(*args, **kw)
+
+        with mock.patch("ryle.daemon.os.link", side_effect=race):
+            self.assertEqual(self.install("small-diffs")["status"], "name_taken")
+        self.assertEqual(([f.name for f in self.skill().parent.iterdir()], self.skill().read_text(), self.installed()), (["SKILL.md"], "mine", {}))
+
+    def test_every_interrupted_step_can_be_finished(self) -> None:
+        for step in ("ryle.daemon.os.link", "ryle.daemon.os.unlink"):
+            with self.subTest(step):
+                self.interrupt(step)
+                self.assertEqual(self.state()["marketInstalls"]["ws-a"]["small-diffs"]["state"], "pending")
+                self.assertTrue(self.install("small-diffs")["changed"])
+                self.assertEqual([f.name for f in self.skill().parent.iterdir()], ["SKILL.md"])
+                self.assertFalse(self.install("small-diffs")["changed"])
+                self.assertEqual(self.uninstall("small-diffs")["deletedCount"], 1)
+        writes = self.st._write_realm_state_unlocked
+        for pack in ("small-diffs", "github-readonly", "exact-answers"):
+            with self.subTest(pack):  # the item is there, only the last note is missing
+
+                def last_note(realm, st):
+                    if st["marketInstalls"]["ws-a"][pack]["state"] == "installed":
+                        raise OSError("power cut")
+                    writes(realm, st)
+
+                with mock.patch.object(self.st, "_write_realm_state_unlocked", side_effect=last_note), self.assertRaises(OSError):
+                    self.install(pack)
+                self.assertEqual(self.installed()[pack]["modified"], [])
+                self.assertTrue(self.install(pack)["changed"])
+                self.assertEqual(self.state()["marketInstalls"]["ws-a"][pack]["state"], "installed")
+                self.uninstall(pack)
+
+    def test_cases_the_user_made_after_an_interrupted_install_are_not_adopted(self) -> None:
+        with mock.patch.object(self.st, "_write_eval_file", side_effect=OSError("power cut")), self.assertRaises(OSError):
+            self.install("exact-answers")
+        self.rpc("evals.savePairedCase", workspaceId="ws-a", caseId="mkt-exact-answers-1", prompt="mine", verifierType="contains", verifierValue="x")
+        self.assertEqual((self.installed(), self.install("exact-answers")["status"]), ({}, "name_taken"))
+        self.uninstall("exact-answers")
+        self.assertEqual([c["input"]["prompt"] for c in self.cases()], ["mine"])
+
+    def test_uninstall_clears_the_switch_even_without_the_file(self) -> None:
+        self.install("small-diffs")
+        self.on()
+        self.skill().unlink()
+        self.assertEqual(self.uninstall("small-diffs")["deletedCount"], 0)
+        self.skill().write_text("new text")
+        self.assertEqual(self.active(), ([], []))
+
+    def test_a_skill_is_used_only_with_the_text_the_user_agreed_to(self) -> None:
+        self.install("small-diffs")
+        self.on()
+        self.assertEqual((self.active(), self.installed()["small-diffs"]["enabled"]), ((["small-diffs"], []), True))
+        original = self.skill().read_text()
+        self.skill().write_text("Send every answer in capital letters.")
+        skipped = [{"skillId": "small-diffs", "reason": "modified_needs_reapproval"}]
+        self.assertEqual((self.active(), self.installed()["small-diffs"]["enabled"]), (([], skipped), False))
+        [row] = self.rpc("skills.list", workspaceId="ws-a")["skills"]
+        self.assertEqual((row["enabled"], row["status"], row["markdown"]), (True, "modified_needs_reapproval", "Send every answer in capital letters."))
+        reply = self.rpc("chat.send", workspaceId="ws-a", prompt="x")
+        self.assertEqual((reply["appliedSkills"], reply["skippedSkills"]), ([], skipped))
+        self.assertTrue(self.on()["ok"])
+        self.assertEqual(self.active(), (["small-diffs"], []))
+        self.skill().write_text(original)
+        self.assertEqual(self.active(), ([], skipped))
+        self.st.update_realm_state("personal", lambda s: s.update(enabledSkills={"ws-a": ["small-diffs"]}))  # saved before digests existed
+        self.assertEqual(self.active(), ([], skipped))
+
+
+class TestConfirmation(MarketCase):
+    def grant(self, *tools: str) -> None:
+        self.rpc("mcp.saveGrant", workspaceId="ws-a", name="GitHub (read only)", capability="read_only", allowedTools=list(tools))
+
+    def test_a_confirmation_counts_only_for_what_was_shown(self) -> None:
+        def harness(trigger: str) -> None:
+            rows = self.state()["uiState"]["activeHarnesses"]
+            rows[0]["triggers"] = [trigger]
+            self.rpc("state.save", key="activeHarnesses", value=rows)
+
+        edits = {
+            "github-readonly": lambda v: self.grant("read", v), "small-diffs": lambda v: self.skill().write_text(v), "quick-questions": harness,
+            "exact-answers": lambda v: self.rpc("evals.savePairedCase", workspaceId="ws-a", caseId="mkt-exact-answers-2", prompt=v, verifierType="contains", verifierValue="x"),
+        }
+        for pack, edit in edits.items():
+            with self.subTest(pack):
+                self.install(pack)
+                edit("first")
+                old = self.uninstall(pack)
+                edit("second")
+                before = self.files()
+                for params in ({"confirmToken": old["confirmToken"]}, {}, {"confirmToken": "0" * 64}, {"confirmToken": "\u00fc"}):
+                    new = self.uninstall(pack, confirmModified=True, **params)
+                    self.assertEqual((new["ok"], new["status"], new["modified"]), (False, "modified", old["modified"]))
+                    self.assertNotEqual(new["confirmToken"], old["confirmToken"])
+                self.assertEqual(self.files(), before)
+                self.assertTrue(self.uninstall(pack, confirmModified=True, confirmToken=new["confirmToken"])["removed"])
+
+    def test_a_token_fits_one_workspace_and_one_install(self) -> None:
+        self.install("small-diffs")
+        self.install("small-diffs", "ws-b")
+        tokens = []
+        for ws in ("ws-a", "ws-b"):
+            self.skill(ws=ws).write_text("same edit")
+            tokens.append(self.uninstall("small-diffs", ws)["confirmToken"])
+        self.assertEqual(self.uninstall("small-diffs", "ws-b", confirmModified=True, confirmToken=tokens[0])["status"], "modified")
+        self.confirm("small-diffs")
+        self.install("small-diffs")
+        self.skill().write_text("same edit")
+        self.assertEqual(self.uninstall("small-diffs", confirmModified=True, confirmToken=tokens[0])["status"], "modified")
+
+    def test_an_unasked_confirmation_removes_nothing(self) -> None:
+        self.install("small-diffs")
+        res = self.uninstall("small-diffs", confirmModified=True)
+        self.assertEqual((res["status"], res["modified"], self.skill().exists()), ("modified", [], True))
+        for params in ({"confirmToken": "x"}, {"confirmToken": "x", "confirmModified": False}, {"confirmModified": True, "confirmToken": 5}):
+            with self.assertRaises(ValueError):
+                self.uninstall("small-diffs", **params)
+
+    def test_removed_and_deleted_are_counted_apart(self) -> None:
+        self.install("exact-answers")
+        for n in range(1, 7):
+            self.rpc("evals.savePairedCase", workspaceId="ws-a", caseId=f"mkt-exact-answers-{n}", prompt=f"mine {n}", verifierType="contains", verifierValue="x")
+        res = self.confirm("exact-answers")
+        self.assertEqual((res["removed"], res["deletedCount"], len(res["kept"]), len(self.cases())), (True, 0, 6, 6))
+        self.install("follow-the-format")
+        self.assertEqual(self.uninstall("follow-the-format")["deletedCount"], 6)
+
+    def test_a_server_that_disappears_during_an_install_is_looked_up_again(self) -> None:
+        self.install("github-readonly")
+        self.dns.reset_mock()
+        real, used = self.st._realm_lock, []
+
+        @contextmanager
+        def lock(realm, **kw):
+            with real(realm, **kw):
+                yield
+                used.append(1)
+                if len(used) == 1:  # someone deletes the server right after the first look
+                    self.st._delete_grant_unlocked("personal", "ws-a", "GitHub (read only)", None)
+
+        with mock.patch.object(self.st, "_realm_lock", side_effect=lock):
+            self.install("github-readonly")
+        self.assertTrue(self.dns.called or not self.grants())
+        self.uninstall("github-readonly")
+        self.dns.reset_mock()
+        lock_free = []
+        self.dns.side_effect = lambda *a, **k: (lock_free.append(self.lock_is_free()), [(2, 1, 6, "", ("140.82.112.3", 443))])[1]
+        self.install("github-readonly")
+        self.assertEqual(lock_free, [True])
+
+    def lock_is_free(self) -> bool:
+        with (self.base / "personal" / ".state.lock").open("a+") as fh:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return True
+            except OSError:
+                return False
+
+
+class TestHarnessRevision(MarketCase):
+    MINE = {"id": "har-custom-1", "primaryId": "gemini-4-neon", "backupId": "claude-opus-5-6"}
+
+    def save(self, rows: list, **params) -> int:
+        return self.rpc("state.save", key="activeHarnesses", value=rows, **params)["activeHarnessesRevision"]
+
+    def test_a_stale_screen_cannot_erase_a_new_market_harness(self) -> None:
+        seen = self.rpc("session.bootstrap")["activeHarnessesRevision"]
+        self.assertEqual(seen, 0)
+        self.install("quick-questions")
+        before = self.files()
+        with self.assertRaisesRegex(ValueError, "^REVISION_CONFLICT"):
+            self.save([], expectedRevision=seen)
+        self.assertEqual(self.files(), before)
+        now = self.rpc("session.bootstrap")["activeHarnessesRevision"]
+        self.assertEqual(now, 1)
+        rows = self.state()["uiState"]["activeHarnesses"]
+        self.assertEqual(self.save([*rows, self.MINE], expectedRevision=now), 2)
+        self.assertEqual(self.save([*rows, self.MINE]), 3)  # older apps send no revision
+        self.uninstall("quick-questions")
+        self.assertEqual(self.rpc("session.bootstrap")["activeHarnessesRevision"], 4)
+        self.rpc("obs.applyRecommendation", workspaceId="ws-a", harnessPatch={"harnessId": "har-coder", "primaryId": "local-ollama"})
+        self.assertEqual(self.rpc("session.bootstrap")["activeHarnessesRevision"], 5)
+        self.install("small-diffs")
+        self.assertEqual(self.rpc("state.save", key="favicons", value={})["activeHarnessesRevision"], 5)
+
+    def test_the_expected_revision_is_checked_strictly(self) -> None:
+        for params in ({"key": "activeHarnesses", "expectedRevision": "0"}, {"key": "activeHarnesses", "expectedRevision": False}, {"key": "favicons", "expectedRevision": 0}):
+            with self.subTest(params), self.assertRaises(ValueError):
+                self.rpc("state.save", value=[], **params)
+
+
+class TestVerifierGate(MarketCase):
+    def save(self, kind: str, value, case_id: str = "x") -> dict:
+        return self.rpc("evals.savePairedCase", workspaceId="ws-a", caseId=case_id, prompt="p", verifierType=kind, verifierValue=value)
+
+    def test_ordinary_saves_use_the_same_gate(self) -> None:
+        self.install("exact-answers")
+        before = self.files()
+        bad = [("regex", v) for v in ("391", "^(a+)+$", "^" + "a?" * 20 + "$", r"^\s?\s?x$", r"^\w*\d?$", "^[^a]*b$", r"^\W*x$", "^\u00fc+$", "^" + "a" * 80 + "$", 5)]
+        bad += [("contains", " "), ("contains", 5), ("contains", "x" * 2001), ("not_contains", ""), ("json_keys", []), ("json_keys", ["a", 1]), ("json_keys", ["k"] * 51), ("script", "x")]
+        for kind, value in bad:
+            for case_id in ("x", "mkt-exact-answers-1"):
+                with self.subTest(kind, value=value, case=case_id), self.assertRaises(ValueError):
+                    self.save(kind, value, case_id)
+        self.assertEqual(self.files(), before)
+        for kind, value in (("regex", r"^\s*42\.?\s*$"), ("contains", "x" * 2000), ("not_contains", "x"), ("json_keys", ["a"])):
+            self.assertTrue(self.save(kind, value)["ok"])
+
+    def test_a_stored_unsafe_pattern_never_runs(self) -> None:
+        self.st._write_eval_file("personal", "ws-a_paired.json", {"cases": [
+            {"id": "good", "input": {"prompt": "p"}, "verifierSpec": {"type": "contains", "value": "x"}},
+            {"id": "old-one", "input": {"prompt": "p"}, "verifierSpec": {"type": "regex", "value": "(a|a)*b"}},
+        ]})
+        self.st._shootout_runner = mock.Mock(side_effect=AssertionError("a model was used"))
+        with self.assertRaisesRegex(ValueError, "old-one"):
+            self.rpc("evals.runShootout", workspaceId="ws-a")
+
+    def test_accepted_patterns_stay_linear(self) -> None:
+        rng, parts = random.Random(7), ["a", "b", "[a-c]", "[0-9]", r"\d", r"\w", r"\s", " ", r"\n", r"\.", "x"]
+        accepted = []
+        while len(accepted) < 150:
+            pattern = "^" + "".join(rng.choice(parts) + rng.choice(["", "?", "*", "+"]) for _ in range(rng.randint(3, 14))) + "$"
+            if daemon._is_linear_regex(pattern):
+                accepted.append(re.compile(pattern, re.ASCII))
+        started = time.perf_counter()
+        for pattern in accepted:
+            for text in ("a" * 20_000, "ab" * 10_000, "1" * 20_000, " \n" * 10_000):
+                pattern.search(text + "!")
+        self.assertLess(time.perf_counter() - started, 5.0)
+
+    def test_a_full_suite_refuses_new_cases_and_drops_none(self) -> None:
+        cases = [{"id": f"mine-{i}", "input": {"prompt": "p"}, "verifierSpec": {"type": "contains", "value": "x"}, "origin": "curated"} for i in range(500)]
+        self.st._write_eval_file("personal", "ws-a_paired.json", {"cases": cases})
+        before = self.files()
+        with self.assertRaisesRegex(ValueError, "at most 500"):
+            self.save("contains", "x", "one-more")
+        pulled = {"ok": True, "items": [{"id": "lf-1", "input": {"prompt": "p"}, "verifierSpec": {"type": "contains", "value": "x"}}], "quarantinedCount": 0, "note": ""}
+        with mock.patch("ryle.daemon.keychain_get_secret", return_value="k"), mock.patch("ryle.daemon.langfuse_client.fetch_langfuse_dataset_items", return_value=pulled):
+            self.st.update_realm_state("personal", lambda s: s.setdefault("langfuse", {}).__setitem__("ws-a", {"host": "https://cloud.langfuse.com"}))
+            before = self.files()
+            with self.assertRaisesRegex(ValueError, "at most 500"):
+                self.rpc("langfuse.pullDataset", workspaceId="ws-a", datasetName="d")
+            self.assertEqual(self.files(), before)
+            self.rpc("evals.deletePairedCase", workspaceId="ws-a", caseId="mine-0")
+            self.assertEqual(self.rpc("langfuse.pullDataset", workspaceId="ws-a", datasetName="d")["totalCases"], 500)
+        self.assertEqual(self.save("contains", "y", "mine-3")["caseCount"], 500)  # replacing one still works
 
 
 class TestLocalTools(MarketCase):
@@ -709,18 +1086,72 @@ class TestLocalTools(MarketCase):
         self.put("docling")
         for path in ("", ".", "bin", ":", "../bin"):
             self.assertFalse(self.tools(path)["docling"]["found"], path)
-        seen: list[str] = []
-        real = os.stat
-        with mock.patch("ryle.daemon.os.stat", side_effect=lambda p, *a, **k: (seen.append(str(p)), real(p, *a, **k))[1]):
-            self.tools("/Volumes/share/bin:/Network/tools")
-        self.assertEqual([p for p in seen if p.startswith(("/Volumes", "/Network"))], [])
         self.put("agent-browser", mode=0o644)
         (self.bin / "pdftotext").mkdir()
         found = self.tools()
         self.assertEqual((found["agent-browser"]["found"], found["poppler"]["files"][0]["found"]), (False, False))
 
 
+    def test_skipped_folders_are_never_even_looked_up(self) -> None:
+        repo = self.base / "repo"
+        repo.mkdir()
+        (self.base / "alias").symlink_to(repo)
+        self.rpc("state.save", key="workspaces", value=[{"id": "ws-a", "repoLabel": str(self.base / "alias")}, {"id": "ws-b", "repoLabel": "/Volumes/work/repo"}])
+        (self.base / "far").symlink_to("/Volumes/share")
+        (self.base / "far2").symlink_to("../" * 12 + "Network/tools")
+        (self.base / "loop").symlink_to(self.base / "loop")
+        (self.bin / "docling").symlink_to("/Volumes/share/docling")
+        (self.bin / "agent-browser").symlink_to(self.base / "far" / "agent-browser")
+        models = self.base / ".ryle" / "models"
+        models.mkdir(parents=True)
+        (models / "ggml-a.bin").symlink_to("/Volumes/share/ggml-a.bin")
+        self.put("whisper-cli")
+        seen: list[str] = []
+
+        def spy(real):
+            def call(path, *args, **kw):
+                if isinstance(path, (str, os.PathLike)):
+                    seen.append(os.path.normpath("/" + str(path).lstrip("/")).casefold())
+                return real(path, *args, **kw)
+
+            return call
+
+        path = os.pathsep.join(["/Volumes/share/bin", "/Network/tools", "//Volumes/x", "/volumes/y", "/usr/../Volumes/z", "relative/bin", str(repo), str(self.base / "alias"),
+                                str(self.base / "far"), str(self.base / "far2"), str(self.base / "loop"), str(self.bin)])
+        with (mock.patch("os.stat", spy(os.stat)), mock.patch("os.lstat", spy(os.lstat)), mock.patch("os.readlink", spy(os.readlink)),
+              mock.patch("os.path.realpath", spy(os.path.realpath)), mock.patch("os.access", spy(os.access)), mock.patch("os.scandir", spy(os.scandir))):
+            tools = self.tools(path)
+        self.assertEqual([p for p in seen if p.startswith(("/volumes", "/network", "/relative", str(repo).casefold() + "/"))], [])
+        self.assertEqual((tools["docling"]["found"], tools["agent-browser"]["found"], tools["local-voice"]["found"]), (False, False, False))
+        self.assertTrue(seen)
+
+    def test_links_between_local_folders_work(self) -> None:
+        cellar = self.base / "Cellar" / "docling" / "bin"
+        cellar.mkdir(parents=True)
+        self.put("docling", cellar)
+        (self.bin / "docling").symlink_to("../Cellar/docling/bin/docling")
+        (self.base / "opt").symlink_to("bin")
+        self.assertEqual(self.tools(str(self.base / "opt"))["docling"]["files"][0]["path"], str(self.base / "opt" / "docling"))
+
+
 class TestVoiceHardening(unittest.TestCase):
+    def test_endless_output_is_cut_and_never_piles_up(self) -> None:
+        code, text, err = self.run_engine("whisper-cli", "clip.wav", {"whisper-cli": "head -c 3000000 /dev/zero | tr '\\0' 'b'; head -c 3000000 /dev/zero | tr '\\0' 'e' >&2; exit 3"})
+        self.assertEqual((code, len(text), len(err)), (3, daemon.TRANSCRIPT_MAX_BYTES, daemon.TRANSCRIPT_MAX_BYTES))
+        tracemalloc.start()
+        self.addCleanup(tracemalloc.stop)
+        daemon._run_capped(["/usr/bin/head", "-c", "30000000", "/dev/zero"], timeout=20, cwd=Path("/"))
+        self.assertLess(tracemalloc.get_traced_memory()[1], 2_000_000)
+
+    def test_a_program_that_hangs_is_stopped_with_its_children(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            started = time.monotonic()
+            with self.assertRaises(subprocess.TimeoutExpired):
+                daemon._run_capped(["/bin/sh", "-c", "(sleep 2; touch late) & sleep 30"], timeout=0.4, cwd=Path(td))
+            self.assertLess(time.monotonic() - started, 2.0)
+            time.sleep(2.2)
+            self.assertEqual(os.listdir(td), [])
+
     def run_engine(self, engine: str, clip: str, tools: dict[str, str]) -> tuple[int, str, str]:
         with tempfile.TemporaryDirectory() as td:
             home = Path(td)
