@@ -113,6 +113,8 @@ class TopicCorpusIndex:
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield db
             if db.in_transaction:
+                if write and self.guard and self.guard() != seen:
+                    raise CorpusError("CORPUS_UNREADABLE", "the Research database was replaced before commit.")
                 db.execute("COMMIT")
         except BaseException:
             if db.in_transaction:

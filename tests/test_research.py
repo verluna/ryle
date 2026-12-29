@@ -805,6 +805,111 @@ class StorageTests(ResearchCase):
             self.st.handle_rpc("evals.savePairedCase", {**save, "prompt": "x" * 2001})
         self.assertTrue(self.st.handle_rpc("evals.savePairedCase", {**save, "prompt": "x" * 2000})["ok"])
 
+    def test_snapshot_mutation_between_attempts_rejects_stale_citation(self) -> None:
+        self.topic()
+        res = self.add("Refund window is 14 days strictly.", doc="d1")
+        rev = res["docRevision"]
+        src_dir = self.base / "personal/rag/ws-a_sources" / "t".encode("utf-8").hex()
+        snap = src_dir / f"d1_{rev}.bin"
+        self.st.handle_rpc("state.save", {
+            "realm": "personal",
+            "key": "activeHarnesses",
+            "value": [{
+                "id": "har-custom-retry",
+                "name": "Retry",
+                "primaryId": "local-ollama",
+                "backupId": "local-ollama",
+                "executionMode": "local",
+                "triggers": ["refund"],
+                "circuitBreaker": {"maxRetries": 1, "fallbackOnTimeout": False, "strictCrossFamily": False, "allowCloudFallback": False},
+            }],
+        })
+        seen_excerpts: list[list[dict]] = []
+
+        def fake_run(model_id: str, **kwargs):
+            seen_excerpts.append(list(kwargs.get("excerpts") or []))
+            if len(seen_excerpts) == 1:
+                snap.write_bytes(b"TAMPERED BYTES")
+                return {
+                    "modelId": model_id,
+                    "displayName": model_id,
+                    "status": "failed",
+                    "dispatched": False,
+                    "streamed": False,
+                    "content": "",
+                    "note": "",
+                    "error": "connection refused",
+                    "inputTokens": 0,
+                    "outputTokens": 0,
+                    "cost": 0.0,
+                    "costSource": "free",
+                    "latencyMs": 10,
+                }
+            return {
+                "modelId": model_id,
+                "displayName": model_id,
+                "status": "responded",
+                "dispatched": True,
+                "streamed": False,
+                "content": "ok",
+                "note": "",
+                "error": "",
+                "inputTokens": 10,
+                "outputTokens": 2,
+                "cost": 0.0,
+                "costSource": "free",
+                "latencyMs": 12,
+            }
+
+        with mock.patch.object(self.st, "_run_attempt", side_effect=fake_run):
+            out = self.st.handle_rpc("chat.send", {
+                "realm": "personal",
+                "workspaceId": "ws-a",
+                "threadId": "th-1",
+                "userTurnId": "u-1",
+                "prompt": "Check refund policy",
+                "modelMode": "auto",
+                "modelId": "auto",
+                "effort": "med",
+                "citations": [{"topicId": "t", "docId": "d1", "docRevision": rev, "startChar": 0, "endChar": 24}],
+            })
+        self.assertEqual(len(seen_excerpts), 2)
+        self.assertEqual(len(seen_excerpts[0]), 1)
+        self.assertEqual(seen_excerpts[1], [])
+        self.assertEqual(out["includedCitations"], [])
+        self.assertEqual(out["rejectedCitations"], [{"index": 0, "reason": "snapshot_changed"}])
+
+    def test_sqlite_identity_swap_before_commit_fails(self) -> None:
+        self.topic()
+        calls = 0
+
+        def flipping_guard():
+            nonlocal calls
+            calls += 1
+            return (1, 1 if calls <= 2 else 2)
+
+        idx = rag_index.TopicCorpusIndex(self.base / "personal/rag/ws-a.sqlite", flipping_guard)
+        with self.assertRaises(rag_index.CorpusError) as ctx:
+            with idx._open(write=True) as db:
+                db.execute("UPDATE rag_topics SET name = name")
+        self.assertEqual(ctx.exception.code, "CORPUS_UNREADABLE")
+
+    def test_extract_temp_sweep_and_gemini_flash_no_effort(self) -> None:
+        stale = self.base / "tmp" / "extract" / "leftover-pdf"
+        stale.mkdir(parents=True, exist_ok=True)
+        (stale / "input.pdf").write_bytes(b"%PDF-1.4")
+        keep = self.base / "personal" / "state.json"
+        self.assertTrue(keep.exists())
+        daemon.RyleDaemonState(base_dir=self.base, live_dispatch=False)
+        self.assertFalse(stale.exists())
+        self.assertTrue(keep.exists())
+        with mock.patch.object(daemon, "detect_cli_binary", return_value="/usr/local/bin/agy"):
+            cmd = daemon.build_cli_command("gemini-4-flash", "hi", "low", answer_only=True)
+        self.assertIsNotNone(cmd)
+        self.assertNotIn("--effort", cmd)
+        self.assertIn("--sandbox", cmd)
+        self.assertIn("--settings", cmd)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1368,6 +1368,8 @@ test('LiveRyleClient dispatches v1.1 classifier/routing RPCs and forwards action
 
   try {
     const live = new LiveRyleClient('http://127.0.0.1:17420');
+    (live as unknown as { _authToken: string; _tokenChecked: boolean })._authToken = 'test-tok';
+    (live as unknown as { _authToken: string; _tokenChecked: boolean })._tokenChecked = true;
     const boot = await live.bootstrap('personal');
     assert.equal(boot.savedHarnesses?.length, 1);
     assert.equal(boot.savedHarnesses?.[0].id, 'har-custom-sql-1');
@@ -1497,6 +1499,8 @@ test('LiveRyleClient Studio v2 surfaces saveUiState errors and parses repoGroups
 
   try {
     const live = new LiveRyleClient('http://127.0.0.1:17420');
+    (live as unknown as { _authToken: string; _tokenChecked: boolean })._authToken = 'test-tok';
+    (live as unknown as { _authToken: string; _tokenChecked: boolean })._tokenChecked = true;
     const boot = await live.bootstrap('personal');
     assert.deepEqual(boot.repoGroups, [{ id: 'grp-1', name: 'Product Web', workspaceIds: ['ws-acme'] }]);
     assert.deepEqual(boot.savedHarnesses, []);
@@ -1598,6 +1602,8 @@ test('LiveRyleClient Connections R2 exposes secrets.list, secrets.delete, mcp.de
 
   try {
     const live = new LiveRyleClient('http://127.0.0.1:17420');
+    (live as unknown as { _authToken: string; _tokenChecked: boolean })._authToken = 'test-tok';
+    (live as unknown as { _authToken: string; _tokenChecked: boolean })._tokenChecked = true;
     const boot = await live.bootstrap('personal');
     assert.deepEqual(boot.envSecrets, []);
 
@@ -1687,6 +1693,8 @@ test('LiveRyleClient Market Option B, localTools, skills digest approval, and ex
 
   try {
     const live = new LiveRyleClient('http://127.0.0.1:17420');
+    (live as unknown as { _authToken: string; _tokenChecked: boolean })._authToken = 'test-tok';
+    (live as unknown as { _authToken: string; _tokenChecked: boolean })._tokenChecked = true;
     const boot = await live.bootstrap('personal');
     assert.deepEqual(boot.marketPacks, []);
     assert.equal(boot.activeHarnessesRevision, 4);
@@ -1709,6 +1717,209 @@ test('LiveRyleClient Market Option B, localTools, skills digest approval, and ex
     assert.equal(skCall?.params.expectedSha256, 'sha-123');
     const saveCall = calls.find((c) => c.method === 'state.save');
     assert.equal(saveCall?.params.expectedRevision, 4);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('Research R2 RPCs: live bootstrap leaks zero demo docs, sendChat strips client quote fields, and all topic/doc calls dispatch cleanly', async () => {
+  const origFetch = globalThis.fetch;
+  const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith('/health')) {
+      return new Response(
+        JSON.stringify({ ok: true, app: 'ryle-daemon', daemonId: 'd-res', authRequired: true }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    const body = JSON.parse(String(init?.body ?? '{}')) as { method: string; params: Record<string, unknown> };
+    calls.push(body);
+    if (body.method === 'session.bootstrap') {
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          result: {
+            realm: 'personal',
+            ollamaDetected: true,
+            ollamaModels: ['qwen2.5-coder:14b'],
+            traceChainVerified: true,
+            traceEntries: 1,
+            capabilities: {},
+            routines: {},
+            secretKeys: [],
+            activeHarnessesRevision: 1,
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (body.method === 'research.listTopics') {
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 2,
+          result: {
+            ok: true,
+            activeEmbeddingModel: 'nomic-embed-text:latest',
+            topics: [
+              {
+                topicId: 't-policy',
+                name: 'Refund Policy',
+                createdAt: 1700000000,
+                docCount: 1,
+                chunkCount: 2,
+                unembeddedChunks: 0,
+                pinnedEmbeddingModel: 'nomic-embed-text:latest',
+                embeddingState: 'ready',
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (body.method === 'research.queryTopic') {
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 3,
+          result: {
+            ok: true,
+            status: 'ok',
+            modeUsed: 'hybrid',
+            hits: [
+              {
+                topicId: 't-policy',
+                docId: 'd-1',
+                docRevision: 'abcdef123456',
+                title: 'Refund Guide',
+                stratum: 'your-docs',
+                page: 2,
+                startChar: 10,
+                endChar: 42,
+                rank: 1,
+                matchedBy: ['keyword', 'meaning'],
+                text: 'Refund window is 14 days.',
+                verified: true,
+                partial: false,
+                ocrEngine: null,
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (body.method === 'research.getDocument') {
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 4,
+          result: {
+            ok: true,
+            verified: true,
+            totalChars: 60,
+            offset: 0,
+            text: 'Refund window is 14 days.',
+            nextOffset: null,
+            span: { before: 'Policy: ', quote: 'Refund window is 14 days.', after: ' Applies to annual.', page: 2 },
+            document: {
+              topicId: 't-policy',
+              docId: 'd-1',
+              title: 'Refund Guide',
+              stratum: 'your-docs',
+              docRevision: 'abcdef123456',
+              chunkCount: 1,
+              pageCount: 2,
+              ocrEngine: null,
+              partial: false,
+              abstractOnly: false,
+              indexedAt: 1700000000,
+              preview: 'Refund window is 14 days.',
+              current: true,
+            },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (body.method === 'chat.send') {
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 5,
+          result: {
+            id: 't-1',
+            role: 'assistant',
+            content: '14 days.',
+            timestamp: '10:00',
+            includedCitations: [],
+            rejectedCitations: [],
+            research: { status: 'off', topicsSearched: [], skippedTopics: [] },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(
+      JSON.stringify({ jsonrpc: '2.0', id: 9, result: { ok: true, removedDocuments: 0, unlinkedHarnessIds: [], activeHarnessesRevision: 2 } }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const live = new LiveRyleClient('http://127.0.0.1:17420');
+    (live as unknown as { _authToken: string; _tokenChecked: boolean })._authToken = 'test-tok';
+    (live as unknown as { _authToken: string; _tokenChecked: boolean })._tokenChecked = true;
+    const boot = await live.bootstrap('personal');
+    assert.deepEqual(boot.researchTopics, []);
+    assert.deepEqual(boot.researchDocs, []);
+
+    const list = await live.listResearchTopics('ws-acme');
+    assert.equal(list.ok, true);
+    assert.equal(list.topics[0].topicId, 't-policy');
+
+    const q = await live.queryTopicLive('ws-acme', 't-policy', 'refund', 'hybrid');
+    assert.equal(q.status, 'ok');
+    assert.equal(q.hits[0].rank, 1);
+    assert.deepEqual(q.hits[0].matchedBy, ['keyword', 'meaning']);
+    assert.equal(q.hits[0].startChar, 10);
+    assert.equal(q.hits[0].endChar, 42);
+
+    const detail = await live.getResearchDocument('ws-acme', 't-policy', 'd-1', {
+      docRevision: 'abcdef123456',
+      span: { startChar: 10, endChar: 42 },
+    });
+    assert.equal(detail.verified, true);
+    assert.equal(detail.span?.quote, 'Refund window is 14 days.');
+
+    await live.sendChat({
+      workspaceId: 'ws-acme',
+      prompt: 'What is the refund window?',
+      modelMode: 'auto',
+      modelId: 'auto',
+      effort: 'med',
+      attachment: null,
+      citations: [
+        {
+          topicId: 't-policy',
+          docId: 'd-1',
+          docRevision: 'abcdef123456',
+          startChar: 10,
+          endChar: 42,
+          title: 'FORGED TITLE SHOULD BE STRIPPED',
+          page: 999,
+          quote: 'FORGED QUOTE SHOULD BE STRIPPED',
+          verified: true,
+        },
+      ],
+    });
+    const chatCall = calls.find((c) => c.method === 'chat.send');
+    assert.deepEqual(chatCall?.params.citations, [
+      { topicId: 't-policy', docId: 'd-1', docRevision: 'abcdef123456', startChar: 10, endChar: 42 },
+    ]);
   } finally {
     globalThis.fetch = origFetch;
   }

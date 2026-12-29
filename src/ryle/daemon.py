@@ -1231,7 +1231,8 @@ def build_cli_command(model_id: str, prompt: str, effort: str = "med", *, answer
         bin_path = detect_cli_binary("agy")
         if not bin_path:
             return None
-        return [bin_path, "-p", prompt, "--output-format", "json", "--model", model_id, "--effort", eff, *(["--sandbox", "--settings", AGY_NO_TOOLS] if answer_only else [])]
+        effort_args = [] if model_id.endswith("-flash") else ["--effort", eff]
+        return [bin_path, "-p", prompt, "--output-format", "json", "--model", model_id, *effort_args, *(["--sandbox", "--settings", AGY_NO_TOOLS] if answer_only else [])]
 
     if model_id.startswith(("gpt-", "codex")):
         bin_path = detect_cli_binary("codex")
@@ -1355,11 +1356,46 @@ def _pick_ollama_ocr_model(models: list[str]) -> str | None:
     return None
 
 
-def _render_pdf_pages_to_pngs(pdf_bytes: bytes, max_pages: int = 12, timeout_s: float = 30.0) -> tuple[list[bytes], bool]:
+def _extract_temp_root(base_dir: Path | None = None) -> Path | None:
+    """Private 0700 app-owned directory for PDF/OCR extraction temp files so SIGKILL leftovers stay contained and sweep on startup."""
+    root = (base_dir or (Path.home() / ".ryle")) / "tmp" / "extract"
+    try:
+        tmp_parent = root.parent
+        if tmp_parent.is_symlink() or root.is_symlink():
+            return None
+        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(tmp_parent, 0o700)
+        os.chmod(root, 0o700)
+        return root
+    except OSError:
+        return None
+
+
+def _sweep_extract_temp_root(base_dir: Path | None = None) -> int:
+    """Remove stale extraction temp directories left by an abrupt daemon termination."""
+    root = (base_dir or (Path.home() / ".ryle")) / "tmp" / "extract"
+    if not root.exists() or root.is_symlink() or not root.is_dir():
+        return 0
+    removed = 0
+    for child in list(root.iterdir()):
+        try:
+            if child.is_symlink() or child.is_file():
+                child.unlink()
+            else:
+                shutil.rmtree(child, ignore_errors=True)
+            removed += 1
+        except OSError:
+            continue
+    return removed
+
+
+def _render_pdf_pages_to_pngs(
+    pdf_bytes: bytes, max_pages: int = 12, timeout_s: float = 30.0, *, temp_root: Path | None = None
+) -> tuple[list[bytes], bool]:
     """Render up to max_pages PDF pages locally to PNG bytes and report whether additional pages were truncated (CAX-030)."""
     pdftoppm_bin = shutil.which("pdftoppm")
     if pdftoppm_bin:
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory(dir=str(temp_root) if temp_root else None) as td:
             pdf_path = Path(td) / "input.pdf"
             out_prefix = Path(td) / "page"
             pdf_path.write_bytes(pdf_bytes)
@@ -1518,6 +1554,7 @@ def extract_document_text(
     ocr_preference: str = "auto",
     total_budget_s: float = 45.0,
     max_chars: int = RESEARCH_MAX_CHARS,
+    temp_root: Path | None = None,
 ) -> tuple[str, int, str, bool]:
     """Extract UTF-8 text, page count, engine provenance, and partial flag locally (CAX-030, CAX-051)."""
     if len(raw_bytes) > RESEARCH_MAX_BYTES:
@@ -1546,7 +1583,7 @@ def extract_document_text(
         # 1. Fast embedded text layer via pdftotext (preserves exact \f page boundaries)
         pdftotext_bin = shutil.which("pdftotext")
         if pdftotext_bin and time.monotonic() < deadline:
-            with tempfile.TemporaryDirectory() as td:
+            with tempfile.TemporaryDirectory(dir=str(temp_root) if temp_root else None) as td:
                 pdf_p = Path(td) / "input.pdf"
                 pdf_p.write_bytes(raw_bytes)
                 try:
@@ -1583,7 +1620,7 @@ def extract_document_text(
         # 3. IBM Research Docling CLI (arXiv:2408.09869, TableFormer) if installed
         docling_bin = shutil.which("docling")
         if docling_bin and time.monotonic() < deadline:
-            with tempfile.TemporaryDirectory() as td:
+            with tempfile.TemporaryDirectory(dir=str(temp_root) if temp_root else None) as td:
                 pdf_p = Path(td) / "scan.pdf"
                 out_dir = Path(td) / "out"
                 pdf_p.write_bytes(raw_bytes)
@@ -1600,7 +1637,7 @@ def extract_document_text(
                         return capped, max(1, md_text.count("\f") + 1), "docling", partial
         # 4. Scanned image-only PDF -> rasterize pages locally & run bounded OCR cascade
         rem_render = deadline - time.monotonic()
-        rendered = _render_pdf_pages_to_pngs(raw_bytes, timeout_s=max(1.0, min(20.0, rem_render))) if rem_render > 0.5 else ([], True)
+        rendered = _render_pdf_pages_to_pngs(raw_bytes, timeout_s=max(1.0, min(20.0, rem_render)), temp_root=temp_root) if rem_render > 0.5 else ([], True)
         if isinstance(rendered, tuple):
             page_pngs, truncated_pages = rendered
         else:
@@ -2218,6 +2255,7 @@ class RyleDaemonState:
         self._pulls_lock = threading.Lock()
         self._classifier_worker = classifier.DeadlineWorker()
         self._calibrating: set[str] = set()
+        _sweep_extract_temp_root(self.base_dir)
 
     def _prune_pkce_sessions_unlocked(self) -> None:
         now = time.time()
@@ -6322,7 +6360,11 @@ class RyleDaemonState:
         saved = self.load_realm_state(realm).get("settings")
         rsettings = _sanitize_realm_settings({}, saved if isinstance(saved, dict) else None)
         text, page_count, ocr_engine, partial = extract_document_text(
-            file_name, raw_bytes, ollama_models=ollama_models if ollama_ok else [], ocr_preference=str(rsettings.get("ocrPreference") or "auto")
+            file_name,
+            raw_bytes,
+            ollama_models=ollama_models if ollama_ok else [],
+            ocr_preference=str(rsettings.get("ocrPreference") or "auto"),
+            temp_root=_extract_temp_root(self.base_dir),
         )
         res = self._ingest_research_text(realm, ws_id, topic_id, doc_id, title, stratum, text, ocr_engine=ocr_engine, partial=partial, page_count=page_count)
         preview = text.replace("\f", " ").strip()[:260] if res["status"] == "indexed" else ""
@@ -8929,7 +8971,6 @@ class RyleDaemonState:
         harness_used = route["harnessId"]
         handover = route["handover"]
 
-        staged, rejected_citations = self._verify_chat_citations(realm, ws_id, params.get("citations"))
         linked: list[tuple[list[dict[str, Any]], dict[str, Any]]] = []  # filled once, and only when a model may see it
         ws_path = self._resolve_optional_workspace_path(params.get("workspacePath"))
         action_ctx = self._build_workspace_action_context(realm, ws_id, ws_path, route["harness"])
@@ -8940,9 +8981,11 @@ class RyleDaemonState:
         # CAX-001: separate selected, dispatched, responded, failed, simulated states; NEVER bill non-dispatched turns
         def _attempt(model_id: str, *, probe: bool = False) -> dict[str, Any]:
             ok, models = detect_ollama() if probe else (ollama_ok, ollama_models)
+            # Re-verify staged citations per attempt so mid-turn snapshot edits are caught before dispatch
+            staged_now, rejected_now = self._verify_chat_citations(realm, ws_id, params.get("citations"))
             # Decided per attempt: a harness can start on this Mac and fall back to a cloud model
             automatic, grounding = self._automatic_excerpts(realm, ws_id, route["harness"], prompt, model_id, linked)
-            excerpts = self._fit_excerpts(staged if may_read_documents(model_id) else [], automatic)
+            excerpts = self._fit_excerpts(staged_now if may_read_documents(model_id) else [], automatic)
             done = self._run_attempt(
                 model_id,
                 harness_used=harness_used,
@@ -8963,7 +9006,14 @@ class RyleDaemonState:
             received = excerpts if done["dispatched"] or done["status"] == "simulated" else []
             if grounding["status"] == "used" and not received:
                 grounding = {**grounding, "status": "unavailable"}  # no model answered, so nothing was used
-            return {**done, "citations": [{k: v for k, v in x.items() if k not in ("text", "index")} for x in received], "research": grounding}
+            if not may_read_documents(model_id):
+                rejected_now = sorted(rejected_now + [{"index": x["index"], "reason": "model_has_tools"} for x in staged_now], key=lambda x: x["index"])
+            return {
+                **done,
+                "citations": [{k: v for k, v in x.items() if k not in ("text", "index")} for x in received],
+                "rejectedCitations": rejected_now,
+                "research": grounding,
+            }
 
         attempts = [_attempt(target_model)]
         harness = route["harness"] or {}
@@ -8992,8 +9042,7 @@ class RyleDaemonState:
 
         final = attempts[-1]
         included_citations = final["citations"]
-        if not may_read_documents(final["modelId"]):
-            rejected_citations = sorted(rejected_citations + [{"index": x["index"], "reason": "model_has_tools"} for x in staged], key=lambda x: x["index"])
+        rejected_citations = final["rejectedCitations"]
         fell_back = final["modelId"] != target_model
         if fell_back:
             handover = {
