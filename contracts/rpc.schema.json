@@ -39,7 +39,7 @@
       "params": { "realm": "personal | work", "workspaceId": "string", "turnId": "string" }
     },
     "state.save": {
-      "description": "Atomically persist a realm-scoped UI state slice under an exclusive realm file lock. activeHarnesses and repoGroups are validated and the whole save is rejected if any entry is invalid.",
+      "description": "Atomically persist a realm-scoped UI state slice under an exclusive realm file lock. activeHarnesses, repoGroups and the ids of workspaces are validated and the whole save is rejected if any entry is invalid.",
       "params": {"realm": "personal | work", "key": "favicons | activeHarnesses | customRoutines | customConnectors (deprecated: display labels only) | workspaces | repoGroups", "value": "any; HarnessConfig[] (max 40) for activeHarnesses; RepoGroup[] (max 40) for repoGroups"},
       "types": {"HarnessConfig": "{ id, primaryId, backupId, arbiterId?: string | null, executionMode?: cli-sub | api-key | local, name?, category?, summary?, intentLabel?, baseId?, qualityCheckPreset?, enabled?: boolean (default true), workspaceScope?: all | <workspaceId>, workspaceScopes?: string[] (max 20; when non-empty it governs and workspaceScope is dropped), triggers?: string[] (custom harnesses only), boundTools?: Array<{ serverName, toolName }>, circuitBreaker?: { maxRetries?: 0-2, fallbackOnTimeout?, strictCrossFamily?, allowCloudFallback? } }", "RepoGroup": "{ id, name, workspaceIds: string[] (max 100) }; visual only, never grants access or affects routing"}
     },
@@ -104,12 +104,19 @@
       "params": {"realm": "personal | work", "connectorId": "string", "capability": "string"}
     },
     "market.installPack": {
-      "description": "Compute real SHA-256 over the pack manifest, verify hygiene.scan_text, write a realm-scoped receipt, record installation, and wire curated pack connector metadata (fail-closed disabled).",
-      "params": { "realm": "personal | work", "packId": "string", "manifestText": "string", "expectedSha256Prefix": "string" }
+      "description": "Install one bundled pack into one saved workspace, switched off. Only the pack id is accepted; any other field is refused. Never changes something that already exists. Repeating it changes nothing. An MCP pack looks up the server address, so it needs a connection; nothing is sent.",
+      "params": {"realm": "personal | work (required)", "workspaceId": "string (required, exactly as saved)", "packId": "string"},
+      "result": {"ok": "boolean", "packId": "string", "changed": "boolean (only when ok)", "install": "PackInstall (only when ok)", "openIn": "harnesses | connections | evals | market (only when ok)", "status": "name_taken | limit_reached (only when not ok)", "note": "string (only when not ok)"}
     },
     "market.uninstallPack": {
-      "description": "Uninstall a Market pack, remove its realm receipt, and revoke its auto-wired connector capability.",
-      "params": { "realm": "personal | work", "packId": "string" }
+      "description": "Remove exactly what a pack added to this workspace. Something the user changed is refused with status modified and nothing is removed, unless confirmModified is true. Edited eval cases are always kept and listed. Keychain secrets, eval history and other servers are left alone. Safe to repeat, also for packs no longer in the catalog.",
+      "params": {"realm": "personal | work (required)", "workspaceId": "string (required, exactly as saved)", "packId": "string", "confirmModified": "boolean?"},
+      "result": {"ok": "boolean", "packId": "string", "removed": "boolean (only when ok)", "kept": "string[] (only when ok)", "status": "modified (only when not ok)", "modified": "string[] (only when not ok)", "note": "string (only when not ok)"}
+    },
+    "localTools.list": {
+      "description": "Look for the optional tools Ryle can use, by file name on PATH. Starts nothing and opens no connection. Relative, network and workspace folders are skipped. Found means the files are there, not that the tool works.",
+      "params": {"realm": "personal | work (required)"},
+      "result": {"ok": "boolean", "tools": "Array<{ id: poppler | agent-browser | local-voice | docling, title, usedIn: chat | research, summary, install: string[] (commands to copy), note: string | null, license, repoUrl, found: boolean, missing: string | null, files: Array<{ name, found: boolean, path: string | null }> }>", "checkedAt": "number (ms)"}
     },
     "research.ingestDocument": {
       "description": "Sanitize and index an approved document into a realm- and workspace-scoped SQLite FTS5 TopicCorpusIndex.",
@@ -140,7 +147,7 @@
       "params": { "realm": "personal | work", "workspaceId": "string", "refId": "string", "suiteId": "string?", "minCases": "number?", "minDeltaPp": "number?" }
     },
     "evals.savePairedCase": {
-      "description": "Save a held-out verifiable case (prompt + observable verifierSpec) for paired live A/B shadow evaluation.",
+      "description": "Save a held-out verifiable case (prompt + observable verifierSpec) for paired live A/B shadow evaluation. Case ids starting with mkt- belong to Market packs and are always curated.",
       "params": { "realm": "personal | work", "workspaceId": "string", "caseId": "string?", "prompt": "string", "verifierType": "contains | not_contains | regex | json_keys", "verifierValue": "any", "sourceTurnId": "string? (proves the case came from a real chat turn)" }
     },
     "evals.listPairedCases": {
@@ -362,8 +369,10 @@
       "params": { "realm": "personal | work" }
     },
     "market.catalog": {
-      "description": "Return curated open-source Ryle Market packs from configs/market-catalog.json with real SHA-256 prefixes and hygiene status.",
-      "params": { "realm": "personal | work" }
+      "description": "List the bundled packs with what each would add and whether it is installed in this workspace. Installed is worked out from what is really there on every call. Opens no connection. Unknown fields are refused. Errors: WORKSPACE_NOT_SAVED when the workspace is not in the saved workspaces of this realm.",
+      "params": {"realm": "personal | work (required)", "workspaceId": "string (required, exactly as saved)"},
+      "types": {"PackInstall": "{ installedAt: ISO time, enabled: boolean | null (null for evals), modified: string[] (changed fields, files or case ids; empty when as installed) }", "MarketPack": "{ id, revision: number, kind: harnesses | skills | plugins | evals, title, summary, author, license, repoUrl: string | null, brand, notes: string[], installs: string, preview: HarnessPreview | SkillPreview | McpPreview | EvalPreview, install: PackInstall | null }", "HarnessPreview": "{ kind: harnesses, name, primaryId, backupId, executionMode: cli-sub | local, triggers: string[], allowCloudFallback: false, answersWith: model id that really answers }", "SkillPreview": "{ kind: skills, markdown }", "McpPreview": "{ kind: plugins, serverName, transport: http, endpoint, setup: string[] }", "EvalPreview": "{ kind: evals, cases: Array<{ prompt, verifierType: contains | not_contains | regex | json_keys, verifierValue: string | string[] }> }"},
+      "result": {"ok": "boolean", "realm": "string", "workspaceId": "string", "packs": "MarketPack[]"}
     },
     "oauth.startPkce": {
       "description": "Start an ephemeral 127.0.0.1 loopback OAuth 2.1 PKCE (S256) handshake bound to workspaceId and same-host tokenEndpoint without writing verifiers to disk.",

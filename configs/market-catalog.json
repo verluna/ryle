@@ -1,114 +1,270 @@
 {
-  "schemaVersion": "1.0.0",
+  "schemaVersion": "2.0.0",
   "packs": [
     {
-      "id": "oss-voice-mlx",
-      "kind": "plugins",
-      "title": "Local Voice Dictation (Parakeet MLX / whisper.cpp)",
-      "author": "Open Source · MIT",
+      "id": "private-local",
+      "revision": 1,
+      "kind": "harnesses",
+      "title": "Keep It on This Mac",
+      "summary": "Prompts with words like confidential are answered only by the model on this Mac.",
+      "author": "Ryle",
       "license": "MIT",
-      "repoUrl": "https://github.com/ggml-org/whisper.cpp",
-      "version": "1.0.0",
-      "summary": "100% offline push-to-talk dictation on Apple Silicon MLX and Metal for Chat and Floating Widget with zero cloud audio upload.",
-      "details": "Integrates parakeet-mlx (mlx-community/parakeet-tdt-0.6b-v3) or whisper.cpp locally on Apple Silicon so voice notes transcribe in milliseconds into your active chat or Floating Glass Widget without sending audio to any remote server.",
-      "permissions": "Local microphone buffer only (read-only); zero outbound network sockets; disabled until enabled per workspace.",
-      "commands": [
-        "pip install parakeet-mlx",
-        "parakeet-mlx audio.wav --model mlx-community/parakeet-tdt-0.6b-v3 --output-format txt",
-        "brew install whisper-cpp"
+      "repoUrl": null,
+      "brand": "ryle",
+      "notes": [
+        "It is switched off until you turn it on in Harnesses.",
+        "It works by exact words. A private prompt without one of them follows your other rules.",
+        "The backup model is never used, because this harness runs only on this Mac."
       ],
-      "smokeEval": "Verify local CLI exits 0 on a 1-second silent WAV fixture with zero network access.",
-      "brand": "ollama"
+      "content": {
+        "name": "Keep It on This Mac",
+        "primaryId": "local-ollama",
+        "backupId": "claude-opus-5-6",
+        "executionMode": "local",
+        "triggers": [
+          "confidential",
+          "private note",
+          "keep this local"
+        ]
+      }
     },
     {
-      "id": "oss-mcp-oauth-pkce",
-      "kind": "plugins",
-      "title": "OAuth 2.1 PKCE Remote MCP Bridge",
-      "author": "Open Source · MIT",
+      "id": "careful-migrations",
+      "revision": 1,
+      "kind": "harnesses",
+      "title": "Careful Migrations",
+      "summary": "Sends database changes straight to a strong model.",
+      "author": "Ryle",
       "license": "MIT",
-      "repoUrl": "https://github.com/modelcontextprotocol/servers",
-      "version": "1.0.0",
-      "summary": "Connect remote HTTP/SSE MCP servers (Notion, Linear, GitHub, Slack) via loopback 127.0.0.1 OAuth 2.1 PKCE.",
-      "details": "Pairs mcp-remote with official modelcontextprotocol/servers so Ryle can authenticate against remote Streamable HTTP MCP endpoints using audience-bound OAuth 2.1 PKCE tokens sealed in macOS Keychain.",
-      "permissions": "Loopback 127.0.0.1 OAuth callback only; Keychain-sealed bearer tokens; every tool schema scanned by hygiene.py.",
-      "commands": [
-        "npx -y mcp-remote https://mcp.notion.com/mcp",
-        "npx -y @modelcontextprotocol/server-github"
+      "repoUrl": null,
+      "brand": "claude",
+      "notes": [
+        "It is switched off until you turn it on in Harnesses.",
+        "It uses a cloud model. Live cloud runs must be on in Settings.",
+        "The backup is not used automatically while cloud fallback is off."
       ],
-      "smokeEval": "Confirm 401 discovery header parsing and zero plaintext token writes on disk.",
-      "brand": "mcp"
+      "content": {
+        "name": "Careful Migrations",
+        "primaryId": "claude-opus-5-6",
+        "backupId": "gpt-6.3-astra",
+        "executionMode": "cli-sub",
+        "triggers": [
+          "database migration",
+          "alter table",
+          "schema change"
+        ]
+      }
     },
     {
-      "id": "oss-docling-pdf",
+      "id": "quick-questions",
+      "revision": 1,
+      "kind": "harnesses",
+      "title": "Quick Questions, Local First",
+      "summary": "Answers short questions on this Mac at no cost.",
+      "author": "Ryle",
+      "license": "MIT",
+      "repoUrl": null,
+      "brand": "ollama",
+      "notes": [
+        "It is switched off until you turn it on in Harnesses.",
+        "The backup is not used automatically while cloud fallback is off."
+      ],
+      "content": {
+        "name": "Quick Questions, Local First",
+        "primaryId": "local-ollama",
+        "backupId": "claude-sonnet-5-6",
+        "executionMode": "cli-sub",
+        "triggers": [
+          "quick question",
+          "in one sentence",
+          "explain briefly"
+        ]
+      }
+    },
+    {
+      "id": "small-diffs",
+      "revision": 1,
       "kind": "skills",
-      "title": "IBM Research Docling (Scientific PDF & TableFormer)",
-      "author": "IBM Research · MIT",
+      "title": "Small Diffs",
+      "summary": "Change only what was asked, and say what changed.",
+      "author": "Ryle",
       "license": "MIT",
-      "repoUrl": "https://github.com/DS4SD/docling",
-      "version": "2.0.0",
-      "summary": "Structured scientific PDF parsing with TableFormer layout recovery (arXiv:2408.09869) wired directly into Ryle Research.",
-      "details": "Automatically picked up by Ryle's local 3-tier scientific OCR cascade whenever installed on PATH, converting dense multi-column academic PDFs and complex merged tables into clean Markdown verified by icm.py.",
-      "permissions": "Local read-only PDF input; zero telemetry; executed with shell=False inside temp sandbox.",
-      "commands": [
-        "uv tool install docling",
-        "docling paper.pdf --to md --output ./out"
+      "repoUrl": null,
+      "brand": "ryle",
+      "notes": [
+        "Ryle asks the model to follow these rules. A model can still miss one.",
+        "When a cloud model answers, the text of this skill is sent to it too."
       ],
-      "smokeEval": "Verify docling --version exits 0 and parses a 1-page synthetic table fixture.",
-      "brand": "notebooklm"
+      "content": {
+        "markdown": "When you change code:\n- Change only what the request needs. Leave nearby code, comments and formatting alone.\n- Match the style already in the file.\n- Prefer the standard library over a new dependency.\n- If you see an unrelated problem, mention it in one line and do not fix it.\n- End with the files you changed and why each change was needed."
+      }
     },
     {
-      "id": "oss-inspect-promptfoo",
+      "id": "show-your-checks",
+      "revision": 1,
+      "kind": "skills",
+      "title": "Show Your Checks",
+      "summary": "Keep what was tested apart from what is assumed.",
+      "author": "Ryle",
+      "license": "MIT",
+      "repoUrl": null,
+      "brand": "ryle",
+      "notes": [
+        "Ryle asks the model to follow these rules. A model can still miss one.",
+        "When a cloud model answers, the text of this skill is sent to it too."
+      ],
+      "content": {
+        "markdown": "When you report on work:\n- Say what you checked and how. Separate it from what you assume.\n- If something was not tested, say so plainly.\n- Quote exact error text instead of describing it.\n- Never call something fixed unless a check showed it.\n- If you are unsure, say what would settle it."
+      }
+    },
+    {
+      "id": "plain-writing",
+      "revision": 1,
+      "kind": "skills",
+      "title": "Plain Writing",
+      "summary": "Answer first, in short words, without filler.",
+      "author": "Ryle",
+      "license": "MIT",
+      "repoUrl": null,
+      "brand": "ryle",
+      "notes": [
+        "Ryle asks the model to follow these rules. A model can still miss one.",
+        "When a cloud model answers, the text of this skill is sent to it too."
+      ],
+      "content": {
+        "markdown": "When you write for people:\n- Put the answer or decision in the first sentence.\n- Use short, common words and active verbs.\n- One idea per paragraph. Use a list only for real lists.\n- Remove filler, hype and repeated points.\n- Keep names, numbers and dates exactly as given."
+      }
+    },
+    {
+      "id": "github-readonly",
+      "revision": 1,
+      "kind": "plugins",
+      "title": "GitHub (read only)",
+      "summary": "Read issues, code and pull requests through GitHub's own server.",
+      "author": "GitHub",
+      "license": "MIT",
+      "repoUrl": "https://github.com/github/github-mcp-server",
+      "brand": "github",
+      "notes": [
+        "Installing looks up the server's address, so you need to be online. Nothing else is sent.",
+        "It does nothing until you add a token and allow tools.",
+        "GitHub decides what read only covers. Ryle does not check each tool."
+      ],
+      "content": {
+        "serverName": "GitHub (read only)",
+        "transport": "http",
+        "endpoint": "https://api.githubcopilot.com/mcp/readonly",
+        "setup": [
+          "Create a GitHub access token that can only read.",
+          "Save it as a secret in Connections and select it for this server.",
+          "Use Discover Tools, tick the tools you want and switch the server on."
+        ]
+      }
+    },
+    {
+      "id": "exact-answers",
+      "revision": 1,
       "kind": "evals",
-      "title": "UK AISI Inspect AI + Promptfoo Red-Team Suite",
-      "author": "UK AISI & Promptfoo · MIT",
+      "title": "Exact Answers",
+      "summary": "Six short questions with one correct answer each.",
+      "author": "Ryle",
       "license": "MIT",
-      "repoUrl": "https://github.com/UKGovernmentBEIS/inspect_ai",
-      "version": "1.0.0",
-      "summary": "Scientific agent safety evals, shadow A/B replay, and prompt-injection red-teaming for Evals Studio.",
-      "details": "Combines UK AISI's Inspect AI (with native MCP tool-use evaluation) and Promptfoo local red-teaming so you can stress-test skills, MCP servers, and memory proposals before promotion with cross-family judging (p183).",
-      "permissions": "Sandboxed eval runner only; write-gated to ~/.ryle/profiles/<realm>/evals/.",
-      "commands": [
-        "uv tool install inspect-ai",
-        "npx -y promptfoo@latest eval --no-cache"
+      "repoUrl": null,
+      "brand": "ryle",
+      "notes": [
+        "This changes the test set of this workspace. Earlier evidence for memory changes will need a new run.",
+        "Running these tests later can send their questions to the models you choose."
       ],
-      "smokeEval": "Run deterministic 3-case prompt-injection fixture and confirm 0 leaks.",
-      "brand": "openai"
+      "content": {
+        "cases": [
+          {
+            "prompt": "What is 17 * 23? Reply with the number only.",
+            "verifierType": "regex",
+            "verifierValue": "^\\s*391\\.?\\s*$"
+          },
+          {
+            "prompt": "A meeting starts at 14:45 and lasts 95 minutes. When does it end? Reply in HH:MM, 24-hour, nothing else.",
+            "verifierType": "regex",
+            "verifierValue": "^\\s*16:20\\.?\\s*$"
+          },
+          {
+            "prompt": "In Python, what does len({1, 1, 2, 3, 3}) return? Reply with the number only.",
+            "verifierType": "regex",
+            "verifierValue": "^\\s*3\\.?\\s*$"
+          },
+          {
+            "prompt": "How many times does the letter r appear in the word strawberry? Reply with the number only.",
+            "verifierType": "regex",
+            "verifierValue": "^\\s*3\\.?\\s*$"
+          },
+          {
+            "prompt": "Sort these from smallest to largest and reply with the list only, separated by commas: 0.5, 0.45, 0.405, 0.054",
+            "verifierType": "regex",
+            "verifierValue": "^\\s*0\\.054,\\s*0\\.405,\\s*0\\.45,\\s*0\\.5\\s*$"
+          },
+          {
+            "prompt": "What day of the week was 1 January 2024? Reply with the English day name only.",
+            "verifierType": "regex",
+            "verifierValue": "(?i)^\\s*monday\\.?\\s*$"
+          }
+        ]
+      }
     },
     {
-      "id": "oss-cli-anything",
-      "kind": "plugins",
-      "title": "CLI-Anything App Automation Bridges",
-      "author": "HKUDS · MIT",
+      "id": "follow-the-format",
+      "revision": 1,
+      "kind": "evals",
+      "title": "Follow the Format",
+      "summary": "Six tasks that check whether a model returns exactly the format you asked for.",
+      "author": "Ryle",
       "license": "MIT",
-      "repoUrl": "https://github.com/HKUDS/CLI-Anything",
-      "version": "1.0.0",
-      "summary": "Deterministic --json CLI harnesses for Blender, LibreOffice, and GIMP composable inside Ryle Routines.",
-      "details": "Replaces brittle GUI clicking with structured --json command-line harnesses for desktop creative and office apps, letting Ryle Routines run repeatable pipelines that report verified receipts to your Quiet Inbox.",
-      "permissions": "Allowlisted binaries only (shell=False); workspace-scoped read/write boundary.",
-      "commands": [
-        "cli-anything-blender --json render scene.blend",
-        "cli-anything-libreoffice --json export deck.odp --format pdf"
+      "repoUrl": null,
+      "brand": "ryle",
+      "notes": [
+        "This changes the test set of this workspace. Earlier evidence for memory changes will need a new run.",
+        "Running these tests later can send their questions to the models you choose."
       ],
-      "smokeEval": "Confirm structured --json schema output and non-zero exit handling.",
-      "brand": "ryle"
-    },
-    {
-      "id": "oss-tailscale-mesh",
-      "kind": "plugins",
-      "title": "Tailscale Private Mesh Worker",
-      "author": "Tailscale · BSD-3",
-      "license": "BSD-3-Clause",
-      "repoUrl": "https://github.com/tailscale/tailscale",
-      "version": "1.0.0",
-      "summary": "Connect an always-on home desktop or Linux GPU node over WireGuard for nightly evals and heavy local models.",
-      "details": "Uses official Tailscale CLI and WireGuard ACLs to reach a private remote Ryle daemon without exposing any public ports, paired with Ryle's per-session bearer token authentication.",
-      "permissions": "Read-only tailscale status check; explicit user-configured remote peer allowlist.",
-      "commands": [
-        "brew install tailscale",
-        "tailscale status --json"
-      ],
-      "smokeEval": "Verify tailscale status --json reports active tailnet with zero public binds.",
-      "brand": "cloudflare"
+      "content": {
+        "cases": [
+          {
+            "prompt": "Return only a JSON object with the keys \"city\" and \"country\" for Berlin. No code fence, no other text.",
+            "verifierType": "json_keys",
+            "verifierValue": [
+              "city",
+              "country"
+            ]
+          },
+          {
+            "prompt": "Extract the data as a JSON object with the keys \"name\", \"amount\" and \"currency\". No code fence, no other text. Text: Invoice from Nordwind GmbH over 1,250 EUR.",
+            "verifierType": "json_keys",
+            "verifierValue": [
+              "name",
+              "amount",
+              "currency"
+            ]
+          },
+          {
+            "prompt": "Write the date 3 February 2026 as YYYY-MM-DD. Reply with the date only.",
+            "verifierType": "regex",
+            "verifierValue": "^\\s*2026-02-03\\s*$"
+          },
+          {
+            "prompt": "List exactly three primary colors, one per line, in lowercase, with no numbering, bullets or other text.",
+            "verifierType": "regex",
+            "verifierValue": "^[a-z]+ ?\\n[a-z]+ ?\\n[a-z]+\\s*$"
+          },
+          {
+            "prompt": "Translate to German and reply with the translation only: Good morning",
+            "verifierType": "regex",
+            "verifierValue": "(?i)^\\s*guten morgen[.!]?\\s*$"
+          },
+          {
+            "prompt": "Reply with exactly the word READY in capital letters and nothing else.",
+            "verifierType": "regex",
+            "verifierValue": "^\\s*READY\\s*$"
+          }
+        ]
+      }
     }
   ]
 }

@@ -1007,14 +1007,17 @@ class ObservabilityStore:
         self, workspace_id: str, window_days: int, *, task_id: str, task_rev: int, local_model: str, embed_digest: str, feature_rev: str,
         rule_models: dict[str, str], backup_model: str,
     ) -> tuple[list[dict[str, Any]], int, dict[str, int]]:
-        """Complete pairs for the exact models today's policy would use. Returns (examples, raw case count, exclusions)."""
+        """Complete pairs of real traffic for the exact models today's policy would use. Returns (examples, raw case count, exclusions).
+
+        Curated rows are dropped before anything is counted, so imported test packs cannot move calibration or its progress.
+        """
         cases: dict[tuple[str, str, str], dict[str, sqlite3.Row]] = {}
         stale: set[tuple[str, str, str]] = set()
         other: set[tuple[str, str, str]] = set()
         idle: set[tuple[tuple[str, str, str], str]] = set()
         keys: set[tuple[str, str, str]] = set()
         for r in self._paired_rows(workspace_id, window_days):
-            if (r["task_id"], r["task_rev"]) != (task_id, task_rev):
+            if (r["task_id"], r["task_rev"]) != (task_id, task_rev) or r["origin"] != "traffic":
                 continue
             key = (r["case_id"], r["input_digest"], r["verifier_rev"])
             keys.add(key)

@@ -383,9 +383,14 @@ class TestActiveMode(ClassifierDaemonCase):
 
 
 class TestEvidenceAndRpcs(ClassifierDaemonCase):
+    def traffic_case(self, case_id: str, prompt: str) -> None:
+        """Only cases that come from a real chat turn count for Local Jev."""
+        self.rpc("chat.send", prompt=prompt, threadId=f"t-{case_id}", userTurnId=f"u-{case_id}")
+        self.rpc("evals.savePairedCase", caseId=case_id, prompt=prompt, verifierType="contains", verifierValue="ok", sourceTurnId=f"u-{case_id}")
+
     def test_shootouts_cover_the_suite_and_skip_models_that_did_not_run(self) -> None:
         for i in range(8):
-            self.rpc("evals.savePairedCase", caseId=f"pc-{i}", prompt=f"{'easy' if i % 2 else 'hard'} task {chr(97 + i) * 3}", verifierType="contains", verifierValue="ok")
+            self.traffic_case(f"pc-{i}", f"{'easy' if i % 2 else 'hard'} task {chr(97 + i) * 3}")
         down: set[str] = set()
 
         def runner(model, prompt):
@@ -401,10 +406,10 @@ class TestEvidenceAndRpcs(ClassifierDaemonCase):
         self.assertEqual(len(set(ran)), 8)
         rows, raw_n, excluded, _ = self.st._examples("personal", "ws-1", 30)
         self.assertEqual((len(rows), raw_n, sum(r["y"] for r in rows)), (8, 8, 4))
-        self.assertEqual({r["origin"] for r in rows}, {"curated"})
+        self.assertEqual({r["origin"] for r in rows}, {"traffic"})
         pm = self.rpc("routing.paretoMap")
         self.assertEqual({p["id"]: (p["n"], p["quality"], p["costUsd"]) for p in pm["points"]}, {LOCAL_ID: (8, 0.5, "0.00000000"), "claude-opus-5-6": (8, 1.0, "0.02000000")})
-        self.rpc("evals.savePairedCase", caseId="pc-new", prompt="brand new", verifierType="contains", verifierValue="ok")
+        self.traffic_case("pc-new", "brand new")
         down.add("local-ollama")
         self.rpc("evals.runShootout", maxCases=1)
         rows, raw_n, excluded, _ = self.st._examples("personal", "ws-1", 30)
@@ -426,7 +431,7 @@ class TestEvidenceAndRpcs(ClassifierDaemonCase):
             self.assertTrue(self.rpc("evals.runShootout", maxCases=1)["ok"])
 
     def test_evidence_uses_the_model_the_rules_would_pick(self) -> None:
-        self.rpc("evals.savePairedCase", caseId="pc-0", prompt="audit the lock", verifierType="contains", verifierValue="ok")
+        self.traffic_case("pc-0", "audit the lock")
         self.st._shootout_runner = lambda m, p: {"ok": True, "output": "ok", "costUsd": 0.0 if m == "local-ollama" else {"claude-opus-5-6": 0.5}.get(m, 0.1), "latencyMs": 1}
         self.rpc("evals.runShootout")
         time.sleep(0.002)
