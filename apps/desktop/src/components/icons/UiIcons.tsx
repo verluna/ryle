@@ -25,6 +25,13 @@ export const IconWorkspace: React.FC<IconProps> = ({ size, className }) => (
   </svg>
 );
 
+export const IconTerminal: React.FC<IconProps> = ({ size, className }) => (
+  <svg {...base(size, className)}>
+    <rect x="3.5" y="4.5" width="17" height="15" rx="2" />
+    <path d="m7.5 9.5 3 2.5-3 2.5M12.5 15h4" />
+  </svg>
+);
+
 export const IconAgents: React.FC<IconProps> = ({ size, className }) => (
   <svg {...base(size, className)}>
     <circle cx="12" cy="7" r="3" />
