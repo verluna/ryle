@@ -204,6 +204,25 @@
       }
     },
     {
+      "id": "verification-skill",
+      "revision": 1,
+      "kind": "skills",
+      "title": "Verification Skill Builder",
+      "summary": "Builds a self-contained project verification skill: isolated launch, read-only doctor, live surface drive, saved evidence, and clean teardown.",
+      "author": "Ryle",
+      "license": "MIT",
+      "repoUrl": null,
+      "brand": "ryle",
+      "notes": [
+        "Inspired by Cursor pstack's create-verification-skill workflow.",
+        "Ryle asks the model to follow these rules. A model can still miss one.",
+        "When a cloud model answers, the text of this skill is sent to it too."
+      ],
+      "content": {
+        "markdown": "When building or running a project verification skill:\n- Launch isolated instances only (fresh temp profile, ephemeral loopback port, random auth token). Never touch the user's live data or kill processes by name.\n- Keep doctor strictly read-only: verify regular non-symlink files inside the repo, installed dependencies, built assets, and free ports without writing.\n- Drive every real user surface (API/RPC, UI tabs, disk side effects). Assert unique headings, zero console errors, and fail on missing buttons or silent skips.\n- Write durable timestamped evidence into a fresh run folder on both pass and fail, recording commit SHA, dirty state, full logs, and explicit skipped counts.\n- Never report offline/simulated runs as live-verified. Tear down only the exact servers, temp dirs, and browser sessions you started."
+      }
+    },
+    {
       "id": "github-readonly",
       "revision": 1,
       "kind": "plugins",

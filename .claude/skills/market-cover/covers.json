@@ -44,6 +44,11 @@
     "idea": "Everything has its place in the case. Nothing ships while one is empty.",
     "subject": "one shallow open joiner's case of charred black cedar with five precisely fitted recesses, seen from slightly above. Four recesses each hold one different small hand tool or part made of pale raw hinoki: a square, a round disc, a long wedge, a small mallet. The fifth recess, on the right, is still empty. The flat lid of the case leans behind it"
   },
+  "verification-skill": {
+    "kind": "skills",
+    "idea": "Every groove checks one step before the fit is proved.",
+    "subject": "one compact rectangular wooden inspection jig of charred black cedar lying flat on the bench, with three shallow milled parallel check grooves running side by side across its top face. Seated cleanly inside the left two grooves are two slim square gauge bars of pale raw hinoki. Directly above the third empty groove on the right, one identical pale raw hinoki gauge bar is held level a few millimeters off the surface on two hair-thin matte black steel supports, aligned to drop in and confirm the fit. Three pale bars in total"
+  },
   "github-readonly": {
     "kind": "plugins",
     "idea": "A steel window to look through. It does not touch the wood.",

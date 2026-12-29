@@ -28,26 +28,20 @@ Ryle natively speaks **both** Claude Code (`hookSpecificOutput.permissionDecisio
    ./ryle init --host claude-code --scope project --apply
    ```
 
-## 3. Verifying Ryle Live
+## 3. Verifying Ryle Live (Mandatory Verification Gate)
 
-Never cite static test counts without running them. Execute both Python unit tests and Node browser-to-Python parity tests live with:
+Never cite static test counts without running them. Before shipping changes, run the pure-Python `argv`-only verification skill (`.agents/skills/verify-ryle/SKILL.md`):
 
 ```bash
-./ryle doctor --run-tests
+./ryle verify doctor          # 100% read-only preflight (files, symlinks, dist, port 1420)
+./ryle verify all             # all 6 isolated levels + fresh timestamped evidence & full logs
+./ryle verify all --live      # same + one real local Ollama ping via cli.test
 ```
 
-## 4. Hybrid Blood Policy & Mandatory Verification Gate
+- Always report `pass`, `fail`, and `skipped` counts honestly.
+- Offline gates (`live_dispatch=False`) never test paid cloud CLIs (`claude`, `agy`, `codex`) or live SaaS MCP servers; verify cloud CLIs via `Connections -> Test All Live` when changed.
 
-Ryle follows an explicit hybrid split for the Blood language (`~/.blood/bin/blood`, skill `/Users/llrd/.agents/skills/blood/SKILL.md`):
-
-- **Keep production app surfaces on Python / TypeScript / Rust:** The loopback daemon (`src/ryle/`), React desktop UI (`apps/desktop/src/`), Tauri PTY host (`apps/desktop/src-tauri/`), and all auth/Keychain/TLS boundaries stay in Python/TS/Rust (Blood `0.x` is pre-alpha and crypto/TLS packages are unaudited).
-- **Use Blood for verification engines, local CLI tools, fast analyzers, and isolated prototypes:** Standalone deterministic tools (like `tools/ryle-verify-blood/`) benefit from Blood's compile-time ownership, `needs` effect tracking, `fails` handling, zero-dependency ARM64 binaries, and `blood check / lint / test`.
-- **Mandatory invocation before shipping major changes:** Always invoke the Blood verifier via `./ryle verify` (which auto-builds `tools/ryle-verify-blood/bin/ryle-verify` whenever `main.blood` changes):
-  - `./ryle verify doctor` (fast read-only preflight check)
-  - `./ryle verify all --evidence /tmp/ryle-verify-evidence` (all 6 ecosystem levels: kernel, desktop, Rust PTY, live isolated RPC matrix, live UI visual QA, signed bundle + hygiene)
-  - `./ryle verify profile --evidence /tmp/ryle-verify-evidence` (read-only audit of `~/.ryle/profiles/personal`: real folders, zero DeepL leakage, safe MCPs, verified Research corpora)
-
-## 5. Coding Discipline (Ponytail Full Mode)
+## 4. Coding Discipline (Ponytail Full Mode)
 
 Apply Ponytail (`full` mode) on every code change in this repository (Python, TypeScript, React, CSS, Rust):
 - Ship the smallest complete diff that solves the exact task; skip unasked options, wrappers, and "for later" abstractions.

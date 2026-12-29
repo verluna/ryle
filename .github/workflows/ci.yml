@@ -20,6 +20,13 @@ jobs:
         run: ./ryle doctor --run-tests
       - name: Run browser-to-Python parity tests directly
         run: node --test web/test/parity.test.mjs
+      - name: Run Desktop TypeScript check, unit tests, and Vite build (L2)
+        working-directory: apps/desktop
+        run: |
+          npm ci
+          npx tsc --noEmit
+          npm test
+          npm run build
       - name: Verify zero-install onboarding commands and editable install
         run: |
           ./ryle audit --json > /dev/null

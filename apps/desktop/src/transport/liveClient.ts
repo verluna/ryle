@@ -62,7 +62,7 @@ export interface CliProbeInfo {
 
 export interface CliTestResult {
   ok: boolean;
-  status: 'verified' | 'failed' | 'blocked_local_only' | 'blocked_live_cli_off' | 'not_installed' | 'offline';
+  status: 'verified' | 'simulated' | 'failed' | 'blocked_local_only' | 'blocked_live_cli_off' | 'not_installed' | 'offline';
   runtime: 'ollama' | 'claude' | 'agy' | 'codex';
   modelId: string;
   latencyMs: number;

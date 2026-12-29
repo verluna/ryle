@@ -902,11 +902,11 @@ class TestRyleDaemon(unittest.TestCase):
                 {p["id"]: p["kind"] for p in packs},
                 {
                     "private-local": "harnesses", "careful-migrations": "harnesses", "quick-questions": "harnesses", "review-and-ship-stack": "harnesses",
-                    "small-diffs": "skills", "show-your-checks": "skills", "plain-writing": "skills", "blood-lang": "skills", "review-and-ship": "skills",
+                    "small-diffs": "skills", "show-your-checks": "skills", "plain-writing": "skills", "blood-lang": "skills", "review-and-ship": "skills", "verification-skill": "skills",
                     "github-readonly": "plugins", "exact-answers": "evals", "follow-the-format": "evals",
                 },
             )
-            self.assertEqual(len(packs), 12)
+            self.assertEqual(len(packs), 13)
             for p in packs:
                 self.assertEqual(daemon.hygiene.scan_text(repr(p))["status"], "clean")
                 self.assertTrue(p["repoUrl"] is None or p["repoUrl"].startswith("https://github.com/"))
