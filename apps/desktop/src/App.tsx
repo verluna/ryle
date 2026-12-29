@@ -52,7 +52,7 @@ interface NavSpec {
 
 const NAV_ITEMS: NavSpec[] = [
   { id: 'workspaces', label: 'Workspaces', simpleVisible: true, icon: IconWorkspace },
-  { id: 'agents', label: 'Agents', simpleVisible: false, icon: IconAgents },
+  { id: 'agents', label: 'Harnesses', simpleVisible: false, icon: IconAgents },
   { id: 'evals', label: 'Evals', simpleVisible: false, icon: IconEvals },
   { id: 'connections', label: 'Connections', simpleVisible: false, icon: IconConnections },
   { id: 'market', label: 'Ryle Market', simpleVisible: true, icon: IconMarket },
@@ -610,53 +610,37 @@ export const App: React.FC = () => {
         </div>
 
         <div className="header-right">
-          {/* Per-Workspace Depth Switcher */}
-          <div className="seg-group" title="Workspace depth mode">
-            {(['simple', 'studio', 'forensic'] as DepthMode[]).map((d) => (
-              <button
-                key={d}
-                type="button"
-                className={`seg-btn ${activeDepth === d ? 'active' : ''}`}
-                onClick={() => setWorkspaceDepth(d)}
-                style={{ textTransform: 'capitalize' }}
-              >
-                {d}
-              </button>
-            ))}
-          </div>
-
-          {/* Live Daemon / Mock Transport Status */}
+          {/* Quiet Live Daemon Status Dot (expands only if offline/mock) */}
           <button
             type="button"
-            className={`mono-tag ${daemonLive ? 'pass' : ''}`}
-            style={{ height: 28, cursor: 'pointer' }}
+            className={`mono-tag header-status-btn ${daemonLive ? 'pass compact' : ''}`}
             title={
               daemonLive
-                ? 'Connected to local ./ryle daemon (127.0.0.1:17420)'
+                ? 'Daemon Live (127.0.0.1:17420). Click to refresh.'
                 : 'Running in Mock mode. Start `./ryle daemon` and click to connect.'
             }
+            aria-label={daemonLive ? 'Daemon Live' : 'Daemon Offline (Mock mode)'}
             onClick={() => refreshBootstrap(realm)}
           >
             <span className={`status-dot ${daemonLive ? 'pass' : 'warn'}`} />
-            <span>{daemonLive ? 'Daemon Live' : 'Mock'}</span>
+            {!daemonLive && <span>Mock</span>}
           </button>
 
-          {/* Phase 6.5: Floating Glass Desktop Widget Toggle */}
+          {/* Compact Floating Glass Desktop Widget Toggle */}
           <button
             type="button"
-            className="mono-tag"
-            style={{ height: 28, cursor: 'pointer' }}
+            className="mono-tag header-action-btn"
             title="Switch to compact Floating Glass Widget (Cmd+Shift+W)"
             onClick={toggleWidgetMode}
           >
             <span>Widget</span>
           </button>
 
-          {/* Silent Individual Realm + 1-Click Isolated Work Realm */}
+          {/* Silent Individual Realm + 1-Click Work Realm */}
           <button
             type="button"
             className="realm-pill"
-            title="Switch between OS-isolated Individual and Work profiles"
+            title="Switch between separate Individual and Work profile folders"
             onClick={() => setRealm((r) => (r === 'personal' ? 'work' : 'personal'))}
           >
             <span className="realm-dot" />

@@ -533,12 +533,12 @@ export const AppearanceView: React.FC<AppearanceViewProps> = ({
 
           <div className="hairline-row">
             <div>
-              <div style={{ color: 'var(--ink-primary)', fontWeight: 500 }}>Global Default Workspace Depth</div>
-              <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>Individual workspaces can override this in the header</div>
+              <div style={{ color: 'var(--ink-primary)', fontWeight: 500 }}>Workspace Depth Mode</div>
+              <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>Simple focuses on chat; Studio unlocks Harnesses, Evals, and Connections; Forensic adds full trace details</div>
             </div>
             <div className="seg-group">
               {(['simple', 'studio', 'forensic'] as DepthMode[]).map((d) => (
-                <button key={d} type="button" className={`seg-btn ${defaultDepth === d ? 'active' : ''}`} onClick={() => onChangeDefaultDepth(d)} style={{ textTransform: 'capitalize' }}>
+                <button key={d} type="button" className={`seg-btn ${depth === d ? 'active' : ''}`} onClick={() => onChangeDefaultDepth(d)} style={{ textTransform: 'capitalize' }}>
                   {d}
                 </button>
               ))}
