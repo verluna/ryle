@@ -14,6 +14,7 @@
       "notes": [
         "It is switched off until you turn it on in Harnesses.",
         "It works by exact words. A private prompt without one of them follows your other rules.",
+        "If you pick a model yourself in chat, your choice is used, even for a private prompt.",
         "The backup model is never used, because this harness runs only on this Mac."
       ],
       "content": {

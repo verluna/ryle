@@ -274,6 +274,25 @@ class TestHarnessPacks(MarketCase):
         self.assertEqual(self.installed()["private-local"], {**self.installed()["private-local"], "enabled": True, "modified": []})
         self.assertTrue(self.uninstall("private-local")["removed"])  # switching on is not an edit
 
+    def test_a_private_prompt_never_loses_to_a_cloud_rule(self) -> None:
+        for pid in HARNESSES:
+            self.install(pid)
+        rows = [{**h, "enabled": True} for h in self.state()["uiState"]["activeHarnesses"]]
+        rows[0]["workspaceScopes"] = []  # the widest scope used to lose against a narrower one
+        rows.append({"id": "har-fastlane", "primaryId": "gemini-helium", "backupId": "claude-opus-5-6"})
+        self.rpc("state.save", key="activeHarnesses", value=rows)
+        for models in (["qwen2.5-coder:14b"], []):
+            self.models = models
+            for prompt in ("confidential database migration", "explain briefly this private note", "confidential security benchmark"):
+                for extra in ({}, {"fastLane": True}):
+                    with self.subTest(prompt, models=models, **extra):
+                        d = self.rpc("routing.dryRun", workspaceId="ws-a", prompt=prompt, **extra)
+                        self.assertEqual((d["selected"]["harnessId"], {r["modelId"] for r in d["rungs"]}), (rows[0]["id"], {"local-ollama"}))
+        self.assertEqual(self.rpc("routing.dryRun", workspaceId="ws-a", prompt="plan a database migration")["selected"]["modelId"], "claude-opus-5-6")
+        self.assertEqual(self.rpc("routing.dryRun", workspaceId="ws-a", prompt="hello", fastLane=True)["selected"]["modelId"], "gemini-helium")
+        manual = self.rpc("routing.dryRun", workspaceId="ws-a", prompt="confidential", modelMode="manual", modelId="claude-opus-5-6")
+        self.assertEqual(manual["selected"]["modelId"], "claude-opus-5-6")
+
     def test_full_list_and_foreign_id_are_refused(self) -> None:
         mine = {"id": daemon._market_harness(CATALOG["packs"][0], "ws-a", self.st.cards)["id"], "primaryId": "gemini-4-neon", "backupId": "claude-opus-5-6"}
         self.rpc("state.save", key="activeHarnesses", value=[mine])

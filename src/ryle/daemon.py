@@ -233,7 +233,7 @@ def _in_scope(harness: dict[str, Any], ws_id: str) -> bool:
 
 
 def _scope_size(harness: dict[str, Any]) -> float:
-    """Number of workspaces a harness covers. The narrowest match wins and the id breaks ties, so card order never matters."""
+    """Number of workspaces a harness covers. After local-only harnesses, the narrowest match wins and the id breaks ties, so card order never matters."""
     if harness.get("workspaceScopes"):
         return len(harness["workspaceScopes"])
     return math.inf if harness.get("workspaceScope", "all") == "all" else 1
@@ -7211,7 +7211,8 @@ class RyleDaemonState:
         # har-coder answers every unmatched prompt, even unsaved. While it is on, one switched-off harness is not "everything off"
         all_off = "har-coder" in off and not harnesses
         custom = [h for h in harnesses if h["id"] not in BUILTIN_HARNESS_IDS]
-        custom.sort(key=lambda h: (_scope_size(h), h["id"]))
+        # A matching harness that must stay on this Mac beats every other one, whatever its scope or name
+        custom.sort(key=lambda h: (h["executionMode"] != "local", _scope_size(h), h["id"]))
         fast_lane = bool(params.get("fastLane", False))
         requested_model = str(params.get("modelId") or "auto")
         # Unconfigured installs keep the shipped default. A harness that names local-ollama never leaves this Mac.
@@ -7221,6 +7222,7 @@ class RyleDaemonState:
             (h for h in custom if any(_has_phrase(trig, prompt) for trig in h.get("triggers", []))),
             None,
         )
+        private = matched is not None and matched["executionMode"] == "local"  # Fast Lane may use a cloud model
 
         def _handover(from_id: str, from_name: str, to_id: str, reason: str, cmd: str) -> dict[str, Any]:
             return {
@@ -7235,11 +7237,11 @@ class RyleDaemonState:
 
         handover = None
         decided_by = "rules"
-        if fast_lane and not all_off and "har-fastlane" not in off:
+        if fast_lane and not private and not all_off and "har-fastlane" not in off:
             model, harness_id, rule = har_by_id.get("har-fastlane", {}).get("primaryId") or local_default, "har-fastlane", "fast_lane"
         elif str(params.get("modelMode") or "auto") == "manual" and requested_model != "auto":
             model, harness_id, rule, decided_by = requested_model, "manual", "manual", "user"
-        elif all_off or fast_lane:
+        elif all_off or (fast_lane and not private):
             model, harness_id, rule = "local-ollama", LOCAL_FALLBACK["id"], "all_harnesses_disabled_fallback" if all_off else "no_enabled_match"
         elif matched:
             model, harness_id, rule = matched["primaryId"], matched["id"], "custom_trigger"
