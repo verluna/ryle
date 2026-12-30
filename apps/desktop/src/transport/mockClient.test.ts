@@ -1993,3 +1993,30 @@ test('LiveRyleClient.testCliRuntime returns honest offline result and dispatches
     globalThis.fetch = origFetch;
   }
 });
+
+test('sticky composer model and effort persist per workspace and isolate realms', async () => {
+  const { loadStickyComposerPrefs, saveStickyComposerPrefs } = await import('./types.ts');
+  const map = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => map.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      map.set(k, v);
+    },
+  };
+  const valid = new Set(MODEL_OPTIONS.map((m) => m.id));
+
+  // Defaults to auto + med
+  assert.deepEqual(loadStickyComposerPrefs(storage, 'personal', 'ws-ryle', valid), { modelId: 'auto', effort: 'med' });
+
+  // Pinning GPT-6.3 Astra + high sticks for ws-ryle and acts as realm fallback for new personal workspaces
+  saveStickyComposerPrefs(storage, 'personal', 'ws-ryle', { modelId: 'gpt-6.3-astra', effort: 'high' });
+  assert.deepEqual(loadStickyComposerPrefs(storage, 'personal', 'ws-ryle', valid), { modelId: 'gpt-6.3-astra', effort: 'high' });
+  assert.deepEqual(loadStickyComposerPrefs(storage, 'personal', 'ws-trove', valid), { modelId: 'gpt-6.3-astra', effort: 'high' });
+
+  // Work realm stays completely isolated
+  assert.deepEqual(loadStickyComposerPrefs(storage, 'work', 'ws-work-1', valid), { modelId: 'auto', effort: 'med' });
+
+  // Invalid stored model falls back safely to auto
+  storage.setItem('ryle.composerModel.v1', JSON.stringify({ 'personal:ws-ryle': 'deleted-model-99' }));
+  assert.equal(loadStickyComposerPrefs(storage, 'personal', 'ws-ryle', valid).modelId, 'auto');
+});

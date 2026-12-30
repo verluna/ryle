@@ -776,3 +776,68 @@ export interface RyleTransport {
   promoteOrRollbackMemory(action: 'approve' | 'reject' | 'rollback', targetId: string): Promise<{ ok: boolean; supported?: boolean; reason?: string } | void>;
   toggleRoutine(routineId: string, enabled: boolean): Promise<void>;
 }
+
+const COMPOSER_MODEL_KEY = 'ryle.composerModel.v1';
+const COMPOSER_EFFORT_KEY = 'ryle.composerEffort.v1';
+const VALID_EFFORTS = new Set<EffortLevel>(['low', 'med', 'high']);
+
+export interface StorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+function readJsonMap(storage: StorageLike | null | undefined, key: string): Record<string, string> {
+  if (!storage) return {};
+  try {
+    const raw = storage.getItem(key);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function loadStickyComposerPrefs(
+  storage: StorageLike | null | undefined,
+  realm: RealmId,
+  workspaceId: string,
+  validModelIds: ReadonlySet<string>
+): { modelId: string; effort: EffortLevel } {
+  const models = readJsonMap(storage, COMPOSER_MODEL_KEY);
+  const efforts = readJsonMap(storage, COMPOSER_EFFORT_KEY);
+  const scopeKey = `${realm}:${workspaceId}`;
+  const realmFallback = `${realm}:*`;
+  const rawModel = models[scopeKey] ?? models[realmFallback] ?? 'auto';
+  const modelId = validModelIds.has(rawModel) ? rawModel : 'auto';
+  const rawEffort = (efforts[scopeKey] ?? efforts[realmFallback] ?? 'med') as EffortLevel;
+  const effort: EffortLevel = VALID_EFFORTS.has(rawEffort) ? rawEffort : 'med';
+  return { modelId, effort };
+}
+
+export function saveStickyComposerPrefs(
+  storage: StorageLike | null | undefined,
+  realm: RealmId,
+  workspaceId: string,
+  patch: { modelId?: string; effort?: EffortLevel }
+): void {
+  if (!storage) return;
+  const scopeKey = `${realm}:${workspaceId}`;
+  const realmFallback = `${realm}:*`;
+  try {
+    if (typeof patch.modelId === 'string' && patch.modelId.trim()) {
+      const models = readJsonMap(storage, COMPOSER_MODEL_KEY);
+      models[scopeKey] = patch.modelId;
+      models[realmFallback] = patch.modelId;
+      storage.setItem(COMPOSER_MODEL_KEY, JSON.stringify(models));
+    }
+    if (patch.effort && VALID_EFFORTS.has(patch.effort)) {
+      const efforts = readJsonMap(storage, COMPOSER_EFFORT_KEY);
+      efforts[scopeKey] = patch.effort;
+      efforts[realmFallback] = patch.effort;
+      storage.setItem(COMPOSER_EFFORT_KEY, JSON.stringify(efforts));
+    }
+  } catch {
+    // ignore storage quota/privacy errors
+  }
+}
