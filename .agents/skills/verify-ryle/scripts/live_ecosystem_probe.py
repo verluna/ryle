@@ -533,16 +533,34 @@ def run_ui_matrix(evidence_dir: Path) -> dict:
         ab("wait", "800")
         rout_st = page_state()
 
-        # 10. Return to Workspaces and verify sticky composer model stayed pinned to gpt-6.3-astra!
+        # 10. Return to Workspaces, verify sticky composer model, AND verify top-bar double-click triggers window_toggle_maximize (not drag)
         click_nav("Workspaces")
         ab("wait", "600")
-        sticky_model = json.loads(ab("eval", "document.querySelector('.model-select-btn select')?.value || ''"))
+        sticky_and_chrome = json.loads(json.loads(ab("eval", """
+          (() => {
+            const selVal = document.querySelector('.model-select-btn select')?.value || '';
+            const beforeLen = (window.__RYLE_TAURI_CALLS__ || []).length;
+            const hdr = document.querySelector('header.top-header');
+            if (hdr) {
+              hdr.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, detail: 1, screenX: 400, screenY: 20 }));
+              window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0, screenX: 400, screenY: 20 }));
+              hdr.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, detail: 2, screenX: 400, screenY: 20 }));
+            }
+            const newCalls = (window.__RYLE_TAURI_CALLS__ || []).slice(beforeLen);
+            return JSON.stringify({ selVal, newCalls });
+          })()
+        """)))
+        sticky_model = sticky_and_chrome["selVal"]
+        chrome_calls = sticky_and_chrome["newCalls"]
 
         all_errors = rout_st["errors"]
         assertions = {
             "zero_console_and_page_errors": len(all_errors) == 0,
             "workspaces_gemini_logo": ws_dom["hasGeminiName"] and ws_dom["brand"] == "gemini",
             "composer_model_sticks_across_tabs": ws_dom["pickedModel"] == "gpt-6.3-astra" and sticky_model == "gpt-6.3-astra",
+            "topbar_double_click_toggles_maximize_without_drag": (
+                "window_toggle_maximize" in chrome_calls and "window_start_drag" not in chrome_calls
+            ),
             "terminal_buttons_and_bound_tauri_invoke": (
                 bool(term_dom["folderValue"])
                 and term_dom["hasBrowse"]

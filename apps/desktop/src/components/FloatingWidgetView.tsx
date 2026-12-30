@@ -96,14 +96,34 @@ export const FloatingWidgetView: React.FC<FloatingWidgetViewProps> = ({
       {/* Draggable Translucent Header */}
       <div
         className="widget-header"
-        data-tauri-drag-region
         onMouseDown={(e) => {
           if (!isNativeDesktop || e.button !== 0) return;
-          if ((e.target as HTMLElement).closest('button, input')) return;
-          onStartDrag();
+          if ((e.target as HTMLElement).closest('button, input, select, a, [role="button"]')) return;
+          if (e.detail >= 2) {
+            e.preventDefault();
+            onExitWidget();
+            return;
+          }
+          const startX = e.screenX;
+          const startY = e.screenY;
+          const onMove = (mv: MouseEvent) => {
+            if (Math.hypot(mv.screenX - startX, mv.screenY - startY) >= 4) {
+              cleanup();
+              onStartDrag();
+            }
+          };
+          const cleanup = () => {
+            window.removeEventListener('mousemove', onMove);
+            window.removeEventListener('mouseup', cleanup);
+            window.removeEventListener('blur', cleanup);
+          };
+          window.addEventListener('mousemove', onMove);
+          window.addEventListener('mouseup', cleanup);
+          window.addEventListener('blur', cleanup);
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+          {isNativeDesktop && <div className="native-traffic-light-spacer" aria-hidden="true" />}
           <BrandLogo brand="ryle" size={16} />
           <WorkspaceFavicon value={workspace.favicon} name={workspace.name} size={13} />
           <strong style={{ fontSize: 12.5, color: 'var(--ink-primary)', fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>

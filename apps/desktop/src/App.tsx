@@ -532,58 +532,37 @@ export const App: React.FC = () => {
       {/* Sumi Twilight Canopy Translucent Top Header */}
       <header
         className="top-header"
-        data-tauri-drag-region
         onMouseDown={(e) => {
           if (!isNativeDesktop || e.button !== 0) return;
           const target = e.target as HTMLElement;
-          if (target.closest('button, input, select, a')) return;
-          invokeNative('window_start_drag');
-        }}
-        onDoubleClick={(e) => {
-          if (!isNativeDesktop) return;
-          const target = e.target as HTMLElement;
-          if (target.closest('button, input, select, a')) return;
-          invokeNative('window_toggle_maximize');
+          if (target.closest('button, input, select, a, [role="button"]')) return;
+          if (e.detail >= 2) {
+            e.preventDefault();
+            invokeNative('window_toggle_maximize');
+            return;
+          }
+          const startX = e.screenX;
+          const startY = e.screenY;
+          const onMove = (mv: MouseEvent) => {
+            if (Math.hypot(mv.screenX - startX, mv.screenY - startY) >= 4) {
+              cleanup();
+              invokeNative('window_start_drag');
+            }
+          };
+          const cleanup = () => {
+            window.removeEventListener('mousemove', onMove);
+            window.removeEventListener('mouseup', cleanup);
+            window.removeEventListener('blur', cleanup);
+          };
+          window.addEventListener('mousemove', onMove);
+          window.addEventListener('mouseup', cleanup);
+          window.addEventListener('blur', cleanup);
         }}
       >
         <div className="header-left">
           {isNativeDesktop && (
             <>
-              <div className="native-window-controls" aria-label="Window controls">
-                <button
-                  type="button"
-                  className="win-dot win-close"
-                  title="Close window"
-                  aria-label="Close window"
-                  onClick={() => invokeNative('window_close')}
-                >
-                  <svg width="7" height="7" viewBox="0 0 8 8" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round">
-                    <path d="M1.5 1.5l5 5M6.5 1.5l-5 5" />
-                  </svg>
-                </button>
-                <button
-                  type="button"
-                  className="win-dot win-min"
-                  title="Minimize window"
-                  aria-label="Minimize window"
-                  onClick={() => invokeNative('window_minimize')}
-                >
-                  <svg width="7" height="7" viewBox="0 0 8 8" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round">
-                    <path d="M1.5 4h5" />
-                  </svg>
-                </button>
-                <button
-                  type="button"
-                  className="win-dot win-max"
-                  title="Expand window"
-                  aria-label="Expand window"
-                  onClick={() => invokeNative('window_toggle_maximize')}
-                >
-                  <svg width="7" height="7" viewBox="0 0 8 8" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round">
-                    <path d="M1.5 4h5M4 1.5v5" />
-                  </svg>
-                </button>
-              </div>
+              <div className="native-traffic-light-spacer" aria-hidden="true" />
               <span className="header-sep" aria-hidden="true" />
             </>
           )}

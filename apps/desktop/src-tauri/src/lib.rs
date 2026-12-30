@@ -7,7 +7,7 @@ use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
-use tauri::{LogicalSize, Manager, RunEvent, Size};
+use tauri::{LogicalPosition, LogicalSize, Manager, Position, RunEvent, Size};
 
 const PREFERRED_PORT: u16 = 17420;
 
@@ -18,6 +18,7 @@ struct ManagedDaemon {
     daemon_id: String,
     spawned: bool,
     saved_bounds: Mutex<Option<(u32, u32)>>,
+    restore_bounds: Mutex<Option<(f64, f64, f64, f64)>>,
 }
 
 #[derive(Serialize)]
@@ -159,12 +160,74 @@ fn window_minimize(window: tauri::Window) {
     let _ = window.minimize();
 }
 
+fn is_effectively_maximized(win_w: f64, win_h: f64, work_w: f64, work_h: f64) -> bool {
+    work_w > 0.0 && work_h > 0.0 && win_w >= work_w - 12.0 && win_h >= work_h - 12.0
+}
+
+fn current_logical_bounds(window: &tauri::Window) -> Option<(f64, f64, f64, f64)> {
+    let scale = window.scale_factor().ok()?;
+    let pos = window.outer_position().ok()?;
+    let sz = window.outer_size().ok()?;
+    Some((
+        (pos.x as f64) / scale,
+        (pos.y as f64) / scale,
+        (sz.width as f64) / scale,
+        (sz.height as f64) / scale,
+    ))
+}
+
+fn monitor_work_area_logical(window: &tauri::Window) -> Option<(f64, f64, f64, f64)> {
+    let mon = window.current_monitor().ok()??;
+    let scale = mon.scale_factor();
+    let wa = mon.work_area();
+    Some((
+        (wa.position.x as f64) / scale,
+        (wa.position.y as f64) / scale,
+        (wa.size.width as f64) / scale,
+        (wa.size.height as f64) / scale,
+    ))
+}
+
 #[tauri::command]
-fn window_toggle_maximize(window: tauri::Window) {
-    if window.is_maximized().unwrap_or(false) {
-        let _ = window.unmaximize();
+fn window_toggle_maximize(window: tauri::Window, state: tauri::State<'_, ManagedDaemon>) {
+    if window.is_fullscreen().unwrap_or(false) {
+        let _ = window.set_fullscreen(false);
+        return;
+    }
+    let cur = current_logical_bounds(&window);
+    let work = monitor_work_area_logical(&window);
+    let covers_screen = match (cur, work) {
+        (Some((_, _, w, h)), Some((_, _, ww, wh))) => is_effectively_maximized(w, h, ww, wh),
+        _ => false,
+    };
+    let already_expanded = window.is_maximized().unwrap_or(false) || covers_screen;
+
+    if already_expanded {
+        let saved = state.restore_bounds.lock().ok().and_then(|mut g| g.take());
+        let (rx, ry, rw, rh) = saved.unwrap_or_else(|| {
+            if let Some((wx, wy, ww, wh)) = work {
+                let rw = 1360.0_f64.min((ww - 80.0).max(620.0));
+                let rh = 860.0_f64.min((wh - 60.0).max(560.0));
+                (wx + (ww - rw) / 2.0, wy + (wh - rh) / 2.0, rw, rh)
+            } else {
+                (80.0, 60.0, 1360.0, 860.0)
+            }
+        });
+        // Restore saved frame directly (avoiding tao's async zoom(None) race on macOS Overlay windows)
+        let _ = window.set_size(Size::Logical(LogicalSize::new(rw, rh)));
+        let _ = window.set_position(Position::Logical(LogicalPosition::new(rx, ry)));
     } else {
-        let _ = window.maximize();
+        if let Some(bounds) = cur {
+            if let Ok(mut guard) = state.restore_bounds.lock() {
+                *guard = Some(bounds);
+            }
+        }
+        if let Some((wx, wy, ww, wh)) = work {
+            let _ = window.set_position(Position::Logical(LogicalPosition::new(wx, wy)));
+            let _ = window.set_size(Size::Logical(LogicalSize::new(ww, wh)));
+        } else {
+            let _ = window.maximize();
+        }
     }
 }
 
@@ -219,6 +282,7 @@ pub fn run() {
             daemon_id,
             spawned,
             saved_bounds: Mutex::new(None),
+            restore_bounds: Mutex::new(None),
         })
         .manage(terminal::Terminals::default())
         .invoke_handler(tauri::generate_handler![
@@ -279,5 +343,13 @@ mod tests {
     #[test]
     fn missing_program_is_reported_as_not_started() {
         assert!(spawn_with_token(Command::new("/no/such/program"), "t").is_none());
+    }
+
+    #[test]
+    fn effectively_maximized_detects_overlay_zoom_bounds() {
+        assert!(is_effectively_maximized(1512.0, 949.0, 1512.0, 949.0));
+        assert!(is_effectively_maximized(1504.0, 944.0, 1512.0, 949.0));
+        assert!(!is_effectively_maximized(1360.0, 860.0, 1512.0, 949.0));
+        assert!(!is_effectively_maximized(1512.0, 700.0, 1512.0, 949.0));
     }
 }
