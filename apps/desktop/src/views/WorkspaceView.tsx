@@ -19,6 +19,8 @@ import { MODEL_OPTIONS } from '../transport/mockClient';
 import {
   formatTurnCost,
   isPassingTurnStatus,
+  loadStickyComposerPrefs,
+  saveStickyComposerPrefs,
   type ChatTurn,
   type DepthMode,
   type EffortLevel,
@@ -140,7 +142,31 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
   const prompt = draftsByScope[scopeKey] ?? '';
   const setPrompt = (val: string) => setDraftsByScope((prev) => ({ ...prev, [scopeKey]: val }));
 
-  const [modelId, setModelId] = useState('auto');
+  const validModelIds = useMemo(() => new Set(MODEL_OPTIONS.map((m) => m.id)), []);
+  const initialSticky = useMemo(
+    () => loadStickyComposerPrefs(typeof window !== 'undefined' ? window.localStorage : null, realm, activeWorkspace.id, validModelIds),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+  const [modelId, setModelIdState] = useState(initialSticky.modelId);
+  const [effort, setEffortState] = useState<EffortLevel>(initialSticky.effort);
+
+  useEffect(() => {
+    const next = loadStickyComposerPrefs(typeof window !== 'undefined' ? window.localStorage : null, realm, activeWorkspace.id, validModelIds);
+    setModelIdState(next.modelId);
+    setEffortState(next.effort);
+  }, [realm, activeWorkspace.id, validModelIds]);
+
+  const setModelId = (nextId: string) => {
+    setModelIdState(nextId);
+    saveStickyComposerPrefs(typeof window !== 'undefined' ? window.localStorage : null, realm, activeWorkspace.id, { modelId: nextId });
+  };
+
+  const setEffort = (nextEffort: EffortLevel) => {
+    setEffortState(nextEffort);
+    saveStickyComposerPrefs(typeof window !== 'undefined' ? window.localStorage : null, realm, activeWorkspace.id, { effort: nextEffort });
+  };
+
   const [realmPolicy, setRealmPolicy] = useState<RealmSettings | null>(null);
 
   useEffect(() => {
@@ -156,7 +182,6 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
       cancelled = true;
     };
   }, [realm, daemonLive]);
-  const [effort, setEffort] = useState<EffortLevel>('med');
   const [expandedHandoverId, setExpandedHandoverId] = useState<string | null>(null);
   const [inspectTurnId, setInspectTurnId] = useState<string | null>(null);
   const [moreTurnId, setMoreTurnId] = useState<string | null>(null);
@@ -1899,7 +1924,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
               {realm === 'personal' ? 'Personal' : 'Work'} / {activeWorkspace.name} / {activeThreadTitle}
             </span>
             <span className="composer-dest-mode">
-              {selectedModel.id === 'local-ollama' ? 'Local only' : 'Local-first'}
+              {selectedModel.id === 'local-ollama' ? 'Local only' : isAutoModel ? 'Local-first' : `Pinned · ${selectedModel.shortName}`}
             </span>
           </div>
         </div>

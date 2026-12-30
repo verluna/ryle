@@ -442,14 +442,21 @@ def run_ui_matrix(evidence_dir: Path) -> dict:
         ab("open", f"http://127.0.0.1:{ui_port}/")
         ab("wait", "2200")
 
-        # 1. Workspaces: Gemini brand sparkle logo on gemini-helium
+        # 1. Workspaces: Gemini brand sparkle logo on gemini-helium + sticky composer model selection
         ws_dom = json.loads(json.loads(ab("eval", """
           (() => {
             const turn = document.querySelector('.turn-assistant');
             const logo = turn ? turn.querySelector('[data-brand]') : null;
+            const sel = document.querySelector('.model-select-btn select');
+            if (sel) {
+              const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set;
+              setter.call(sel, 'gpt-6.3-astra');
+              sel.dispatchEvent(new Event('change', { bubbles: true }));
+            }
             return JSON.stringify({
               hasGeminiName: Boolean(turn && turn.textContent.includes('gemini-helium')),
               brand: logo ? logo.getAttribute('data-brand') : null,
+              pickedModel: sel ? sel.value : null,
             });
           })()
         """)))
@@ -526,10 +533,16 @@ def run_ui_matrix(evidence_dir: Path) -> dict:
         ab("wait", "800")
         rout_st = page_state()
 
+        # 10. Return to Workspaces and verify sticky composer model stayed pinned to gpt-6.3-astra!
+        click_nav("Workspaces")
+        ab("wait", "600")
+        sticky_model = json.loads(ab("eval", "document.querySelector('.model-select-btn select')?.value || ''"))
+
         all_errors = rout_st["errors"]
         assertions = {
             "zero_console_and_page_errors": len(all_errors) == 0,
             "workspaces_gemini_logo": ws_dom["hasGeminiName"] and ws_dom["brand"] == "gemini",
+            "composer_model_sticks_across_tabs": ws_dom["pickedModel"] == "gpt-6.3-astra" and sticky_model == "gpt-6.3-astra",
             "terminal_buttons_and_bound_tauri_invoke": (
                 bool(term_dom["folderValue"])
                 and term_dom["hasBrowse"]
